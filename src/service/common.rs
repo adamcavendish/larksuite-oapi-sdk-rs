@@ -220,6 +220,10 @@ impl<'a> RestRequest<'a> {
         self.send_response::<crate::JsonValue, EmptyResp>().await
     }
 
+    pub(crate) async fn send_raw(self) -> Result<ApiResp, LarkError> {
+        transport::request(self.config, &self.api_req, self.option).await
+    }
+
     pub(crate) async fn send_json(self) -> Result<JsonResp, LarkError> {
         self.send_v2_response::<crate::JsonValue, JsonResp>().await
     }
