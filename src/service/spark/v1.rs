@@ -15,10 +15,12 @@ use serde::Serialize;
 
 mod db_audit;
 mod features;
+mod openapi_key;
 mod page_source;
 mod release;
 mod session;
 pub use db_audit::*;
+pub use openapi_key::*;
 pub use page_source::*;
 pub use release::*;
 pub use session::*;
@@ -1839,6 +1841,7 @@ pub struct V1<'a> {
     pub app: AppResource<'a>,
     pub db_sync: DbSyncResource<'a>,
     pub db_audit: DbAuditResource<'a>,
+    pub openapi_key: OpenApiKeyResource<'a>,
     pub app_enum: AppEnumResource<'a>,
     pub app_storage: AppStorageResource<'a>,
     pub app_table: AppTableResource<'a>,
@@ -1854,6 +1857,7 @@ impl<'a> V1<'a> {
             app: AppResource { config },
             db_sync: DbSyncResource { config },
             db_audit: DbAuditResource { config },
+            openapi_key: OpenApiKeyResource { config },
             app_enum: AppEnumResource { config },
             app_storage: AppStorageResource { config },
             app_table: AppTableResource { config },

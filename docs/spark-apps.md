@@ -91,3 +91,38 @@ Contract sources: official larksuite/cli main commits
 (`shortcuts/apps/apps_delete.go` and its reference documentation) and
 [`46c434f5`](https://github.com/larksuite/cli/commit/46c434f5)
 (`shortcuts/apps/apps_list.go`).
+
+## Read OpenAPI key metadata
+
+Use `client.spark().openapi_key.list` and `.get` to read the keys of a Spark
+app with an explicit user token and `spark:app:read`. The list uses the
+platform's `limit` and `offset` parameters. Omit either to use the server
+default for that field.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::service::spark::v1::ListOpenApiKeysQuery;
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+
+# async fn read_keys(client: &LarkClient, app_id: &str, user_token: String) -> Result<(), LarkError> {
+let option = RequestOption {
+    user_access_token: Some(user_token),
+    ..Default::default()
+};
+let spark = client.spark();
+let query = ListOpenApiKeysQuery::new(app_id).limit(20).offset(0);
+let keys = spark.openapi_key.list(&query, &option).await?;
+if let Some(key) = keys.first() {
+    let detail = spark.openapi_key.get(app_id, &key.api_key_id, &option).await?;
+    println!("{} ({})", detail.name, detail.key_preview);
+}
+# Ok(())
+# }
+```
+
+Both methods return typed metadata and a masked `key_preview`. A key longer
+than four characters yields `****` followed by its last four characters.
+Missing keys and shorter keys yield `****`. Raw bodies from these endpoints
+are omitted from the public results and debug logs. The SDK keeps platform
+error codes and available diagnostic IDs with a fixed error summary.
+
+Contract source: [official CLI OpenAPI key reads](https://github.com/larksuite/cli/pull/1596).

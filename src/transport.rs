@@ -415,7 +415,7 @@ fn response_retry_error<'a>(
         }
 
         let raw_body = &resp.raw_body;
-        let Ok(code_err) = serde_json::from_slice::<CodeError>(raw_body) else {
+        let Ok(mut code_err) = serde_json::from_slice::<CodeError>(raw_body) else {
             return None;
         };
 
@@ -427,6 +427,13 @@ fn response_retry_error<'a>(
             let _ = atm.apply_app_ticket(config).await;
         }
         if is_token_invalid_error(code_err.code) {
+            if let Some(id) = resp.log_id().or_else(|| resp.request_id()) {
+                code_err
+                    .error
+                    .get_or_insert_with(Default::default)
+                    .log_id
+                    .get_or_insert_with(|| id.to_owned());
+            }
             return Some(LarkError::Api(Box::new(code_err)));
         }
 
@@ -523,9 +530,6 @@ fn handle_request_error(err: LarkError, last_err: &mut Option<LarkError>) -> Res
             *last_err = Some(LarkError::ServerTimeout(msg));
             Ok(())
         }
-        LarkError::RateLimited(_) => Err(LarkError::RateLimited(
-            "server returned 429 Too Many Requests".to_string(),
-        )),
         e => Err(e),
     }
 }
@@ -746,7 +750,14 @@ fn receive_response<'a>(
             return Err(LarkError::Http(aioduct::Error::Status(status)));
         }
         let status_code = status.as_u16();
-        check_status_errors(api_req, status_code, response.headers())?;
+        if let Err(error) = check_status_errors(api_req, status_code, response.headers()) {
+            if api_req.http_method == http::Method::GET
+                && is_spark_openapi_key_path(&api_req.api_path)
+            {
+                return Err(key_gateway_diagnostics(error, response, config.req_timeout).await);
+            }
+            return Err(error);
+        }
 
         Ok(ReceivedResponse {
             full_url,
@@ -1078,6 +1089,51 @@ fn check_status_errors(
     Ok(())
 }
 
+async fn key_gateway_diagnostics(
+    error: LarkError,
+    response: aioduct::Response,
+    timeout: std::time::Duration,
+) -> LarkError {
+    let (mut message, kind): (String, fn(String) -> LarkError) = match error {
+        LarkError::RateLimited(message) => (message, LarkError::RateLimited),
+        LarkError::ServerTimeout(message) => (message, LarkError::ServerTimeout),
+        error => return error,
+    };
+    let headers = response.headers();
+    let request_id = headers
+        .get(crate::constants::HTTP_HEADER_KEY_REQUEST_ID)
+        .or_else(|| headers.get(crate::constants::HTTP_HEADER_REQUEST_ID));
+    let log_id = headers.get(crate::constants::HTTP_HEADER_KEY_LOG_ID);
+    for (label, id) in [("request ID", request_id), ("log ID", log_id)] {
+        if let Some(id) = id.and_then(|value| value.to_str().ok()) {
+            message.push_str(&format!(" ({label}: {id})"));
+        }
+    }
+
+    // A gateway may interrupt or omit the body. Keep the HTTP error and any
+    // IDs in that case. Only a numeric platform code is read from the body.
+    let read_code = async {
+        const BODY_LIMIT: usize = 4 * 1024;
+        let mut stream = response.into_bytes_stream();
+        let mut bytes = Vec::new();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.ok()?;
+            if chunk.len() > BODY_LIMIT - bytes.len() {
+                return None;
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        let body: Value = serde_json::from_slice(&bytes).ok()?;
+        body.get("code")
+            .and_then(Value::as_i64)
+            .filter(|&code| code != 0)
+    };
+    if let Ok(Some(code)) = tokio::time::timeout(timeout, read_code).await {
+        message.push_str(&format!(" (platform code: {code})"));
+    }
+    kind(message)
+}
+
 fn log_buffered_response(
     config: &Config,
     full_url: &str,
@@ -1164,7 +1220,13 @@ fn is_sensitive_log_endpoint(raw_url: &str) -> bool {
             | crate::constants::TENANT_ACCESS_TOKEN_INTERNAL_URL_PATH
             | crate::constants::TENANT_ACCESS_TOKEN_URL_PATH
             | crate::constants::APPLY_APP_TICKET_PATH
-    )
+    ) || is_spark_openapi_key_path(&path)
+}
+
+fn is_spark_openapi_key_path(path: &str) -> bool {
+    path.rsplit_once("/open-apis/spark/v1/apps/")
+        .and_then(|(_, app_path)| app_path.split_once('/'))
+        .is_some_and(|(_, path)| path == "oapi_apikeys" || path.starts_with("oapi_apikeys/"))
 }
 
 fn redact_json_for_logging(value: &Value) -> Value {
@@ -1211,6 +1273,7 @@ fn build_url(config: &Config, api_req: &ApiReq) -> String {
         .add(b'#')
         .add(b'%')
         .add(b'/')
+        .add(b':')
         .add(b'<')
         .add(b'>')
         .add(b'?')
