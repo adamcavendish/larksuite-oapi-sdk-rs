@@ -170,6 +170,43 @@ let token = client
 # }
 ```
 
+## DPoP-bound device authorization
+
+Start with `request_device_authorization_dpop`, then use
+`poll_device_token_dpop` with the same client to obtain a token bound to your
+key. Both calls and `refresh_dpop` use the client's Accounts OAuth base and URL
+resolver. Present the verification link before polling. If Accounts omits the
+polling interval, the SDK uses five seconds. Request `offline_access` and
+enable refresh tokens in the application settings if you need a refresh token.
+
+```rust,no_run
+# async fn sign_in(client: &larksuite_oapi_sdk_rs::LarkClient) -> Result<(), larksuite_oapi_sdk_rs::LarkError> {
+use larksuite_oapi_sdk_rs::{DPoPKey, OffsetDPoPClock};
+
+let oauth = client.authen().oauth;
+let device = oauth
+    .request_device_authorization_dpop(Some("offline_access contact:user.base:readonly"))
+    .await?;
+println!("Open {}", device.verification_uri_complete);
+
+let key = DPoPKey::generate();
+let clock = OffsetDPoPClock::new(120)?;
+let issued = oauth.poll_device_token_dpop(&device, &key, &clock).await?;
+
+// Later, when the access token needs refreshing:
+if let Some(refresh_token) = issued.data.refresh_token.as_deref() {
+    let refreshed = oauth.refresh_dpop(refresh_token, &key, &clock).await?;
+    // Persist the current tokens with the same key identity.
+#   let _ = refreshed;
+}
+# Ok(())
+# }
+```
+
+Set `RequestOption::user_access_token` and `RequestOption::dpop_binding` from
+the issued credential for resource requests. Accounts may return an advisory
+in `status_message` alongside a successful device grant or refresh.
+
 ## DPoP-bound user token refresh
 
 If your application already holds an Accounts DPoP refresh token, call

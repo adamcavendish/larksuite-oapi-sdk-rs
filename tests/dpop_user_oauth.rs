@@ -6,8 +6,9 @@ use std::time::Duration;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use common::{http_response, http_response_with_headers, mock_server_with_requests};
 use http::{HeaderMap, HeaderValue};
+use larksuite_oapi_sdk_rs::service::authen::DeviceAuthorization;
 use larksuite_oapi_sdk_rs::{
-    DPoPClock, DPoPError, DPoPKey, LarkClient, LarkError, OffsetDPoPClock,
+    DPoPClock, DPoPError, DPoPKey, LarkClient, LarkError, OffsetDPoPClock, RequestOption,
 };
 use serde_json::{Value, json};
 
@@ -63,6 +64,309 @@ fn client_for(addr: std::net::SocketAddr) -> LarkClient {
         .unwrap()
 }
 
+fn device() -> DeviceAuthorization {
+    DeviceAuthorization {
+        device_code: "device +&é".into(),
+        user_code: "TEST".into(),
+        verification_uri: "https://example.com/verify".into(),
+        verification_uri_complete: "https://example.com/verify?user_code=TEST".into(),
+        expires_in: 20,
+        interval: 1,
+    }
+}
+
+#[tokio::test]
+async fn device_authorization_polls_accounts_and_refreshes_with_the_same_key() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        http_response(200, &serde_json::to_string(&device()).unwrap()),
+        http_response(400, r#"{"error":"authorization_pending"}"#),
+        http_response(400, r#"{"error":"slow_down"}"#),
+        http_response(
+            200,
+            r#"{"access_token":"first-uat","token_type":"DPoP","refresh_token":"first-refresh","status_message":"Some scopes were trimmed"}"#,
+        ),
+        http_response(
+            200,
+            r#"{"access_token":"new-uat","token_type":"DPoP","status_message":"Check the granted scopes"}"#,
+        ),
+    ])
+    .await;
+    let client = LarkClient::builder("app", "secret")
+        .base_url("https://open.larksuite.com")
+        .oauth_base_url("https://oauth.example/deployment/")
+        .default_headers(ambient_headers())
+        .platform_url_resolver(Arc::new(move |logical: &str| {
+            let path = logical
+                .strip_prefix("https://oauth.example/deployment")
+                .unwrap();
+            Ok(format!("http://{addr}/gateway{path}"))
+        }))
+        .build()
+        .unwrap();
+    let oauth = client.authen().oauth;
+    let device = oauth
+        .request_device_authorization_dpop(Some("offline_access"))
+        .await
+        .unwrap();
+    assert_eq!(
+        device.verification_uri_complete,
+        "https://example.com/verify?user_code=TEST"
+    );
+
+    let key = DPoPKey::generate();
+    let clock = clock(120);
+    let start = tokio::time::Instant::now();
+    let issued = oauth
+        .poll_device_token_dpop(&device, &key, &clock)
+        .await
+        .unwrap();
+    // The first two waits are 1 second each, followed by 6 seconds after slow_down.
+    assert!(start.elapsed() >= Duration::from_secs(8));
+    assert_eq!(issued.binding.access_token(), "first-uat");
+    assert_eq!(issued.binding.key_thumbprint(), key.thumbprint());
+    assert_eq!(
+        issued.status_message.as_deref(),
+        Some("Some scopes were trimmed")
+    );
+    assert!(!format!("{issued:?}").contains("first-uat"));
+    assert!(!format!("{issued:?}").contains("first-refresh"));
+
+    let refreshed = oauth
+        .refresh_dpop(issued.data.refresh_token.as_deref().unwrap(), &key, &clock)
+        .await
+        .unwrap();
+    assert_eq!(refreshed.binding.access_token(), "new-uat");
+    assert_eq!(refreshed.binding.key_thumbprint(), key.thumbprint());
+    assert_eq!(
+        refreshed.status_message.as_deref(),
+        Some("Check the granted scopes")
+    );
+    assert!(refreshed.data.refresh_token.is_none());
+
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 5);
+    assert!(requests[0].starts_with("POST /gateway/oauth/v1/device_authorization "));
+    assert_eq!(
+        header(&requests[0], "authorization"),
+        Some("Basic YXBwOnNlY3JldA==")
+    );
+    assert!(header(&requests[0], "dpop").is_none());
+    assert!(!requests[0].contains("caller-credential"));
+    let body = requests[0].split_once("\r\n\r\n").unwrap().1;
+    let form: std::collections::BTreeMap<_, _> =
+        url::form_urlencoded::parse(body.as_bytes()).collect();
+    assert_eq!(form.len(), 2);
+    assert_eq!(form["client_id"], "app");
+    assert_eq!(form["scope"], "offline_access");
+    let expected_proof = key
+        .proof("POST", "https://accounts.example/", LOCAL_TIME)
+        .unwrap();
+    let mut proof_ids = std::collections::HashSet::new();
+    for request in &requests[1..] {
+        assert!(request.starts_with("POST /gateway/oauth/v3/token "));
+        assert!(!request.contains("caller-credential"));
+        let proof = header(request, "dpop").unwrap();
+        assert_eq!(proof_part(proof, 0), proof_part(&expected_proof, 0));
+        let claims = proof_part(proof, 1);
+        assert_eq!(claims["htm"], "POST");
+        assert_eq!(
+            claims["htu"],
+            format!("http://{addr}/gateway/oauth/v3/token")
+        );
+        assert_eq!(claims["iat"], LOCAL_TIME);
+        assert!(claims.get("ath").is_none());
+        assert!(proof_ids.insert(claims["jti"].as_str().unwrap().to_owned()));
+    }
+    for request in &requests[1..4] {
+        assert_eq!(
+            header(request, "content-type"),
+            Some("application/x-www-form-urlencoded")
+        );
+        let body = request.split_once("\r\n\r\n").unwrap().1;
+        let form: std::collections::BTreeMap<_, _> =
+            url::form_urlencoded::parse(body.as_bytes()).collect();
+        assert_eq!(form.len(), 4);
+        assert_eq!(
+            form["grant_type"],
+            "urn:ietf:params:oauth:grant-type:device_code"
+        );
+        assert_eq!(form["device_code"], device.device_code);
+        assert_eq!(form["client_id"], "app");
+        assert_eq!(form["client_secret"], "secret");
+    }
+    let refresh_body: Value =
+        serde_json::from_str(requests[4].split_once("\r\n\r\n").unwrap().1).unwrap();
+    assert_eq!(refresh_body["refresh_token"], "first-refresh");
+    server.abort();
+}
+
+#[tokio::test]
+async fn device_poll_paces_clock_recovery_and_corrects_the_clock_at_most_once() {
+    let date = format!("Date: {SERVER_DATE}\r\n");
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        http_response(400, r#"{"error":"slow_down"}"#),
+        http_response_with_headers(400, &date, REJECTED_PROOF),
+        http_response(400, r#"{"error":"authorization_pending"}"#),
+        http_response_with_headers(401, &date, REJECTED_PROOF),
+        http_response(200, ROTATED_TOKEN),
+    ])
+    .await;
+    let clock = clock(120);
+    let mut device = device();
+    device.expires_in = 40;
+    let start = tokio::time::Instant::now();
+    let result = client_for(addr)
+        .authen()
+        .oauth
+        .poll_device_token_dpop(&device, &DPoPKey::generate(), &clock)
+        .await;
+    assert!(matches!(result, Err(LarkError::Api(error)) if error.code == 20153));
+    // After slow_down, each of the remaining three requests waits six seconds.
+    assert!(start.elapsed() >= Duration::from_secs(19));
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 4);
+    let claims: Vec<_> = requests
+        .iter()
+        .map(|request| proof_part(header(request, "dpop").unwrap(), 1))
+        .collect();
+    assert_eq!(claims[0]["iat"], LOCAL_TIME);
+    assert_eq!(claims[1]["iat"], LOCAL_TIME);
+    assert_eq!(claims[2]["iat"], LOCAL_TIME + 60);
+    assert_eq!(claims[3]["iat"], LOCAL_TIME + 60);
+    assert_ne!(claims[1]["jti"], claims[2]["jti"]);
+    assert_ne!(claims[2]["jti"], claims[3]["jti"]);
+    server.abort();
+}
+
+#[tokio::test]
+async fn device_authorization_defaults_missing_interval_to_five_seconds_for_dpop() {
+    let mut explicit = serde_json::to_value(device()).unwrap();
+    explicit["expires_in"] = json!(3);
+    let mut missing = explicit.clone();
+    missing.as_object_mut().unwrap().remove("interval");
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        http_response(200, &missing.to_string()),
+        http_response(200, &explicit.to_string()),
+        http_response(200, ROTATED_TOKEN),
+        http_response(200, &missing.to_string()),
+    ])
+    .await;
+    let base = format!("http://{addr}");
+    let client = LarkClient::builder("app", "secret")
+        .base_url(&base)
+        .oauth_base_url(&base)
+        .build()
+        .unwrap();
+    let oauth = client.authen().oauth;
+    let key = DPoPKey::generate();
+    let clock = clock(120);
+
+    let default_interval = oauth.request_device_authorization_dpop(None).await.unwrap();
+    assert_eq!(default_interval.interval, 5);
+    let result = oauth
+        .poll_device_token_dpop(&default_interval, &key, &clock)
+        .await;
+    assert!(matches!(result, Err(LarkError::Token(message)) if message.contains("expired")));
+    assert_eq!(requests.lock().unwrap().len(), 1);
+
+    let explicit_interval = oauth.request_device_authorization_dpop(None).await.unwrap();
+    assert_eq!(explicit_interval.interval, 1);
+    let result = oauth
+        .poll_device_token_dpop(&explicit_interval, &key, &clock)
+        .await
+        .unwrap();
+    assert_eq!(result.binding.access_token(), "new-uat");
+
+    let legacy = oauth
+        .request_device_authorization(None, &RequestOption::default())
+        .await
+        .unwrap();
+    assert_eq!(legacy.interval, 1);
+    assert_eq!(requests.lock().unwrap().len(), 4);
+    server.abort();
+}
+
+#[tokio::test]
+async fn device_poll_stops_on_terminal_or_ambiguous_responses() {
+    let failures = [
+        (
+            http_response(
+                200,
+                r#"{"access_token":"bearer-uat","token_type":"Bearer"}"#,
+            ),
+            Some("DPoP token"),
+        ),
+        (
+            http_response(400, r#"{"error":"access_denied"}"#),
+            Some("access_denied"),
+        ),
+        (
+            http_response(400, r#"{"error":"expired_token"}"#),
+            Some("expired_token"),
+        ),
+        (
+            http_response_with_headers(307, "Location: /elsewhere\r\n", ""),
+            Some("HTTP 307"),
+        ),
+        (
+            "HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n{".into(),
+            None,
+        ),
+    ];
+    let key = DPoPKey::generate();
+    let clock = clock(120);
+    for (failure, expected) in failures {
+        let (addr, server, requests) =
+            mock_server_with_requests(vec![failure, http_response(200, ROTATED_TOKEN)]).await;
+        let error = client_for(addr)
+            .authen()
+            .oauth
+            .poll_device_token_dpop(&device(), &key, &clock)
+            .await
+            .unwrap_err();
+        if let Some(expected) = expected {
+            assert!(error.to_string().contains(expected), "{error}");
+        } else {
+            assert!(matches!(error, LarkError::Http(_)), "{error}");
+        }
+        assert_eq!(requests.lock().unwrap().len(), 1);
+        server.abort();
+    }
+}
+
+#[tokio::test]
+async fn device_expiry_bounds_the_wait_and_in_flight_response() {
+    let (addr, server, requests, release) =
+        common::mock_server_with_gated_body(200, "", "{", vec!["}"]).await;
+    let client = LarkClient::builder("app", "secret")
+        .oauth_base_url(format!("http://{addr}"))
+        .timeout(Duration::from_secs(20))
+        .build()
+        .unwrap();
+    let oauth = client.authen().oauth;
+    let clock = clock(120);
+    let key = DPoPKey::generate();
+    let mut device = device();
+    device.expires_in = 1;
+    device.interval = u64::MAX;
+    let result = oauth.poll_device_token_dpop(&device, &key, &clock).await;
+    assert!(matches!(result, Err(LarkError::Token(message)) if message.contains("expired")));
+    assert!(requests.lock().unwrap().is_empty());
+
+    device.expires_in = 2;
+    device.interval = 1;
+    let result = tokio::time::timeout(
+        Duration::from_secs(5),
+        oauth.poll_device_token_dpop(&device, &key, &clock),
+    )
+    .await
+    .expect("device expiry should bound the HTTP request");
+    assert!(matches!(result, Err(LarkError::ClientTimeout(_))));
+    assert_eq!(requests.lock().unwrap().len(), 1);
+    drop(release);
+    server.abort();
+}
+
 #[tokio::test]
 async fn refresh_resolves_accounts_routes_and_signs_with_the_original_key() {
     for (brand, oauth_override, logical_base) in [
@@ -83,7 +387,11 @@ async fn refresh_resolves_accounts_routes_and_signs_with_the_original_key() {
             http_response(200, r#"{"access_token":"other","token_type":"DPoP"}"#),
             http_response(
                 200,
-                r#"{"access_token":"other","token_type":"DPoP","refresh_token":""}"#,
+                r#"{"access_token":"other","token_type":"DPoP","refresh_token":"","status_message":""}"#,
+            ),
+            http_response(
+                200,
+                r#"{"access_token":"other","token_type":"DPoP","status_message":{"message":"unknown format"}}"#,
             ),
         ])
         .await;
@@ -116,21 +424,22 @@ async fn refresh_resolves_accounts_routes_and_signs_with_the_original_key() {
         assert_eq!(result.data.refresh_token_expires_in, Some(86400));
         assert!(!format!("{result:?}").contains("new-refresh"));
         assert!(!format!("{result:?}").contains("new-uat"));
-        for _ in 0..2 {
+        for _ in 0..3 {
             let result = authen
                 .oauth
                 .refresh_dpop("new-refresh", &key, &clock)
                 .await
                 .unwrap();
             assert!(result.data.refresh_token.is_none());
+            assert!(result.status_message.is_none());
         }
 
         assert_eq!(
             *seen.lock().unwrap(),
-            vec![format!("{logical_base}/oauth/v3/token"); 3]
+            vec![format!("{logical_base}/oauth/v3/token"); 4]
         );
         let requests = requests.lock().unwrap();
-        assert_eq!(requests.len(), 3);
+        assert_eq!(requests.len(), 4);
         let request = &requests[0];
         assert!(request.starts_with("POST /gateway/oauth/v3/token "));
         assert!(!request.contains("caller-credential"));

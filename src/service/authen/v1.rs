@@ -13,7 +13,7 @@ use crate::service::common::RestRequest;
 use crate::transport;
 
 mod dpop_oauth;
-pub use dpop_oauth::DPoPRefreshResp;
+pub use dpop_oauth::{DPoPDeviceTokenResp, DPoPRefreshResp};
 
 // ── Domain types ──
 
@@ -484,16 +484,14 @@ impl<'a> AccessToken<'a> {
         scope: Option<&str>,
         option: &RequestOption,
     ) -> Result<DeviceAuthorization, LarkError> {
-        let app_secret = self.require_app_secret()?;
         let mut request_option = option.clone();
-        let basic_auth = base64::engine::general_purpose::STANDARD
-            .encode(format!("{}:{app_secret}", self.config.app_id));
+        let basic_auth = self.device_authorization_basic_auth()?;
         request_option
             .headers
             .get_or_insert_with(http::HeaderMap::new)
             .insert(
                 http::header::AUTHORIZATION,
-                http::HeaderValue::from_str(&format!("Basic {basic_auth}"))
+                http::HeaderValue::from_str(&basic_auth)
                     .map_err(|err| LarkError::IllegalParam(err.to_string()))?,
             );
 
@@ -512,40 +510,14 @@ impl<'a> AccessToken<'a> {
 
         let api_resp =
             transport::raw_send_absolute_url(self.config, &api_req, &request_option, None).await?;
-        let response: DeviceAuthorizationResponse = serde_json::from_slice(&api_resp.raw_body)
-            .map_err(|err| LarkError::Token(err.to_string()))?;
-        if !(200..300).contains(&api_resp.status_code) || response.error.is_failure() {
-            return Err(oauth_response_error(
-                "request device authorization",
-                &response.error,
-            ));
-        }
-        if response.device_code.is_empty()
-            || response.user_code.is_empty()
-            || response.verification_uri.is_empty()
-        {
-            return Err(LarkError::Token(
-                "device authorization response is missing required fields".to_owned(),
-            ));
-        }
-        if response.expires_in == 0 {
-            return Err(LarkError::Token(
-                "device authorization response has an invalid expires_in".to_owned(),
-            ));
-        }
+        DeviceAuthorizationResponse::decode(&api_resp, 1)
+    }
 
-        Ok(DeviceAuthorization {
-            device_code: response.device_code,
-            user_code: response.user_code,
-            verification_uri_complete: if response.verification_uri_complete.is_empty() {
-                response.verification_uri.clone()
-            } else {
-                response.verification_uri_complete
-            },
-            verification_uri: response.verification_uri,
-            expires_in: response.expires_in,
-            interval: response.interval.max(1),
-        })
+    fn device_authorization_basic_auth(&self) -> Result<String, LarkError> {
+        let app_secret = self.require_app_secret()?;
+        let credentials = base64::engine::general_purpose::STANDARD
+            .encode(format!("{}:{app_secret}", self.config.app_id));
+        Ok(format!("Basic {credentials}"))
     }
 
     /// Polls until the device flow is approved, denied, or expires.
@@ -853,6 +825,52 @@ struct DeviceAuthorizationResponse {
     expires_in: u64,
     #[serde(default)]
     interval: u64,
+}
+
+impl DeviceAuthorizationResponse {
+    fn decode(
+        api_resp: &crate::resp::ApiResp,
+        default_interval: u64,
+    ) -> Result<DeviceAuthorization, LarkError> {
+        let response: Self = serde_json::from_slice(&api_resp.raw_body)
+            .map_err(|err| LarkError::Token(err.to_string()))?;
+        if !(200..300).contains(&api_resp.status_code) || response.error.is_failure() {
+            return Err(oauth_response_error(
+                "request device authorization",
+                &response.error,
+            ));
+        }
+        if response.device_code.is_empty()
+            || response.user_code.is_empty()
+            || response.verification_uri.is_empty()
+        {
+            return Err(LarkError::Token(
+                "device authorization response is missing required fields".to_owned(),
+            ));
+        }
+        if response.expires_in == 0 {
+            return Err(LarkError::Token(
+                "device authorization response has an invalid expires_in".to_owned(),
+            ));
+        }
+
+        Ok(DeviceAuthorization {
+            device_code: response.device_code,
+            user_code: response.user_code,
+            verification_uri_complete: if response.verification_uri_complete.is_empty() {
+                response.verification_uri.clone()
+            } else {
+                response.verification_uri_complete
+            },
+            verification_uri: response.verification_uri,
+            expires_in: response.expires_in,
+            interval: if response.interval == 0 {
+                default_interval
+            } else {
+                response.interval
+            },
+        })
+    }
 }
 
 fn oauth_accounts_base_url(base_url: &str) -> &str {
