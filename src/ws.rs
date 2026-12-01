@@ -40,10 +40,54 @@ use crate::constants::HEADER_X_TARGET_SERVICE;
 use crate::error::LarkError;
 use crate::event::EventDispatcher;
 
-// ── Generated protobuf types ──
+// ── Protobuf wire types (matching proto/ws.proto) ──
 
+/// Protobuf frame definitions for the Lark WebSocket gateway (`proto/ws.proto`).
 pub mod proto {
-    include!(concat!(env!("OUT_DIR"), "/larksuite.ws.rs"));
+    /// A key-value metadata header attached to a WebSocket [`Frame`].
+    #[derive(Clone, PartialEq, ::prost::Message)]
+    pub struct Header {
+        /// Header key.
+        #[prost(string, required, tag = "1")]
+        pub key: ::prost::alloc::string::String,
+        /// Header value.
+        #[prost(string, required, tag = "2")]
+        pub value: ::prost::alloc::string::String,
+    }
+
+    /// Frame is the binary framing unit exchanged over the WebSocket connection.
+    ///
+    /// The Lark WebSocket gateway uses protobuf-encoded binary WebSocket messages.
+    #[derive(Clone, PartialEq, ::prost::Message)]
+    pub struct Frame {
+        /// Monotonic sequence identifier for the frame.
+        #[prost(uint64, required, tag = "1")]
+        pub seq_id: u64,
+        /// Log identifier for tracing.
+        #[prost(uint64, required, tag = "2")]
+        pub log_id: u64,
+        /// Target gateway service identifier.
+        #[prost(int32, required, tag = "3")]
+        pub service: i32,
+        /// Frame method (`0` = control, `1` = data).
+        #[prost(int32, required, tag = "4")]
+        pub method: i32,
+        /// Key-value metadata headers.
+        #[prost(message, repeated, tag = "5")]
+        pub headers: ::prost::alloc::vec::Vec<Header>,
+        /// Optional payload encoding descriptor.
+        #[prost(string, optional, tag = "6")]
+        pub payload_encoding: ::core::option::Option<::prost::alloc::string::String>,
+        /// Optional payload content type descriptor.
+        #[prost(string, optional, tag = "7")]
+        pub payload_type: ::core::option::Option<::prost::alloc::string::String>,
+        /// Optional binary frame payload.
+        #[prost(bytes = "vec", optional, tag = "8")]
+        pub payload: ::core::option::Option<::prost::alloc::vec::Vec<u8>>,
+        /// Optional extended string log identifier.
+        #[prost(string, optional, tag = "9")]
+        pub log_id_new: ::core::option::Option<::prost::alloc::string::String>,
+    }
 }
 
 // Frame method constants (matches Go SDK FrameType)
@@ -2902,5 +2946,57 @@ mod tests {
         let h = make_header("key1", "val1");
         assert_eq!(h.key, "key1");
         assert_eq!(h.value, "val1");
+    }
+
+    #[test]
+    fn proto_frame_wire_tags_and_required_fields_match_schema() {
+        let frame = proto::Frame {
+            seq_id: 1,
+            log_id: 2,
+            service: 3,
+            method: 1,
+            headers: vec![proto::Header {
+                key: "k".to_string(),
+                value: "v".to_string(),
+            }],
+            payload_encoding: Some("utf8".to_string()),
+            payload_type: Some("json".to_string()),
+            payload: Some(b"{}".to_vec()),
+            log_id_new: Some("log-9".to_string()),
+        };
+
+        let encoded = frame.encode_to_vec();
+        // Verify exact proto2 field tags 1..=9 against proto/ws.proto.
+        let expected: Vec<u8> = vec![
+            0x08, 0x01, // tag 1 (varint): SeqID = 1
+            0x10, 0x02, // tag 2 (varint): LogID = 2
+            0x18, 0x03, // tag 3 (varint): service = 3
+            0x20, 0x01, // tag 4 (varint): method = 1
+            0x2a, 0x06, 0x0a, 0x01, b'k', 0x12, 0x01, b'v', // tag 5 (len): Header
+            0x32, 0x04, b'u', b't', b'f', b'8', // tag 6 (len): payload_encoding
+            0x3a, 0x04, b'j', b's', b'o', b'n', // tag 7 (len): payload_type
+            0x42, 0x02, b'{', b'}', // tag 8 (len): payload
+            0x4a, 0x05, b'l', b'o', b'g', b'-', b'9', // tag 9 (len): LogIDNew
+        ];
+        assert_eq!(encoded, expected);
+        assert_eq!(proto::Frame::decode(encoded.as_slice()).unwrap(), frame);
+
+        // Proto2 required fields are always encoded on the wire even when zero/empty,
+        // while None optional fields are omitted.
+        let zero_frame = proto::Frame {
+            seq_id: 0,
+            log_id: 0,
+            service: 0,
+            method: 0,
+            headers: Vec::new(),
+            payload_encoding: None,
+            payload_type: None,
+            payload: None,
+            log_id_new: None,
+        };
+        assert_eq!(
+            zero_frame.encode_to_vec(),
+            vec![0x08, 0x00, 0x10, 0x00, 0x18, 0x00, 0x20, 0x00]
+        );
     }
 }

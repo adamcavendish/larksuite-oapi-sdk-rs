@@ -14,7 +14,7 @@ categories = ["api-bindings", "web-programming::http-client"]
 axum = ["dep:axum"]
 messaging = []
 channel = ["messaging", "ws"]
-ws = ["dep:tokio-tungstenite", "dep:prost", "dep:futures-util", "dep:prost-build"]
+ws = ["dep:tokio-tungstenite", "dep:prost", "dep:futures-util"]
 
 [dependencies]
 aes = "0.9"
@@ -45,8 +45,6 @@ tracing = "0.1"
 url = "2"
 uuid = { version = "1", features = ["v4"] }
 
-[build-dependencies]
-prost-build = { version = "0.13", optional = true }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "test-util"] }

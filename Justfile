@@ -53,7 +53,7 @@ test:
 test-all:
     cargo nextest run --workspace
     PROTOC=/definitely/unavailable/protoc cargo nextest run --workspace --no-default-features --features messaging
-    cargo nextest run --workspace --all-features
+    PROTOC=/definitely/unavailable/protoc cargo nextest run --workspace --all-features
     cargo test --doc --workspace
 
 # Verify the checked-in Go compatibility metadata against the Go SDK tags
