@@ -2,12 +2,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::require_app_user;
+use super::sensitive_response::{
+    decode_response, invalid_response, platform_error, required_segment,
+};
 use crate::config::Config;
 use crate::constants::AccessTokenType;
 use crate::error::LarkError;
 use crate::req::RequestOption;
-use crate::resp::{ApiResp, CodeError, CodeErrorInfo};
 use crate::service::common::RestRequest;
+
+const RESOURCE: &str = "Spark OpenAPI key";
 
 /// One page of Spark OpenAPI keys. Omitted paging fields use server defaults.
 #[derive(Debug, Clone, Copy)]
@@ -75,8 +79,9 @@ impl OpenApiKeyResource<'_> {
         .query("offset", query.offset)
         .send_raw()
         .await
-        .map_err(sanitize_request_error)?;
-        let data: Option<ListKeyData> = decode_response(&response)?;
+        .map_err(sanitize_key_error)?;
+        let data: Option<ListKeyData> =
+            decode_response(RESOURCE, &response).map_err(sanitize_key_error)?;
         let infos = data.and_then(|data| data.infos).unwrap_or_default();
         Ok(infos.into_iter().map(OpenApiKeyInfo::from).collect())
     }
@@ -100,22 +105,13 @@ impl OpenApiKeyResource<'_> {
         .path_param("key_id", required_segment("key_id", key_id)?)
         .send_raw()
         .await
-        .map_err(sanitize_request_error)?;
-        let data: Option<GetKeyData> = decode_response(&response)?;
+        .map_err(sanitize_key_error)?;
+        let data: Option<GetKeyData> =
+            decode_response(RESOURCE, &response).map_err(sanitize_key_error)?;
         data.and_then(|data| data.info)
             .map(OpenApiKeyInfo::from)
-            .ok_or_else(|| invalid_response(&response, "missing data.info"))
+            .ok_or_else(|| invalid_response(RESOURCE, &response, "missing data.info"))
     }
-}
-
-fn required_segment<'a>(name: &str, value: &'a str) -> Result<&'a str, LarkError> {
-    let value = value.trim();
-    if matches!(value, "" | "." | "..") {
-        return Err(LarkError::IllegalParam(format!(
-            "{name} must be a nonempty ID"
-        )));
-    }
-    Ok(value)
 }
 
 #[derive(Deserialize)]
@@ -152,69 +148,8 @@ impl From<WireKeyInfo> for OpenApiKeyInfo {
     }
 }
 
-#[derive(Deserialize)]
-struct KeyEnvelope {
-    code: i64,
-    data: Option<Value>,
-    error: Option<Value>,
-}
-
-fn decode_response<T: serde::de::DeserializeOwned>(
-    response: &ApiResp,
-) -> Result<Option<T>, LarkError> {
-    let envelope = serde_json::from_slice::<KeyEnvelope>(&response.raw_body)
-        .map_err(|_| invalid_response(response, "invalid response envelope"))?;
-    if envelope.code != 0 {
-        let body_log_id = envelope
-            .error
-            .as_ref()
-            .and_then(|error| error.get("log_id"))
-            .and_then(Value::as_str);
-        return Err(platform_error(
-            envelope.code,
-            response_id(response).or(body_log_id),
-        ));
-    }
-    if !(200..300).contains(&response.status_code) {
-        return Err(invalid_response(response, "unexpected HTTP status"));
-    }
-    envelope
-        .data
-        .map(serde_json::from_value)
-        .transpose()
-        .map_err(|_| invalid_response(response, "invalid response data"))
-}
-
-fn response_id(response: &ApiResp) -> Option<&str> {
-    response.log_id().or_else(|| response.request_id())
-}
-
-fn invalid_response(response: &ApiResp, reason: &str) -> LarkError {
-    let status = response.status_code;
-    let mut message = format!("Spark OpenAPI key response (HTTP {status}): {reason}");
-    if let Some(id) = response_id(response) {
-        message.push_str(&format!(" (request ID: {id})"));
-    }
-    LarkError::Http(aioduct::Error::Other(Box::new(std::io::Error::new(
-        std::io::ErrorKind::InvalidData,
-        message,
-    ))))
-}
-
-fn platform_error(code: i64, id: Option<&str>) -> LarkError {
-    CodeError {
-        code,
-        msg: "Spark OpenAPI key request rejected".into(),
-        error: id.map(|id| CodeErrorInfo {
-            log_id: Some(id.to_owned()),
-            ..Default::default()
-        }),
-    }
-    .into()
-}
-
-// The retry layer can surface some business errors before returning an ApiResp.
-fn sanitize_request_error(error: LarkError) -> LarkError {
+// Keep the same public error summary for business errors from transport and decoding.
+fn sanitize_key_error(error: LarkError) -> LarkError {
     match error {
         LarkError::Api(error) => platform_error(
             error.code,
@@ -222,6 +157,7 @@ fn sanitize_request_error(error: LarkError) -> LarkError {
                 .error
                 .as_ref()
                 .and_then(|details| details.log_id.as_deref()),
+            format!("{RESOURCE} request rejected"),
         ),
         other => other,
     }

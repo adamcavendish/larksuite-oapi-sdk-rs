@@ -126,3 +126,36 @@ are omitted from the public results and debug logs. The SDK keeps platform
 error codes and available diagnostic IDs with a fixed error summary.
 
 Contract source: [official CLI OpenAPI key reads](https://github.com/larksuite/cli/pull/1596).
+
+## Read app collaborators and policy
+
+Use `client.spark().collaborator.list` to read an app's direct collaborators
+and `.get_settings` to inspect its collaborator policy. Both calls use a
+user access token with `spark:app:read`. The list has optional role and member
+type filters and returns all matching collaborators in one response.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::service::spark::v1::{CollaboratorRole, ListCollaboratorsQuery};
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+
+# async fn read_collaborators(client: &LarkClient, app_id: &str, user_token: String) -> Result<(), LarkError> {
+let option = RequestOption {
+    user_access_token: Some(user_token),
+    ..Default::default()
+};
+let spark = client.spark();
+let query = ListCollaboratorsQuery::new(app_id).role(CollaboratorRole::Edit);
+let collaborators = spark.collaborator.list(&query, &option).await?;
+let settings = spark.collaborator.get_settings(app_id, &option).await?;
+# let _ = (collaborators, settings);
+# Ok(())
+# }
+```
+
+Each collaborator carries a typed user, department, or chat external ID.
+The policy fields are optional and reflect what Spark reports for the app.
+Raw response bodies and internal metadata such as `meta_token` are omitted
+from results, errors, and debug logs. Errors retain available platform codes
+and diagnostic IDs.
+
+[Official CLI collaborator contract](https://github.com/larksuite/cli/pull/2230)

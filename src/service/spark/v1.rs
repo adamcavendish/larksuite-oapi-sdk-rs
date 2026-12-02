@@ -13,12 +13,15 @@ use crate::service::common::{
 use crate::service::go_compatibility::{GoCompatibility, GoCompatibilityEndpoint};
 use serde::Serialize;
 
+mod collaborator;
 mod db_audit;
 mod features;
 mod openapi_key;
 mod page_source;
 mod release;
+mod sensitive_response;
 mod session;
+pub use collaborator::*;
 pub use db_audit::*;
 pub use openapi_key::*;
 pub use page_source::*;
@@ -1842,6 +1845,7 @@ pub struct V1<'a> {
     pub db_sync: DbSyncResource<'a>,
     pub db_audit: DbAuditResource<'a>,
     pub openapi_key: OpenApiKeyResource<'a>,
+    pub collaborator: CollaboratorResource<'a>,
     pub app_enum: AppEnumResource<'a>,
     pub app_storage: AppStorageResource<'a>,
     pub app_table: AppTableResource<'a>,
@@ -1858,6 +1862,7 @@ impl<'a> V1<'a> {
             db_sync: DbSyncResource { config },
             db_audit: DbAuditResource { config },
             openapi_key: OpenApiKeyResource { config },
+            collaborator: CollaboratorResource { config },
             app_enum: AppEnumResource { config },
             app_storage: AppStorageResource { config },
             app_table: AppTableResource { config },

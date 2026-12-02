@@ -13,7 +13,7 @@ use crate::constants::{
 };
 use crate::error::LarkError;
 use crate::req::{ApiReq, FormDataValue, ReqBody, RequestOption};
-use crate::resp::{ApiResp, CodeError, RawResponse};
+use crate::resp::{ApiResp, CodeError, CodeErrorInfo, RawResponse};
 use crate::token::{AppTicketManager, TokenManager};
 
 type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -390,16 +390,38 @@ async fn do_request(
             credentials.token.as_deref(),
         )
         .await?;
-        classify_buffered_response(config, resp).await
+        classify_buffered_response(config, api_req, resp).await
     })
     .await
 }
 
 async fn classify_buffered_response(
     config: &Config,
+    api_req: &ApiReq,
     resp: ApiResp,
 ) -> Result<RequestAttempt<ApiResp>, LarkError> {
     Ok(match response_retry_error(config, &resp).await {
+        Some(LarkError::Api(error)) if is_spark_collaborator_path(&api_req.api_path) => {
+            // Retried token errors may bypass the resource's response decoder.
+            RequestAttempt::Retry(
+                CodeError {
+                    code: error.code,
+                    msg: format!(
+                        "Spark collaborator request rejected (HTTP {})",
+                        resp.status_code
+                    ),
+                    error: resp
+                        .log_id()
+                        .or_else(|| resp.request_id())
+                        .or_else(|| error.error.as_ref()?.log_id.as_deref())
+                        .map(|id| CodeErrorInfo {
+                            log_id: Some(id.to_owned()),
+                            ..Default::default()
+                        }),
+                }
+                .into(),
+            )
+        }
         Some(err) => RequestAttempt::Retry(err),
         None => RequestAttempt::Done(resp),
     })
@@ -752,9 +774,12 @@ fn receive_response<'a>(
         let status_code = status.as_u16();
         if let Err(error) = check_status_errors(api_req, status_code, response.headers()) {
             if api_req.http_method == http::Method::GET
-                && is_spark_openapi_key_path(&api_req.api_path)
+                && (is_spark_openapi_key_path(&api_req.api_path)
+                    || is_spark_collaborator_path(&api_req.api_path))
             {
-                return Err(key_gateway_diagnostics(error, response, config.req_timeout).await);
+                return Err(
+                    sensitive_gateway_diagnostics(error, response, config.req_timeout).await,
+                );
             }
             return Err(error);
         }
@@ -1089,7 +1114,7 @@ fn check_status_errors(
     Ok(())
 }
 
-async fn key_gateway_diagnostics(
+async fn sensitive_gateway_diagnostics(
     error: LarkError,
     response: aioduct::Response,
     timeout: std::time::Duration,
@@ -1221,12 +1246,22 @@ fn is_sensitive_log_endpoint(raw_url: &str) -> bool {
             | crate::constants::TENANT_ACCESS_TOKEN_URL_PATH
             | crate::constants::APPLY_APP_TICKET_PATH
     ) || is_spark_openapi_key_path(&path)
+        || is_spark_collaborator_path(&path)
+}
+
+fn spark_app_subpath(path: &str) -> Option<&str> {
+    path.rsplit_once("/open-apis/spark/v1/apps/")
+        .and_then(|(_, app_path)| app_path.split_once('/'))
+        .map(|(_, subpath)| subpath)
 }
 
 fn is_spark_openapi_key_path(path: &str) -> bool {
-    path.rsplit_once("/open-apis/spark/v1/apps/")
-        .and_then(|(_, app_path)| app_path.split_once('/'))
-        .is_some_and(|(_, path)| path == "oapi_apikeys" || path.starts_with("oapi_apikeys/"))
+    spark_app_subpath(path)
+        .is_some_and(|path| path == "oapi_apikeys" || path.starts_with("oapi_apikeys/"))
+}
+
+fn is_spark_collaborator_path(path: &str) -> bool {
+    matches!(spark_app_subpath(path), Some("members" | "member-settings"))
 }
 
 fn redact_json_for_logging(value: &Value) -> Value {
