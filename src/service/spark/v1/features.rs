@@ -86,7 +86,7 @@ impl AppResource<'_> {
         .path_param("app_id", required("app_id", app_id)?)
         .path_param("feature_name", required("feature_name", feature_name)?)
         .json_body(&serde_json::json!({"idempotent_key": key(idempotent_key)?}))?
-        .send_json_once()
+        .send_json_without_replay()
         .await
     }
 }

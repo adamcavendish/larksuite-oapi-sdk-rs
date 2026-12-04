@@ -1557,13 +1557,14 @@ impl<'a> ReadUsersMessageQuery<'a> {
 }
 
 impl<'a> MessageResource<'a> {
+    /// Send a message. Automatic retries require a nonblank idempotency UUID.
     pub async fn create(
         &self,
         receive_id_type: &str,
         body: &CreateMessageReqBody,
         option: &RequestOption,
     ) -> Result<CreateMessageResp, LarkError> {
-        RestRequest::new(
+        let request = RestRequest::new(
             self.config,
             http::Method::POST,
             "/open-apis/im/v1/messages",
@@ -1571,11 +1572,23 @@ impl<'a> MessageResource<'a> {
             option,
         )
         .query("receive_id_type", receive_id_type)
-        .json_body(body)?
-        .send_response::<MessageRespData, CreateMessageResp>()
-        .await
+        .json_body(body)?;
+        if body
+            .uuid
+            .as_deref()
+            .is_some_and(|uuid| !uuid.trim().is_empty())
+        {
+            request
+                .send_response::<MessageRespData, CreateMessageResp>()
+                .await
+        } else {
+            request
+                .send_response_without_replay::<MessageRespData, CreateMessageResp>()
+                .await
+        }
     }
 
+    /// Reply to a message. Automatic retries require a nonblank idempotency UUID.
     pub async fn reply(
         &self,
         message_id: &str,
@@ -1583,16 +1596,27 @@ impl<'a> MessageResource<'a> {
         option: &RequestOption,
     ) -> Result<ReplyMessageResp, LarkError> {
         let path = format!("/open-apis/im/v1/messages/{message_id}/reply");
-        RestRequest::new(
+        let request = RestRequest::new(
             self.config,
             http::Method::POST,
             path,
             vec![AccessTokenType::Tenant, AccessTokenType::User],
             option,
         )
-        .json_body(body)?
-        .send_response::<MessageRespData, ReplyMessageResp>()
-        .await
+        .json_body(body)?;
+        if body
+            .uuid
+            .as_deref()
+            .is_some_and(|uuid| !uuid.trim().is_empty())
+        {
+            request
+                .send_response::<MessageRespData, ReplyMessageResp>()
+                .await
+        } else {
+            request
+                .send_response_without_replay::<MessageRespData, ReplyMessageResp>()
+                .await
+        }
     }
 
     pub async fn patch(

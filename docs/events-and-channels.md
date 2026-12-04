@@ -145,6 +145,9 @@ a thread, use `ChannelMessaging::reply` or `ChannelMessaging::reply_in_thread`.
 Both methods only call the reply endpoint and return its error unchanged. Set
 `uuid` to opt into Lark's one-hour idempotency window; automatic split messages
 derive distinct UUIDs, so the supplied UUID must leave room for a `-N` suffix.
+IM send and reply requests without a nonblank UUID use a single transport
+attempt with redirects disabled. With a UUID, the configured transport retry
+policy applies and each attempt sends the same UUID.
 
 ```rust,no_run
 use larksuite_oapi_sdk_rs::channel::SendInput;
