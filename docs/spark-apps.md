@@ -159,3 +159,53 @@ from results, errors, and debug logs. Errors retain available platform codes
 and diagnostic IDs.
 
 [Official CLI collaborator contract](https://github.com/larksuite/cli/pull/2230)
+
+## Read Feishu/Lark app bindings
+
+Use `client.spark().lark_integration.list` to find visible self-built
+Feishu/Lark apps that can be bound to a Spark app. Use `.get` to read the
+development and published bindings for a Spark `app_...` ID. Both calls
+require a user access token with `spark:app:read`.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::service::common::PageQuery;
+use larksuite_oapi_sdk_rs::service::spark::ListBindableLarkAppsQuery;
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+
+# async fn read_bindings(client: &LarkClient, app_id: &str, user_token: String) -> Result<(), LarkError> {
+let option = RequestOption {
+    user_access_token: Some(user_token),
+    ..Default::default()
+};
+let spark = client.spark();
+let query = ListBindableLarkAppsQuery::new()
+    .keyword("Reports")
+    .page(PageQuery::new().page_size(15));
+let first = spark.lark_integration.list(&query, &option).await?;
+if let Some(page) = first.data
+    && page.has_more
+    && let Some(token) = page.page_token.as_deref()
+{
+    let query = query.page(query.page.page_token(token));
+    let next = spark.lark_integration.list(&query, &option).await?;
+    # let _ = next;
+}
+let binding = spark.lark_integration.get(app_id, &option).await?;
+# let _ = binding;
+# Ok(())
+# }
+```
+
+The list returns one page at a time. Pass the response cursor back unchanged.
+Treat a missing environment binding with incomplete status flags as unknown.
+When both `consistent` and `has_unpublished_change` are present, an absent
+environment binding indicates that the environment is unbound.
+`has_unpublished_change: true` indicates a development change awaiting a Spark
+release. A false `secret_valid` can also mean the platform could not check the
+credential. An empty `audit_status` indicates no audit status, while a missing
+or unfamiliar value leaves audit status unknown.
+
+Platform errors retain the error code and available log ID even when their
+payload differs from the success response.
+
+[Official CLI binding contract](https://github.com/larksuite/cli/pull/2943)
