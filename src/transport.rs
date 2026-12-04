@@ -96,9 +96,23 @@ pub(crate) async fn request_typed_once<T: for<'de> serde::Deserialize<'de>>(
     option: &RequestOption,
     mode: SendMode,
 ) -> Result<(ApiResp, RawResponse<T>), LarkError> {
+    let resp = request_once(config, api_req, option, mode).await?;
+    let raw: RawResponse<T> = serde_json::from_slice(&resp.raw_body)?;
+    if !raw.code_error.success() {
+        return Err(LarkError::Api(Box::new(raw.code_error)));
+    }
+    Ok((resp, raw))
+}
+
+pub(crate) async fn request_once(
+    config: &Config,
+    api_req: &ApiReq,
+    option: &RequestOption,
+    mode: SendMode,
+) -> Result<ApiResp, LarkError> {
     let span = request_span(api_req);
     let token_type = span.in_scope(|| prepare_request(config, api_req, option))?;
-    let resp = async {
+    async {
         let credentials = resolve_credentials(config, option, token_type).await?;
         let mut attempt = option.clone();
         if attempt.dpop_binding.is_none() {
@@ -114,13 +128,7 @@ pub(crate) async fn request_typed_once<T: for<'de> serde::Deserialize<'de>>(
         .await
     }
     .instrument(span)
-    .await?;
-
-    let raw: RawResponse<T> = serde_json::from_slice(&resp.raw_body)?;
-    if !raw.code_error.success() {
-        return Err(LarkError::Api(Box::new(raw.code_error)));
-    }
-    Ok((resp, raw))
+    .await
 }
 
 #[derive(Debug)]

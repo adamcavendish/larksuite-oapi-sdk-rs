@@ -224,6 +224,16 @@ impl<'a> RestRequest<'a> {
         transport::request(self.config, &self.api_req, self.option).await
     }
 
+    pub(crate) async fn send_raw_without_replay(self) -> Result<ApiResp, LarkError> {
+        transport::request_once(
+            self.config,
+            &self.api_req,
+            self.option,
+            transport::SendMode::WithoutReplay,
+        )
+        .await
+    }
+
     pub(crate) async fn send_json(self) -> Result<JsonResp, LarkError> {
         self.send_v2_response::<crate::JsonValue, JsonResp>().await
     }

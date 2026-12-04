@@ -1,5 +1,5 @@
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use super::require_app_user;
 use crate::config::Config;
@@ -7,7 +7,7 @@ use crate::constants::AccessTokenType;
 use crate::error::LarkError;
 use crate::req::RequestOption;
 use crate::resp::{ApiResp, CodeError, RawResponse};
-use crate::service::common::{PageQuery, RestRequest};
+use crate::service::common::{EmptyResp, PageQuery, RestRequest};
 
 /// Search and pagination for Feishu/Lark apps visible to the calling user.
 #[derive(Debug, Clone, Copy, Default)]
@@ -84,6 +84,15 @@ pub struct LarkIntegrationState {
     pub has_unpublished_change: Option<bool>,
 }
 
+/// The development environment and binding returned by a bind request.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[non_exhaustive]
+pub struct BindLarkAppData {
+    /// Environment reported by the platform. When present, normally `dev`.
+    pub env: Option<String>,
+    pub binding: Option<LarkAppBinding>,
+}
+
 /// Typed response with Spark's HTTP and platform metadata.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -99,7 +108,7 @@ impl<T> LarkIntegrationResp<T> {
     }
 }
 
-/// Read Feishu/Lark app bindings for Spark apps.
+/// Inspect and change Feishu/Lark app bindings for Spark apps.
 pub struct LarkIntegrationResource<'a> {
     pub(super) config: &'a Config,
 }
@@ -140,13 +149,6 @@ impl LarkIntegrationResource<'_> {
         option: &RequestOption,
     ) -> Result<LarkIntegrationResp<LarkIntegrationState>, LarkError> {
         require_app_user(option)?;
-        let app_id = app_id.trim();
-        if app_id.strip_prefix("app_").is_none_or(str::is_empty) {
-            return Err(LarkError::IllegalParam(
-                "app_id must be a Spark app ID starting with app_".into(),
-            ));
-        }
-
         let response = RestRequest::new(
             self.config,
             http::Method::GET,
@@ -154,36 +156,116 @@ impl LarkIntegrationResource<'_> {
             vec![AccessTokenType::User],
             option,
         )
-        .path_param("app_id", app_id)
+        .path_param("app_id", require_app_id(app_id)?)
         .send_raw()
         .await?;
         decode_response(response)
     }
+
+    /// Bind a self-built Feishu/Lark app to the Spark development environment.
+    ///
+    /// Requires a user token with `spark:app:write`. Replacing a binding requires
+    /// a separate unbind first. If the outcome is unclear, call
+    /// [Self::get] before attempting another write.
+    pub async fn bind(
+        &self,
+        app_id: &str,
+        lark_app_id: &str,
+        option: &RequestOption,
+    ) -> Result<LarkIntegrationResp<BindLarkAppData>, LarkError> {
+        require_app_user(option)?;
+        let app_id = require_app_id(app_id)?;
+        let lark_app_id = lark_app_id.trim();
+        if lark_app_id.strip_prefix("cli_").is_none_or(str::is_empty) {
+            return Err(LarkError::IllegalParam(
+                "lark_app_id must be a Feishu/Lark app client ID starting with cli_".into(),
+            ));
+        }
+        #[derive(Serialize)]
+        struct BindBody<'a> {
+            lark_app_id: &'a str,
+        }
+
+        let response = RestRequest::new(
+            self.config,
+            http::Method::POST,
+            "/open-apis/spark/v1/apps/:app_id/feishu-integration/bindings",
+            vec![AccessTokenType::User],
+            option,
+        )
+        .path_param("app_id", app_id)
+        .json_body(&BindBody { lark_app_id })?
+        .send_raw_without_replay()
+        .await?;
+        decode_response(response)
+    }
+
+    /// Remove the development binding with a user token and `spark:app:write`.
+    ///
+    /// The published binding updates on a subsequent Spark release. If the
+    /// outcome is unclear, call [Self::get] before attempting another write.
+    pub async fn unbind(
+        &self,
+        app_id: &str,
+        option: &RequestOption,
+    ) -> Result<EmptyResp, LarkError> {
+        require_app_user(option)?;
+        let response = RestRequest::new(
+            self.config,
+            http::Method::DELETE,
+            "/open-apis/spark/v1/apps/:app_id/feishu-integration/bindings",
+            vec![AccessTokenType::User],
+            option,
+        )
+        .path_param("app_id", require_app_id(app_id)?)
+        .send_raw_without_replay()
+        .await?;
+        let raw = decode_envelope(&response)?;
+        Ok(EmptyResp {
+            api_resp: response,
+            code_error: raw.code_error,
+        })
+    }
+}
+
+fn require_app_id(app_id: &str) -> Result<&str, LarkError> {
+    let app_id = app_id.trim();
+    if app_id.strip_prefix("app_").is_none_or(str::is_empty) {
+        return Err(LarkError::IllegalParam(
+            "app_id must be a Spark app ID starting with app_".into(),
+        ));
+    }
+    Ok(app_id)
 }
 
 fn decode_response<T: DeserializeOwned>(
     api_resp: ApiResp,
 ) -> Result<LarkIntegrationResp<T>, LarkError> {
-    // An error envelope can carry data unrelated to the success schema.
-    let RawResponse {
-        mut code_error,
-        data,
-    } = serde_json::from_slice::<RawResponse<serde_json::Value>>(&api_resp.raw_body)?;
-    if !code_error.success() {
-        if let Some(log_id) = api_resp.log_id().filter(|id| !id.is_empty()) {
-            let info = code_error.error.get_or_insert_with(Default::default);
-            if info.log_id.as_deref().is_none_or(str::is_empty) {
-                info.log_id = Some(log_id.to_owned());
-            }
-        }
-        return Err(code_error.into());
-    }
-
+    let raw = decode_envelope(&api_resp)?;
     Ok(LarkIntegrationResp {
         api_resp,
-        code_error,
-        data: data.map(serde_json::from_value).transpose()?,
+        code_error: raw.code_error,
+        data: raw.data.map(serde_json::from_value).transpose()?,
     })
+}
+
+fn decode_envelope(api_resp: &ApiResp) -> Result<RawResponse<serde_json::Value>, LarkError> {
+    let status = http::StatusCode::from_u16(api_resp.status_code)
+        .unwrap_or(http::StatusCode::INTERNAL_SERVER_ERROR);
+    // An error envelope can carry data unrelated to the success schema.
+    match serde_json::from_slice::<RawResponse<serde_json::Value>>(&api_resp.raw_body) {
+        Ok(mut raw) if !raw.code_error.success() => {
+            if let Some(log_id) = api_resp.log_id().filter(|id| !id.is_empty()) {
+                let info = raw.code_error.error.get_or_insert_with(Default::default);
+                if info.log_id.as_deref().is_none_or(str::is_empty) {
+                    info.log_id = Some(log_id.to_owned());
+                }
+            }
+            Err(raw.code_error.into())
+        }
+        _ if !status.is_success() => Err(aioduct::Error::Status(status).into()),
+        result => result.map_err(LarkError::from),
+    }
 }
 
 fn deserialize_apps<'de, D>(deserializer: D) -> Result<Vec<BindableLarkApp>, D::Error>

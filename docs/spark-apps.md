@@ -208,4 +208,22 @@ or unfamiliar value leaves audit status unknown.
 Platform errors retain the error code and available log ID even when their
 payload differs from the success response.
 
+## Change the development binding
+
+Use `client.spark().lark_integration.bind(app_id, lark_app_id, &option)`
+to bind a Feishu/Lark app to `dev`, and `.unbind(app_id, &option)` to remove
+that binding. Both methods require a user access token with `spark:app:write`.
+The Spark app ID starts with `app_`. Pass the target's `cli_...` client ID
+from the bindable-app list to `bind`.
+
+Replace an existing binding by explicitly calling `unbind` and then `bind`
+with the new client ID. Each call sends one request and disables redirects
+and automatic replay. If a call times out or its outcome is unclear, use
+`get` to verify the current development binding before issuing another
+write. `get` requires the read scope.
+
+Binding changes reach `online` on a subsequent Spark release. Verify runtime
+refresh separately when needed, since a successful write or a matching
+readback confirms configuration state only.
+
 [Official CLI binding contract](https://github.com/larksuite/cli/pull/2943)
