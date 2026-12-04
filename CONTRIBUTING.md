@@ -31,6 +31,9 @@ just doc-check
 just test-all
 ```
 
+To check the Rust snippets in the API error, Spark app and session, event, and
+bot guides on their own, run `cargo test --doc --workspace --all-features`.
+
 The repository supports Rust 1.95.0 and newer. A pull request is easier to
 review when it explains the user problem, compatibility impact, and validation
 performed.

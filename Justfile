@@ -49,12 +49,18 @@ test:
     cargo nextest run --workspace
     cargo test --doc --workspace
 
-# Run tests with all feature combinations
-test-all:
+# Test messaging on its own with protoc unavailable
+test-bare-messaging:
+    PROTOC=/definitely/unavailable/protoc cargo test --workspace --all-targets --no-default-features --features messaging
+
+# Run default and all-feature test suites and compile the guide examples
+test-default-and-all-features:
     cargo nextest run --workspace
-    PROTOC=/definitely/unavailable/protoc cargo nextest run --workspace --no-default-features --features messaging
     PROTOC=/definitely/unavailable/protoc cargo nextest run --workspace --all-features
-    cargo test --doc --workspace
+    PROTOC=/definitely/unavailable/protoc cargo test --doc --workspace --all-features
+
+# Run the default, bare messaging, and all-feature test suites
+test-all: test-bare-messaging test-default-and-all-features
 
 # Verify the checked-in Go compatibility metadata against the Go SDK tags
 go-compatibility-check go_sdk:
