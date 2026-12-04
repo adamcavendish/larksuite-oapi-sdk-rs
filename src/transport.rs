@@ -83,10 +83,7 @@ pub(crate) async fn request_typed<T: for<'de> serde::Deserialize<'de>>(
         ));
     }
 
-    let raw: RawResponse<T> = serde_json::from_slice(&resp.raw_body)?;
-    if !raw.code_error.success() {
-        return Err(LarkError::Api(Box::new(raw.code_error)));
-    }
+    let raw = resp.decode_json()?;
     Ok((resp, raw))
 }
 
@@ -97,10 +94,7 @@ pub(crate) async fn request_typed_once<T: for<'de> serde::Deserialize<'de>>(
     mode: SendMode,
 ) -> Result<(ApiResp, RawResponse<T>), LarkError> {
     let resp = request_once(config, api_req, option, mode).await?;
-    let raw: RawResponse<T> = serde_json::from_slice(&resp.raw_body)?;
-    if !raw.code_error.success() {
-        return Err(LarkError::Api(Box::new(raw.code_error)));
-    }
+    let raw = resp.decode_json()?;
     Ok((resp, raw))
 }
 

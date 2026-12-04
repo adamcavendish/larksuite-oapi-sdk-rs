@@ -1,10 +1,13 @@
 use http::HeaderMap;
 use http::header::CONTENT_LENGTH;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 
 use crate::constants::{
     HTTP_HEADER_KEY_LOG_ID, HTTP_HEADER_KEY_REQUEST_ID, HTTP_HEADER_REQUEST_ID,
 };
+use crate::error::LarkError;
 
 /// Raw HTTP response from the Lark API.
 #[derive(Debug, Clone)]
@@ -46,6 +49,42 @@ impl ApiResp {
             }
         }
         None
+    }
+
+    pub(crate) fn decode_json<T: DeserializeOwned>(&self) -> Result<RawResponse<T>, LarkError> {
+        #[derive(Deserialize)]
+        struct Envelope<'a> {
+            #[serde(flatten)]
+            code_error: CodeError,
+            #[serde(borrow)]
+            data: Option<&'a RawValue>,
+        }
+
+        let status = http::StatusCode::from_u16(self.status_code)
+            .unwrap_or(http::StatusCode::INTERNAL_SERVER_ERROR);
+        let envelope = match serde_json::from_slice::<Envelope<'_>>(&self.raw_body) {
+            Ok(mut envelope) if !envelope.code_error.success() => {
+                if let Some(log_id) = self.log_id().filter(|id| !id.is_empty()) {
+                    let info = envelope
+                        .code_error
+                        .error
+                        .get_or_insert_with(Default::default);
+                    if info.log_id.as_deref().is_none_or(str::is_empty) {
+                        info.log_id = Some(log_id.to_owned());
+                    }
+                }
+                return Err(envelope.code_error.into());
+            }
+            _ if !status.is_success() => return Err(aioduct::Error::Status(status).into()),
+            result => result?,
+        };
+        Ok(RawResponse {
+            code_error: envelope.code_error,
+            data: envelope
+                .data
+                .map(|data| serde_json::from_str(data.get()))
+                .transpose()?,
+        })
     }
 }
 

@@ -19,8 +19,12 @@ not change `success()`: only code zero denotes success.
 
 Where an `ApiResp` is retained, `raw_body` provides the original response bytes,
 including malformed message values that the typed representation ignores.
-The typed request path returns nonzero business codes as `LarkError::Api`,
-not as a successful response tuple.
+The typed REST request path classifies nonzero business codes as
+`LarkError::Api` before decoding the success data. An `X-Tt-Logid` header
+fills an absent or empty body log ID. If a non-success HTTP response carries
+no usable business error, the HTTP error is returned even if the response
+body is empty or non-JSON. On a successful HTTP response with no business error,
+invalid response data still returns a JSON error.
 
 ## Source compatibility
 

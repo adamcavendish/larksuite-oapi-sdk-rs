@@ -1,4 +1,4 @@
-use serde::de::DeserializeOwned;
+use serde::de::{DeserializeOwned, IgnoredAny};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use super::require_app_user;
@@ -6,7 +6,7 @@ use crate::config::Config;
 use crate::constants::AccessTokenType;
 use crate::error::LarkError;
 use crate::req::RequestOption;
-use crate::resp::{ApiResp, CodeError, RawResponse};
+use crate::resp::{ApiResp, CodeError};
 use crate::service::common::{EmptyResp, PageQuery, RestRequest};
 
 /// Search and pagination for Feishu/Lark apps visible to the calling user.
@@ -220,7 +220,7 @@ impl LarkIntegrationResource<'_> {
         .path_param("app_id", require_app_id(app_id)?)
         .send_raw_without_replay()
         .await?;
-        let raw = decode_envelope(&response)?;
+        let raw = response.decode_json::<IgnoredAny>()?;
         Ok(EmptyResp {
             api_resp: response,
             code_error: raw.code_error,
@@ -241,31 +241,12 @@ fn require_app_id(app_id: &str) -> Result<&str, LarkError> {
 fn decode_response<T: DeserializeOwned>(
     api_resp: ApiResp,
 ) -> Result<LarkIntegrationResp<T>, LarkError> {
-    let raw = decode_envelope(&api_resp)?;
+    let raw = api_resp.decode_json()?;
     Ok(LarkIntegrationResp {
         api_resp,
         code_error: raw.code_error,
-        data: raw.data.map(serde_json::from_value).transpose()?,
+        data: raw.data,
     })
-}
-
-fn decode_envelope(api_resp: &ApiResp) -> Result<RawResponse<serde_json::Value>, LarkError> {
-    let status = http::StatusCode::from_u16(api_resp.status_code)
-        .unwrap_or(http::StatusCode::INTERNAL_SERVER_ERROR);
-    // An error envelope can carry data unrelated to the success schema.
-    match serde_json::from_slice::<RawResponse<serde_json::Value>>(&api_resp.raw_body) {
-        Ok(mut raw) if !raw.code_error.success() => {
-            if let Some(log_id) = api_resp.log_id().filter(|id| !id.is_empty()) {
-                let info = raw.code_error.error.get_or_insert_with(Default::default);
-                if info.log_id.as_deref().is_none_or(str::is_empty) {
-                    info.log_id = Some(log_id.to_owned());
-                }
-            }
-            Err(raw.code_error.into())
-        }
-        _ if !status.is_success() => Err(aioduct::Error::Status(status).into()),
-        result => result.map_err(LarkError::from),
-    }
 }
 
 fn deserialize_apps<'de, D>(deserializer: D) -> Result<Vec<BindableLarkApp>, D::Error>
