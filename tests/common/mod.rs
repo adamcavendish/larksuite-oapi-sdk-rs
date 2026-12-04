@@ -1,5 +1,34 @@
+use std::io::{self, ErrorKind};
 use std::sync::Arc;
 use std::sync::Mutex;
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, BufReader};
+
+/// Read one buffered HTTP/1.1 request, including its Content-Length body.
+pub async fn read_request(connection: &mut (impl AsyncBufRead + Unpin)) -> io::Result<String> {
+    let mut request = String::new();
+    loop {
+        let previous_length = request.len();
+        if connection.read_line(&mut request).await? == 0 {
+            return Err(io::Error::new(
+                ErrorKind::UnexpectedEof,
+                "incomplete request headers",
+            ));
+        }
+        if &request[previous_length..] == "\r\n" {
+            break;
+        }
+    }
+    let content_length = request
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+        .map_or(Ok(0), |(_, value)| value.trim().parse::<usize>())
+        .map_err(|error| io::Error::new(ErrorKind::InvalidData, error))?;
+    let mut body = vec![0; content_length];
+    connection.read_exact(&mut body).await?;
+    request.push_str(&String::from_utf8_lossy(&body));
+    Ok(request)
+}
 
 /// Spawn a TCP listener that returns canned HTTP responses.
 /// Each accepted connection reads one request then writes the response from
@@ -62,13 +91,11 @@ pub async fn mock_server_with_requests(
                 let counter = Arc::clone(&counter);
                 let requests = Arc::clone(&requests);
                 tokio::spawn(async move {
-                    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                    use tokio::io::AsyncWriteExt;
 
-                    let mut buf = vec![0u8; 8192];
-                    let Ok(n) = stream.read(&mut buf).await else {
+                    let Ok(request) = read_request(&mut BufReader::new(&mut stream)).await else {
                         return;
                     };
-                    let request = String::from_utf8_lossy(&buf[..n]).to_string();
                     requests.lock().unwrap().push(request);
 
                     let idx = counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);

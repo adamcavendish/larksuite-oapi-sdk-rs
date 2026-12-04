@@ -1,6 +1,6 @@
 mod common;
 
-use common::{http_response, http_response_with_headers, mock_server_with_requests};
+use common::{http_response, http_response_with_headers, mock_server_with_requests, read_request};
 use larksuite_oapi_sdk_rs::service::spark::v1::{
     DbAuditEnv, DbAuditListQuery, DbAuditPrecondition, DbAuditRetention, DbAuditSetRequest,
     DbAuditSetting, DbAuditStatusQuery,
@@ -9,8 +9,8 @@ use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
 use serde_json::{Value, json};
 use std::net::SocketAddr;
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::io::{AsyncWriteExt, BufReader};
+use tokio::net::TcpListener;
 use url::Url;
 
 fn client(addr: SocketAddr) -> LarkClient {
@@ -312,26 +312,6 @@ async fn audit_set_rejects_redirects_without_resending_the_write() {
     }
 }
 
-async fn read_request(connection: &mut BufReader<TcpStream>) -> String {
-    let mut request = String::new();
-    loop {
-        let previous_length = request.len();
-        assert_ne!(connection.read_line(&mut request).await.unwrap(), 0);
-        if &request[previous_length..] == "\r\n" {
-            break;
-        }
-    }
-    let content_length = request
-        .lines()
-        .filter_map(|line| line.split_once(':'))
-        .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
-        .map_or(0, |(_, value)| value.trim().parse::<usize>().unwrap());
-    let mut body = vec![0; content_length];
-    connection.read_exact(&mut body).await.unwrap();
-    request.push_str(std::str::from_utf8(&body).unwrap());
-    request
-}
-
 #[tokio::test]
 async fn audit_set_uses_a_fresh_connection_and_does_not_replay_after_disconnect() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -340,7 +320,7 @@ async fn audit_set_uses_a_fresh_connection_and_does_not_replay_after_disconnect(
     let server = tokio::spawn(async move {
         let (socket, _) = listener.accept().await.unwrap();
         let mut warm = BufReader::new(socket);
-        let request = read_request(&mut warm).await;
+        let request = read_request(&mut warm).await.unwrap();
         assert_eq!(
             request_url(&request, "GET").path(),
             "/open-apis/spark/v1/apps/app_x/db/audit_status"
@@ -353,7 +333,7 @@ async fn audit_set_uses_a_fresh_connection_and_does_not_replay_after_disconnect(
         // Keep the GET connection open while waiting for the audit write.
         let (socket, _) = listener.accept().await.unwrap();
         let mut write = BufReader::new(socket);
-        let request = read_request(&mut write).await;
+        let request = read_request(&mut write).await.unwrap();
         assert_eq!(
             request_url(&request, "POST").path(),
             "/open-apis/spark/v1/apps/app_x/db/audit_set"
