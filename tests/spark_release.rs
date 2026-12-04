@@ -339,3 +339,22 @@ async fn detail_preserves_platform_errors_even_with_unexpected_data() {
     assert_eq!(error.error.unwrap().log_id.as_deref(), Some("release-log"));
     handle.abort();
 }
+
+#[tokio::test]
+async fn create_release_keeps_the_http_status_of_a_non_json_error() {
+    let (addr, handle, requests) = mock_server_with_requests(vec![http_response_with_headers(
+        502,
+        "Content-Type: text/html\r\n",
+        "<html>Bad gateway</html>",
+    )])
+    .await;
+    let error = client(addr)
+        .spark()
+        .app
+        .create_release("app", &CreateAppReleaseRequest::new(), &user_option())
+        .await
+        .unwrap_err();
+    assert!(matches!(error, LarkError::Http(aioduct::Error::Status(status)) if status == 502));
+    assert_eq!(requests.lock().unwrap().len(), 1);
+    handle.abort();
+}

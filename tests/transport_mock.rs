@@ -371,6 +371,59 @@ async fn transport_typed_request_api_error() {
 }
 
 #[tokio::test]
+async fn typed_requests_classify_the_envelope_before_success_data() {
+    #[derive(Debug, serde::Deserialize)]
+    struct TestData {
+        #[serde(rename = "id")]
+        _id: String,
+    }
+
+    let (addr, handle, requests) = mock_server_with_requests(vec![
+        http_response_with_headers(
+            403,
+            "X-Tt-Logid: response-log\r\n",
+            r#"{"code":10001,"msg":"denied","data":[{"reason":"policy"}]}"#,
+        ),
+        http_response_with_headers(502, "Content-Type: text/html\r\n", "<h1>Bad gateway</h1>"),
+        http_response(200, r#"{"code":0,"data":{"unexpected":true}}"#),
+        http_response(200, r#"{"code":0,"data":null}"#),
+    ])
+    .await;
+    let client = client_for(addr);
+    let mut request = ApiReq::new(http::Method::GET, "/open-apis/test");
+    request.supported_access_token_types = vec![AccessTokenType::None];
+    let option = RequestOption::default();
+
+    let error = client
+        .raw_request_typed::<TestData>(&request, &option)
+        .await
+        .unwrap_err();
+    let LarkError::Api(error) = error else {
+        panic!("expected platform error, got {error:?}");
+    };
+    assert_eq!(error.code, 10001);
+    assert_eq!(error.msg, "denied");
+    assert_eq!(error.error.unwrap().log_id.as_deref(), Some("response-log"));
+    assert!(matches!(
+        client.raw_request_typed::<TestData>(&request, &option).await,
+        Err(LarkError::Http(aioduct::Error::Status(status))) if status == 502
+    ));
+    assert!(matches!(
+        client
+            .raw_request_typed::<TestData>(&request, &option)
+            .await,
+        Err(LarkError::Json(_))
+    ));
+    let (_, raw) = client
+        .raw_request_typed::<TestData>(&request, &option)
+        .await
+        .unwrap();
+    assert!(raw.data.is_none());
+    assert_eq!(requests.lock().unwrap().len(), 4);
+    handle.abort();
+}
+
+#[tokio::test]
 async fn transport_typed_request_preserves_rendered_api_error() {
     let body = r#"{"code":3350001,"msg":"invalid param","error":{"message":"Invalid request parameter: request. Invalid reason: insertion is required.","log_id":"log-rendered"}}"#;
     let (addr, _h) = mock_server(vec![http_response(200, body)]).await;
