@@ -238,14 +238,8 @@ impl<'a> RestRequest<'a> {
         self.send_v2_response::<crate::JsonValue, JsonResp>().await
     }
 
-    pub(crate) async fn send_json_once(self) -> Result<JsonResp, LarkError> {
-        let (api_resp, raw) = transport::request_typed_once::<crate::JsonValue>(
-            self.config,
-            &self.api_req,
-            self.option,
-            transport::SendMode::Standard,
-        )
-        .await?;
+    pub(crate) async fn send_json_without_replay(self) -> Result<JsonResp, LarkError> {
+        let (api_resp, raw) = self.send_without_replay::<crate::JsonValue>().await?;
         let (api_resp, code_error, data) = parse_v2(api_resp, raw);
         Ok(JsonResp::from_v2_response(api_resp, code_error, data))
     }
@@ -260,6 +254,15 @@ impl<'a> RestRequest<'a> {
             transport::SendMode::WithoutReplay,
         )
         .await
+    }
+
+    pub(crate) async fn send_response_without_replay<T, R>(self) -> Result<R, LarkError>
+    where
+        T: serde::de::DeserializeOwned,
+        R: FromRawResponse<T>,
+    {
+        let (api_resp, raw) = self.send_without_replay::<T>().await?;
+        Ok(R::from_raw_response(api_resp, raw))
     }
 
     pub(crate) async fn download(self) -> Result<DownloadResp, LarkError> {

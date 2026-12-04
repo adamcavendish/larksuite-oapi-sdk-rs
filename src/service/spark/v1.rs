@@ -1164,7 +1164,7 @@ impl<'a> AppResource<'a> {
             option,
         )
         .path_param("app_id", app_id)
-        .send_json_once()
+        .send_json_without_replay()
         .await
     }
 
@@ -1262,7 +1262,7 @@ impl<'a> AppResource<'a> {
         )
         .path_param("app_id", app_id)
         .json_body(&body)?
-        .send_json_once()
+        .send_json_without_replay()
         .await
     }
 

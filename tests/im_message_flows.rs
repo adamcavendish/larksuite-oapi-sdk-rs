@@ -1,8 +1,7 @@
 mod common;
 
-use common::{http_response, mock_server_with_requests};
+use common::{http_response, http_response_with_headers, mock_server_with_requests};
 
-use larksuite_oapi_sdk_rs::LarkClient;
 use larksuite_oapi_sdk_rs::card::v1::{Card, CardDocument, Div, Element, Header, Text};
 use larksuite_oapi_sdk_rs::card::v2::{
     Body as V2Body, Card as V2Card, CardDocument as V2CardDocument, Config as V2Config,
@@ -13,6 +12,7 @@ use larksuite_oapi_sdk_rs::service::im::v1::{
     CreateMessageReqBody, MessageType, PatchMessageReqBody, ReplyMessageReqBody,
     UpdateMessageReqBody,
 };
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError};
 fn div(content: impl Into<String>) -> Element {
     Element::Div(Div::new(Text::lark_md(content)))
 }
@@ -69,6 +69,84 @@ fn message_request_uuid_builders_serialize() {
     assert_eq!(create_json["uuid"], "create-uuid");
     assert_eq!(reply_json["uuid"], "reply-uuid");
     assert_eq!(reply_json["reply_in_thread"], true);
+}
+
+#[tokio::test]
+async fn im_writes_retry_after_504_only_with_a_nonblank_uuid() {
+    let option = RequestOption {
+        user_access_token: Some("test-user".into()),
+        ..Default::default()
+    };
+    for reply in [false, true] {
+        for uuid in [None, Some(" "), Some("same-message")] {
+            let (addr, handle, requests) = mock_server_with_requests(vec![
+                http_response(504, "{}"),
+                http_response(200, r#"{"code":0,"data":{"message_id":"msg"}}"#),
+            ])
+            .await;
+            let client = client_for(addr);
+            let result = if reply {
+                let body = ReplyMessageReqBody {
+                    uuid: uuid.map(str::to_owned),
+                    ..Default::default()
+                };
+                client
+                    .im()
+                    .message
+                    .reply("message", &body, &option)
+                    .await
+                    .map(|_| ())
+            } else {
+                let body = CreateMessageReqBody {
+                    uuid: uuid.map(str::to_owned),
+                    ..Default::default()
+                };
+                client
+                    .im()
+                    .message
+                    .create("chat_id", &body, &option)
+                    .await
+                    .map(|_| ())
+            };
+            let requests = requests.lock().unwrap();
+            if uuid == Some("same-message") {
+                result.unwrap();
+                assert_eq!(requests.len(), 2);
+                for request in requests.iter() {
+                    let (_, body) = request.split_once("\r\n\r\n").unwrap();
+                    assert_eq!(
+                        serde_json::from_str::<serde_json::Value>(body).unwrap()["uuid"],
+                        "same-message"
+                    );
+                }
+            } else {
+                assert!(matches!(result, Err(LarkError::ServerTimeout(_))));
+                assert_eq!(requests.len(), 1);
+            }
+            handle.abort();
+        }
+    }
+}
+
+#[tokio::test]
+async fn im_create_without_uuid_does_not_follow_a_write_redirect() {
+    let (addr, handle, requests) = mock_server_with_requests(vec![
+        http_response_with_headers(307, "Location: /unexpected-replay\r\n", ""),
+        http_response(200, r#"{"code":0}"#),
+    ])
+    .await;
+    let option = RequestOption {
+        user_access_token: Some("test-user".into()),
+        ..Default::default()
+    };
+    let result = client_for(addr)
+        .im()
+        .message
+        .create("chat_id", &CreateMessageReqBody::default(), &option)
+        .await;
+    assert!(matches!(result, Err(LarkError::Http(aioduct::Error::Status(code))) if code == 307));
+    assert_eq!(requests.lock().unwrap().len(), 1);
+    handle.abort();
 }
 
 #[test]

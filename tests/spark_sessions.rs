@@ -1,5 +1,5 @@
 mod common;
-use common::{http_response, mock_server_with_requests};
+use common::{http_response, http_response_with_headers, mock_server_with_requests};
 use larksuite_oapi_sdk_rs::service::common::PageQuery;
 use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
 
@@ -146,6 +146,27 @@ async fn session_mutations_do_not_replay_ambiguous_gateway_failures() {
             "{operation}: {result:?}"
         );
     }
+}
+
+#[tokio::test]
+async fn session_create_does_not_follow_a_write_redirect() {
+    let (addr, handle, requests) = mock_server_with_requests(vec![
+        http_response_with_headers(307, "Location: /unexpected-replay\r\n", ""),
+        http_response(200, r#"{"code":0}"#),
+    ])
+    .await;
+    let client = LarkClient::builder("app", "secret")
+        .base_url(format!("http://{addr}"))
+        .build()
+        .unwrap();
+    let user = RequestOption {
+        user_access_token: Some("session-user".into()),
+        ..Default::default()
+    };
+    let result = client.spark().session.create("app", &user).await;
+    assert!(matches!(result, Err(LarkError::Http(aioduct::Error::Status(code))) if code == 307));
+    assert_eq!(requests.lock().unwrap().len(), 1);
+    handle.abort();
 }
 
 #[tokio::test]
