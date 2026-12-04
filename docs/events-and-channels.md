@@ -57,10 +57,16 @@ For deployments that route the gateway through a dedicated host, configure
 the host and handshake headers independently from the HTTP bootstrap request:
 
 ```rust,no_run
+# use std::collections::HashMap;
+# use larksuite_oapi_sdk_rs::{EventDispatcher, LarkClient, LarkError};
+# fn configure(client: &LarkClient, dispatcher: EventDispatcher) -> Result<(), LarkError> {
 let ws_client = client
     .ws_client(dispatcher)
     .connection_host("websocket.example.com:443")
     .connection_headers(HashMap::from([("X-Route".into(), "events".into())]));
+# let _ = ws_client;
+# Ok(())
+# }
 ```
 
 The host override preserves the server-provided scheme, path, and query. The

@@ -19,6 +19,27 @@
 //! - **WebSocket client** — feature-gated (`ws`) persistent long-connection event stream via [`ws::WsClient`].
 //! - **Axum adapter** — feature-gated (`axum`) integration for HTTP servers.
 
+// Keep the guides standalone in rustdoc while testing their Markdown examples.
+#[cfg(doctest)]
+mod guide_doctests {
+    #[doc = include_str!("../docs/api-errors.md")]
+    mod api_errors {}
+
+    #[doc = include_str!("../docs/spark-apps.md")]
+    mod spark_apps {}
+
+    #[doc = include_str!("../docs/spark-sessions.md")]
+    mod spark_sessions {}
+
+    #[cfg(feature = "ws")]
+    #[doc = include_str!("../docs/tutorial-build-a-feishu-bot.md")]
+    mod bot_tutorial {}
+
+    #[cfg(all(feature = "ws", feature = "messaging"))]
+    #[doc = include_str!("../docs/events-and-channels.md")]
+    mod events_and_channels {}
+}
+
 #[macro_use]
 mod macros;
 pub mod cache;
