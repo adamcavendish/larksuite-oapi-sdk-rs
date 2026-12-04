@@ -7,6 +7,7 @@ use common::{http_response, http_response_with_headers, mock_server_with_request
 use larksuite_oapi_sdk_rs::service::common::PageQuery;
 use larksuite_oapi_sdk_rs::service::spark::v1::ListBindableLarkAppsQuery;
 use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+use serde_json::json;
 
 fn client(addr: SocketAddr) -> LarkClient {
     LarkClient::builder("app", "secret")
@@ -347,6 +348,184 @@ async fn rejects_invalid_input_before_sending_a_request() {
             Err(LarkError::IllegalParam(_))
         ));
     }
+    assert!(requests.lock().unwrap().is_empty());
+    handle.abort();
+}
+
+#[tokio::test]
+async fn writes_use_the_dev_binding_route_with_the_expected_body() {
+    let (addr, handle, requests) = mock_server_with_requests(vec![
+        http_response(
+            200,
+            r#"{
+                "code": 0,
+                "data": {
+                    "env": "dev",
+                    "binding": {"lark_app_id": "cli_target", "bound_at": "1762761600000"}
+                }
+            }"#,
+        ),
+        http_response(200, r#"{"code":0,"data":{}}"#),
+    ])
+    .await;
+    let client = client(addr);
+    let spark = client.spark();
+    let binding = &spark.lark_integration;
+    let option = user_option();
+    let result = binding
+        .bind(" app_a/报告 ", " cli_target ", &option)
+        .await
+        .unwrap();
+    assert!(result.success());
+    let result = result.data.unwrap();
+    assert_eq!(result.env.as_deref(), Some("dev"));
+    let dev = result.binding.unwrap();
+    assert_eq!(dev.lark_app_id.as_deref(), Some("cli_target"));
+    assert_eq!(dev.bound_at, Some(1762761600000));
+    assert!(
+        binding
+            .unbind(" app_a/报告 ", &option)
+            .await
+            .unwrap()
+            .success()
+    );
+
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    let route = "/open-apis/spark/v1/apps/app_a%2F%E6%8A%A5%E5%91%8A/feishu-integration/bindings";
+    for (request, method) in requests.iter().zip(["POST", "DELETE"]) {
+        assert_eq!(
+            request.lines().next().unwrap(),
+            format!("{method} {route} HTTP/1.1")
+        );
+        assert!(
+            request
+                .to_ascii_lowercase()
+                .contains("authorization: bearer integration-user\r\n")
+        );
+    }
+    let (_, bind_body) = requests[0].split_once("\r\n\r\n").unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(bind_body).unwrap(),
+        json!({"lark_app_id": "cli_target"})
+    );
+    assert_eq!(requests[1].split_once("\r\n\r\n").unwrap().1, "");
+    handle.abort();
+}
+
+#[tokio::test]
+async fn writes_preserve_platform_or_http_errors_without_replay() {
+    let outcomes = [
+        (504, http_response(504, "{}")),
+        (
+            307,
+            http_response_with_headers(307, "Location: /unexpected-replay\r\n", ""),
+        ),
+        (
+            200,
+            http_response_with_headers(
+                200,
+                "Content-Type: application/json\r\nX-Tt-Logid: binding-token-error\r\n",
+                r#"{"code":99991671,"msg":"invalid access token","data":[{"reason":"expired"}]}"#,
+            ),
+        ),
+        (403, http_response(403, r#"{"code":0,"data":{}}"#)),
+        (403, http_response(403, "")),
+        (
+            502,
+            http_response_with_headers(
+                502,
+                "Content-Type: text/html\r\n",
+                "<html>Bad Gateway</html>",
+            ),
+        ),
+    ];
+    for method in ["POST", "DELETE"] {
+        for (status, outcome) in &outcomes {
+            let (addr, handle, requests) = mock_server_with_requests(vec![
+                outcome.clone(),
+                http_response(200, r#"{"code":0}"#),
+            ])
+            .await;
+            let client = LarkClient::builder("app", "secret")
+                .base_url(format!("http://{addr}"))
+                .max_retries(2)
+                .build()
+                .unwrap();
+            let spark = client.spark();
+            let error = if method == "POST" {
+                spark
+                    .lark_integration
+                    .bind("app_1", "cli_target", &user_option())
+                    .await
+                    .unwrap_err()
+            } else {
+                spark
+                    .lark_integration
+                    .unbind("app_1", &user_option())
+                    .await
+                    .unwrap_err()
+            };
+            match status {
+                504 => assert!(matches!(error, LarkError::ServerTimeout(_))),
+                200 => {
+                    let LarkError::Api(error) = error else {
+                        panic!("expected platform error, got {error:?}");
+                    };
+                    assert_eq!(error.code, 99991671);
+                    assert_eq!(
+                        error.error.unwrap().log_id.as_deref(),
+                        Some("binding-token-error")
+                    );
+                }
+                _ => assert!(
+                    matches!(error, LarkError::Http(aioduct::Error::Status(code)) if code == *status),
+                    "{method} HTTP {status}: {error:?}"
+                ),
+            }
+            let requests = requests.lock().unwrap();
+            assert_eq!(requests.len(), 1);
+            assert!(requests[0].starts_with(&format!(
+                "{method} /open-apis/spark/v1/apps/app_1/feishu-integration/bindings HTTP/1.1"
+            )));
+            handle.abort();
+        }
+    }
+}
+
+#[tokio::test]
+async fn writes_reject_invalid_ids_and_missing_user_token_without_io() {
+    let (addr, handle, requests) = mock_server_with_requests(vec![http_response(200, "{}")]).await;
+    let client = client(addr);
+    let spark = client.spark();
+    let binding = &spark.lark_integration;
+    let option = user_option();
+    for lark_app_id in ["", "cli_", "app_1", "7123456789"] {
+        assert!(matches!(
+            binding.bind("app_1", lark_app_id, &option).await,
+            Err(LarkError::IllegalParam(_))
+        ));
+    }
+    assert!(matches!(
+        binding.bind("cli_1", "cli_target", &option).await,
+        Err(LarkError::IllegalParam(_))
+    ));
+    assert!(matches!(
+        binding.unbind("cli_1", &option).await,
+        Err(LarkError::IllegalParam(_))
+    ));
+    let tenant_only = RequestOption {
+        tenant_access_token: Some("tenant-only".into()),
+        ..Default::default()
+    };
+    assert!(matches!(
+        binding.bind("app_1", "cli_target", &tenant_only).await,
+        Err(LarkError::IllegalParam(_))
+    ));
+    assert!(matches!(
+        binding.unbind("app_1", &tenant_only).await,
+        Err(LarkError::IllegalParam(_))
+    ));
     assert!(requests.lock().unwrap().is_empty());
     handle.abort();
 }
