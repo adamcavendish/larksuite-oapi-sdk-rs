@@ -66,10 +66,13 @@ logs.
 
 ```toml
 [dependencies]
-larksuite-oapi-sdk-rs = "0.3.13"
+larksuite-oapi-sdk-rs = "0.3.14"
 ```
 
 The minimum supported Rust version is 1.95.0.
+
+See the [0.3.14 upgrade notes](CHANGELOG.md#upgrade-notes) for Spark release
+responses and OKR draft fields.
 
 ## Quick Start
 
@@ -121,10 +124,13 @@ requests connect directly. WebSocket connections use their separate connector.
 | Call an uncovered endpoint | [`examples/raw_api.rs`](examples/raw_api.rs) |
 | Control VC meeting bots | [VC meeting bots](docs/vc-bots.md) |
 | Filter or delete Spark apps | [Spark apps](docs/spark-apps.md) |
+| Query or enable Spark business features | [Spark business features](docs/spark-features.md) |
 | Export Spark app source | [Spark app export](docs/spark-app-export.md) |
+| Browse shared Spark app source files | [Spark app source browsing](docs/spark-page-source.md) |
 | Manage Spark app releases | [Spark app releases](docs/spark-app-export.md#spark-app-releases) |
 | Manage Spark cloud sessions | [Spark cloud sessions](docs/spark-sessions.md) |
 | Preview or apply Spark database schema changes | [Spark database migration](docs/spark-db-migration.md) |
+| Read Spark database audit events | [Spark database audit](docs/spark-db-audit.md) |
 | Use OAuth-bound DPoP credentials | [DPoP](docs/dpop.md) |
 | Interpret API error diagnostics | [API errors](docs/api-errors.md) |
 | Read or modify Mail conversations | [Mail user-mailbox threads](docs/mail-v1-threads.md) |
@@ -150,6 +156,7 @@ requests connect directly. WebSocket connections use their separate connector.
 | Send channel messages | [`examples/channel_send.rs`](examples/channel_send.rs) with `messaging` enabled |
 | Normalize channel messages | [`examples/channel_normalize.rs`](examples/channel_normalize.rs) with `channel` enabled |
 | Search bots or work with OKRs | [`examples/bot_search.rs`](examples/bot_search.rs) and [`examples/okr_v2.rs`](examples/okr_v2.rs) |
+| Read OKR drafts | [OKR draft reads](docs/okr-drafts.md) |
 
 ## Webhook authentication and rotation
 
@@ -176,8 +183,8 @@ and [the event example](examples/event_handler.rs).
   verification workflow for Card JSON and card callbacks.
 - [Events, WebSockets, and channels](docs/events-and-channels.md): webhook
   dispatch, long connections, trusted user channels, replies, and updates.
-- [OAuth SSO](docs/oauth-sso.md): Feishu and Lark browser login, PKCE, token
-  refresh, and application-owned session handling.
+- [OAuth SSO](docs/oauth-sso.md): Feishu and Lark browser login, PKCE, DPoP-bound
+  device authorization and token refresh, and application-owned sessions.
 - [Marketplace ClientAssertion](docs/marketplace-client-assertion.md):
   app-secret-free tenant-token exchange with caller-owned signing.
 - [DPoP](docs/dpop.md): opt-in proof modes, token bindings, key stores,
@@ -187,7 +194,7 @@ and [the event example](examples/event_handler.rs).
 - [Spark app export](docs/spark-app-export.md): streaming source archives,
   storage files, quotas, and app release lifecycle operations.
 - [Spark apps](docs/spark-apps.md): server-side owner and app filters,
-  pagination, and explicit single-send deletion.
+  deletion, key metadata, collaborator policy, and Lark app bindings.
 - [Spark cloud sessions](docs/spark-sessions.md): user-token session creation,
   queue-aware status reads, chat cancellation, and paginated replies.
 - [Spark database migration](docs/spark-db-migration.md): explicit preview,
@@ -243,7 +250,7 @@ literals to create server-owned values.
 
 | Feature | Description |
 | --- | --- |
-| `ws` | WebSocket long-connection event client with protobuf framing. |
+| `ws` | WebSocket long-connection event client with protobuf framing built in Rust. |
 | `messaging` | High-level outbound messaging and resource operations without WebSocket dependencies. |
 | `channel` | Inbound normalization and runtime policy helpers; enables `messaging` and `ws`. |
 | `axum` | Axum adapters for webhook and card-action handlers. |
@@ -254,7 +261,7 @@ separately does not enable the `channel` runtime API.
 
 ```toml
 [dependencies]
-larksuite-oapi-sdk-rs = { version = "0.3.13", features = ["ws", "axum"] }
+larksuite-oapi-sdk-rs = { version = "0.3.14", features = ["ws", "axum"] }
 ```
 
 ## API Coverage

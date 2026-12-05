@@ -953,7 +953,7 @@ dependencies = [
 
 [[package]]
 name = "larksuite-oapi-sdk-rs"
-version = "0.3.13"
+version = "0.3.14"
 dependencies = [
  "aes",
  "aioduct",
