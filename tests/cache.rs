@@ -45,19 +45,3 @@ async fn test_overwrite_key() {
     let val = cache.get("k3").await.unwrap();
     assert_eq!(val.as_deref(), Some("new"));
 }
-
-#[tokio::test]
-async fn test_spawn_cleanup_task_evicts_expired() {
-    let cache = LocalCache::new();
-    cache
-        .set("temp", "data", Duration::from_millis(20))
-        .await
-        .unwrap();
-
-    let _handle = cache.spawn_cleanup_task(Duration::from_millis(10));
-    tokio::time::sleep(Duration::from_millis(50)).await;
-
-    // Entry should be gone (either evicted by cleanup or by lazy eviction on get)
-    let val = cache.get("temp").await.unwrap();
-    assert!(val.is_none());
-}

@@ -43,7 +43,10 @@ impl LocalCache {
     }
 
     /// Spawn a background task that purges expired entries every `interval`.
-    /// Returns a `tokio::task::JoinHandle` — drop it to stop the cleanup loop.
+    ///
+    /// Call [`JoinHandle::abort`](tokio::task::JoinHandle::abort) on the returned handle to
+    /// stop the task. Dropping the handle detaches the task, which continues to hold the
+    /// cache storage until it stops.
     pub fn spawn_cleanup_task(&self, interval: Duration) -> tokio::task::JoinHandle<()> {
         let store = Arc::clone(&self.store);
         tokio::spawn(async move {
@@ -102,5 +105,34 @@ impl Cache for LocalCache {
                 None => Ok(None),
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn cleanup_task_evicts_expired_entries() {
+        let cache = LocalCache::new();
+        let interval = Duration::from_secs(10);
+        let handle = cache.spawn_cleanup_task(interval);
+
+        // Insert entries between the immediate first tick and the next scheduled tick.
+        tokio::time::sleep(interval / 2).await;
+        cache.set("expired", "data", Duration::ZERO).await.unwrap();
+        cache
+            .set("live", "data", Duration::from_secs(60))
+            .await
+            .unwrap();
+        assert!(cache.store.lock().unwrap().contains_key("expired"));
+
+        tokio::time::sleep(interval).await;
+        handle.abort();
+        assert!(handle.await.unwrap_err().is_cancelled());
+
+        let store = cache.store.lock().unwrap();
+        assert!(!store.contains_key("expired"));
+        assert!(store.contains_key("live"));
     }
 }
