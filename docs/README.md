@@ -18,7 +18,7 @@ examples, features, and coverage.
 - [Events, WebSockets, and channels](events-and-channels.md) covers webhook
   dispatch, long connections, trusted user channels, replies, and updates.
 - [OAuth SSO](oauth-sso.md) covers Feishu and Lark browser authorization,
-  authorization-code exchange, refresh-token rotation, and user identity lookup.
+  DPoP-bound device authorization and token refresh, and user identity lookup.
 - [Marketplace ClientAssertion authentication](marketplace-client-assertion.md)
   covers app-secret-free tenant-token exchange for marketplace applications.
 - [DPoP](dpop.md) covers opt-in proof modes for registration, OAuth, and
@@ -28,7 +28,9 @@ examples, features, and coverage.
 - [Spark app export](spark-app-export.md) covers streaming source archives,
   storage files, quotas, and app release lifecycle operations.
 - [Spark apps](spark-apps.md) covers server-side owner and app filters,
-  pagination, and explicit single-send deletion.
+  deletion, key metadata, collaborator policy, and Lark app bindings.
+- [Spark business features](spark-features.md) covers feature switches and
+  recovery using a caller-supplied idempotency key.
 - [Spark app source browsing](spark-page-source.md) covers user-token source
   tree listing and raw source-file streaming.
 - [Spark db sync](spark-db-sync.md) covers user-token Base-to-database sync

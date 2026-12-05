@@ -1,17 +1,60 @@
 # Changelog
 
-## Unreleased
+## [0.3.14] - 2026-12-05
+
+### Upgrade notes
+
+- Spark `get_release` now returns `GetAppReleaseResp` with
+  `Option<AppReleaseDetail>` data. Read typed fields such as `detail.status`
+  and `detail.current_node_info`. The original JSON remains available through
+  `response.api_resp.raw_body`.
+- Update exhaustive OKR v2 request struct literals for the new
+  `apply_to_draft` field. Set it to `None` to omit the field, or use
+  `..Default::default()` when constructing requests.
 
 ### REST service coverage
 
-- Corrected the Spark app release create, get, and list routes to use `/v1`.
-- Submit Spark app release creation once so an ambiguous response or redirect
-  cannot replay the write.
-- Added a server-side `status` filter for Spark app release history.
-- **Breaking:** Spark `get_release` now returns `GetAppReleaseResp` with
-  `Option<AppReleaseDetail>` data. Read typed fields such as `detail.status`
-  and `detail.current_node_info` in place of JSON keys. The original body
-  remains available through `response.api_resp.raw_body`.
+- Added Spark app list filters, deletion, and business feature operations
+  with caller-supplied idempotency keys for feature enable requests.
+- Added Spark app source tree listing and raw source-file streaming, plus
+  database audit settings and paginated row-change events.
+- Added Spark OpenAPI key metadata, collaborator and policy reads, and Lark app
+  binding APIs, including bind and unbind in the development environment.
+- Corrected Spark app release routes to use `/v1` and added server-side
+  status filtering and typed approval details.
+- Added OKR v2 draft markers and draft-aware reads, lists, iterators, and
+  writes, including objective draft publication and discard.
+
+### Authentication
+
+- Added marketplace tenant-token exchange using caller-supplied JWT client
+  assertions and a tenant key. Client-assertion tenant-token exchanges also
+  support an explicit OAuth audience.
+- Added DPoP-bound device authorization and user-token refresh, including
+  Accounts clock calibration and bounded clock-skew recovery.
+
+### Events and WebSocket
+
+- Preserved both Drive comment notice layouts and added accessors for the
+  effective document identifiers and mention flag.
+- Removed the `protoc` build requirement for `ws` and `channel`. WebSocket
+  framing uses Rust `prost` types with the existing wire format.
+
+### Request and response handling
+
+- Prevented automatic replay of IM sends and replies without a nonblank UUID
+  and of single-attempt Spark writes, including release creation. IM calls
+  with a supplied UUID retain configured retries.
+- Preserved platform error codes and log IDs when error data differs from the
+  success response type. Non-success HTTP responses without a usable platform
+  error retain their HTTP status.
+
+### Documentation and validation
+
+- Documented stopping the background token-cache cleanup with
+  `JoinHandle::abort()` and added coverage for periodic expiration.
+- Compiled API error, Spark, and event guide snippets as doctests and removed
+  duplicate suites from CI.
 
 ## [0.3.13] - 2026-10-29
 
@@ -688,6 +731,7 @@ Initial release of larksuite-oapi-sdk-rs, a Rust port of the
 
 - Rust 1.95.0+, edition 2024
 
+[0.3.14]: https://github.com/adamcavendish/larksuite-oapi-sdk-rs/releases/tag/0.3.14
 [0.3.13]: https://github.com/adamcavendish/larksuite-oapi-sdk-rs/releases/tag/0.3.13
 [0.3.12]: https://github.com/adamcavendish/larksuite-oapi-sdk-rs/releases/tag/0.3.12
 [0.3.11]: https://github.com/adamcavendish/larksuite-oapi-sdk-rs/releases/tag/0.3.11
