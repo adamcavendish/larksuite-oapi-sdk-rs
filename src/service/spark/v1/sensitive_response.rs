@@ -32,10 +32,11 @@ pub(super) fn decode_response<T: serde::de::DeserializeOwned>(
             .error
             .as_ref()
             .and_then(|error| error.get("log_id"))
-            .and_then(Value::as_str);
+            .and_then(Value::as_str)
+            .filter(|id| !id.trim().is_empty());
         return Err(platform_error(
             envelope.code,
-            response_id(response).or(body_log_id),
+            response.diagnostic_id().or(body_log_id),
             format!(
                 "{resource} request rejected (HTTP {})",
                 response.status_code
@@ -56,20 +57,8 @@ pub(super) fn decode_response<T: serde::de::DeserializeOwned>(
         .map_err(|_| invalid_response(resource, response, "invalid response data"))
 }
 
-fn response_id(response: &ApiResp) -> Option<&str> {
-    response.log_id().or_else(|| response.request_id())
-}
-
 pub(super) fn invalid_response(resource: &str, response: &ApiResp, reason: &str) -> LarkError {
-    let status = response.status_code;
-    let mut message = format!("{resource} response (HTTP {status}): {reason}");
-    if let Some(id) = response_id(response) {
-        message.push_str(&format!(" (request ID: {id})"));
-    }
-    LarkError::Http(aioduct::Error::Other(Box::new(std::io::Error::new(
-        std::io::ErrorKind::InvalidData,
-        message,
-    ))))
+    response.invalid_sensitive_response(resource, reason)
 }
 
 pub(super) fn platform_error(code: i64, id: Option<&str>, message: String) -> LarkError {

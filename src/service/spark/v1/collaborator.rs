@@ -6,6 +6,7 @@ use crate::config::Config;
 use crate::constants::AccessTokenType;
 use crate::error::LarkError;
 use crate::req::RequestOption;
+use crate::resp::ApiResp;
 use crate::service::common::RestRequest;
 
 const RESOURCE: &str = "Spark collaborator";
@@ -113,37 +114,146 @@ pub struct CollaboratorSettings {
 
 impl CollaboratorSettings {
     fn values_are_valid(&self) -> bool {
+        use CollaboratorSettingField::*;
         [
+            (ExternalAccess, self.external_access.as_deref()),
+            (ExternalInvite, self.external_invite.as_deref()),
+            (LinkShare, self.link_share.as_deref()),
             (
-                self.external_access.as_deref(),
-                &["enabled", "disabled"][..],
-            ),
-            (self.external_invite.as_deref(), &["enabled", "disabled"]),
-            (
-                self.link_share.as_deref(),
-                &[
-                    "closed",
-                    "tenant-readable",
-                    "tenant-editable",
-                    "anyone-readable",
-                ],
-            ),
-            (
+                ManageCollaboratorsBy,
                 self.manage_collaborators_by.as_deref(),
-                &["anyone", "same-tenant", "full-access"],
             ),
-            (self.comment_by.as_deref(), &["viewer", "editor"]),
-            (
-                self.copy_download_by.as_deref(),
-                &["viewer", "editor", "full-access"],
-            ),
+            (CommentBy, self.comment_by.as_deref()),
+            (CopyDownloadBy, self.copy_download_by.as_deref()),
         ]
         .into_iter()
-        .all(|(value, allowed)| value.is_none_or(|value| allowed.contains(&value)))
+        .all(|(field, value)| field.allows(value))
     }
 }
 
-/// Read application collaborators and their policy.
+/// Whether external access is enabled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum CollaboratorExternalAccess {
+    Enabled,
+    Disabled,
+}
+
+/// Who can access the app through a shared link.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+#[non_exhaustive]
+pub enum CollaboratorLinkShare {
+    Closed,
+    TenantReadable,
+    TenantEditable,
+    AnyoneReadable,
+}
+
+/// Who can manage the app's collaborators.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+#[non_exhaustive]
+pub enum CollaboratorManageBy {
+    Anyone,
+    SameTenant,
+    FullAccess,
+}
+
+/// Who can comment on the app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum CollaboratorCommentBy {
+    Viewer,
+    Editor,
+}
+
+/// Partial update of the writable policy fields. Set at least one field.
+/// External invitations follow external access, and copy/download policy is read-only.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct CollaboratorSettingsPatch {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub external_access: Option<CollaboratorExternalAccess>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub link_share: Option<CollaboratorLinkShare>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub manage_collaborators_by: Option<CollaboratorManageBy>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comment_by: Option<CollaboratorCommentBy>,
+}
+
+/// Result of adding or removing a direct collaborator.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct CollaboratorMutation {
+    pub member: Collaborator,
+    pub changed: bool,
+}
+
+/// Result of updating a direct collaborator's role.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct CollaboratorRoleUpdate {
+    pub member: Collaborator,
+    pub before_role: CollaboratorRole,
+    pub after_role: CollaboratorRole,
+    pub changed: bool,
+}
+
+/// Policy field reported in a settings change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum CollaboratorSettingField {
+    ExternalAccess,
+    ExternalInvite,
+    LinkShare,
+    ManageCollaboratorsBy,
+    CommentBy,
+    CopyDownloadBy,
+}
+
+impl CollaboratorSettingField {
+    fn allows(self, value: Option<&str>) -> bool {
+        let allowed: &[&str] = match self {
+            Self::ExternalAccess | Self::ExternalInvite => &["enabled", "disabled"],
+            Self::LinkShare => &[
+                "closed",
+                "tenant-readable",
+                "tenant-editable",
+                "anyone-readable",
+            ],
+            Self::ManageCollaboratorsBy => &["anyone", "same-tenant", "full-access"],
+            Self::CommentBy => &["viewer", "editor"],
+            Self::CopyDownloadBy => &["viewer", "editor", "full-access"],
+        };
+        value.is_none_or(|value| allowed.contains(&value))
+    }
+}
+
+/// Before and after values for one policy field.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[non_exhaustive]
+pub struct CollaboratorSettingChange {
+    pub field: CollaboratorSettingField,
+    pub before: Option<String>,
+    pub after: Option<String>,
+}
+
+/// Result of applying a partial collaborator policy update.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[non_exhaustive]
+pub struct CollaboratorSettingsUpdate {
+    pub settings: CollaboratorSettings,
+    pub changes: Vec<CollaboratorSettingChange>,
+    #[serde(default)]
+    pub changed: bool,
+}
+
+/// Read and manage application collaborators and their policy.
 pub struct CollaboratorResource<'a> {
     pub(super) config: &'a Config,
 }
@@ -178,11 +288,7 @@ impl CollaboratorResource<'_> {
             .ok_or_else(|| invalid_response(RESOURCE, &response, "missing data.items"))?;
         items
             .into_iter()
-            .map(|item| {
-                item.into_collaborator().ok_or_else(|| {
-                    invalid_response(RESOURCE, &response, "invalid collaborator identity")
-                })
-            })
+            .map(|item| item.project(&response))
             .collect()
     }
 
@@ -217,6 +323,212 @@ impl CollaboratorResource<'_> {
         }
         Ok(settings)
     }
+
+    /// Add a collaborator with a user token and the `spark:app:write` scope.
+    /// `None` leaves the notification behavior to Spark. If the outcome is
+    /// unclear, call [Self::list] before attempting another write.
+    pub async fn add(
+        &self,
+        app_id: &str,
+        identity: &CollaboratorIdentity,
+        role: CollaboratorRole,
+        need_notification: Option<bool>,
+        option: &RequestOption,
+    ) -> Result<CollaboratorMutation, LarkError> {
+        require_app_user(option)?;
+        let response = RestRequest::new(
+            self.config,
+            http::Method::POST,
+            "/open-apis/spark/v1/apps/:app_id/members",
+            vec![AccessTokenType::User],
+            option,
+        )
+        .path_param("app_id", require_write_app_id(app_id)?)
+        .json_body(&MemberRoleBody {
+            identity: WriteIdentity::try_from(identity)?,
+            role,
+            need_notification,
+        })?
+        .send_raw_without_replay()
+        .await?;
+        decode_mutation(&response)
+    }
+
+    /// Change a collaborator's role with a user token and `spark:app:write`.
+    /// If the outcome is unclear, call [Self::list] before attempting another write.
+    pub async fn update(
+        &self,
+        app_id: &str,
+        identity: &CollaboratorIdentity,
+        role: CollaboratorRole,
+        option: &RequestOption,
+    ) -> Result<CollaboratorRoleUpdate, LarkError> {
+        require_app_user(option)?;
+        let response = RestRequest::new(
+            self.config,
+            http::Method::PATCH,
+            "/open-apis/spark/v1/apps/:app_id/members",
+            vec![AccessTokenType::User],
+            option,
+        )
+        .path_param("app_id", require_write_app_id(app_id)?)
+        .json_body(&MemberRoleBody {
+            identity: WriteIdentity::try_from(identity)?,
+            role,
+            need_notification: None,
+        })?
+        .send_raw_without_replay()
+        .await?;
+
+        let data: RoleUpdateData = decode_write_data(&response)?;
+        Ok(CollaboratorRoleUpdate {
+            member: data.member.project(&response)?,
+            before_role: data.before_role,
+            after_role: data.after_role,
+            changed: data.changed,
+        })
+    }
+
+    /// Remove a collaborator with a user token and the `spark:app:write` scope.
+    /// If the outcome is unclear, call [Self::list] before attempting another write.
+    pub async fn remove(
+        &self,
+        app_id: &str,
+        identity: &CollaboratorIdentity,
+        option: &RequestOption,
+    ) -> Result<CollaboratorMutation, LarkError> {
+        require_app_user(option)?;
+        let response = RestRequest::new(
+            self.config,
+            http::Method::POST,
+            "/open-apis/spark/v1/apps/:app_id/members/remove",
+            vec![AccessTokenType::User],
+            option,
+        )
+        .path_param("app_id", require_write_app_id(app_id)?)
+        .json_body(&WriteIdentity::try_from(identity)?)?
+        .send_raw_without_replay()
+        .await?;
+        decode_mutation(&response)
+    }
+
+    /// Update the selected policy fields with a user token and `spark:app:write`.
+    /// If the outcome is unclear, call [Self::get_settings] before attempting another write.
+    pub async fn update_settings(
+        &self,
+        app_id: &str,
+        patch: &CollaboratorSettingsPatch,
+        option: &RequestOption,
+    ) -> Result<CollaboratorSettingsUpdate, LarkError> {
+        require_app_user(option)?;
+        if *patch == CollaboratorSettingsPatch::default() {
+            return Err(LarkError::IllegalParam(
+                "set at least one collaborator policy field".into(),
+            ));
+        }
+        let response = RestRequest::new(
+            self.config,
+            http::Method::PATCH,
+            "/open-apis/spark/v1/apps/:app_id/member-settings",
+            vec![AccessTokenType::User],
+            option,
+        )
+        .path_param("app_id", require_write_app_id(app_id)?)
+        .json_body(patch)?
+        .send_raw_without_replay()
+        .await?;
+
+        let data: CollaboratorSettingsUpdate = decode_write_data(&response)?;
+        if !data.settings.values_are_valid()
+            || !data.changes.iter().all(|change| {
+                change.field.allows(change.before.as_deref())
+                    && change.field.allows(change.after.as_deref())
+            })
+        {
+            return Err(invalid_response(
+                RESOURCE,
+                &response,
+                "invalid collaborator policy",
+            ));
+        }
+        Ok(data)
+    }
+}
+
+fn require_write_app_id(app_id: &str) -> Result<&str, LarkError> {
+    let app_id = app_id.trim();
+    valid_id(app_id, "app_").then_some(app_id).ok_or_else(|| {
+        LarkError::IllegalParam("app_id must be a valid Spark app ID starting with app_".into())
+    })
+}
+
+#[derive(Serialize)]
+enum WriteIdentity<'a> {
+    #[serde(rename = "user_open_id")]
+    User(&'a str),
+    #[serde(rename = "department_id")]
+    Department(&'a str),
+    #[serde(rename = "chat_id")]
+    Chat(&'a str),
+}
+
+impl<'a> TryFrom<&'a CollaboratorIdentity> for WriteIdentity<'a> {
+    type Error = LarkError;
+
+    fn try_from(identity: &'a CollaboratorIdentity) -> Result<Self, Self::Error> {
+        match identity {
+            CollaboratorIdentity::User(id) if valid_id(id.trim(), "ou_") => {
+                Ok(Self::User(id.trim()))
+            }
+            CollaboratorIdentity::Department(id) if valid_id(id.trim(), "od-") => {
+                Ok(Self::Department(id.trim()))
+            }
+            CollaboratorIdentity::Chat(id) if valid_id(id.trim(), "oc_") => {
+                Ok(Self::Chat(id.trim()))
+            }
+            _ => Err(LarkError::IllegalParam(
+                "collaborator identity must contain a valid external ID for its type".into(),
+            )),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct MemberRoleBody<'a> {
+    #[serde(flatten)]
+    identity: WriteIdentity<'a>,
+    role: CollaboratorRole,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    need_notification: Option<bool>,
+}
+
+fn decode_write_data<T: serde::de::DeserializeOwned>(response: &ApiResp) -> Result<T, LarkError> {
+    decode_response(RESOURCE, response)?
+        .ok_or_else(|| invalid_response(RESOURCE, response, "missing data"))
+}
+
+fn decode_mutation(response: &ApiResp) -> Result<CollaboratorMutation, LarkError> {
+    let data: MutationData = decode_write_data(response)?;
+    Ok(CollaboratorMutation {
+        member: data.member.project(response)?,
+        changed: data.changed,
+    })
+}
+
+#[derive(Deserialize)]
+struct MutationData {
+    member: WireCollaborator,
+    #[serde(default)]
+    changed: bool,
+}
+
+#[derive(Deserialize)]
+struct RoleUpdateData {
+    member: WireCollaborator,
+    before_role: CollaboratorRole,
+    after_role: CollaboratorRole,
+    #[serde(default)]
+    changed: bool,
 }
 
 #[derive(Deserialize)]
@@ -240,6 +552,11 @@ struct WireCollaborator {
 }
 
 impl WireCollaborator {
+    fn project(self, response: &ApiResp) -> Result<Collaborator, LarkError> {
+        self.into_collaborator()
+            .ok_or_else(|| invalid_response(RESOURCE, response, "invalid collaborator identity"))
+    }
+
     fn into_collaborator(self) -> Option<Collaborator> {
         let identity = match (
             self.member_type,

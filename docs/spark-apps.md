@@ -160,6 +160,41 @@ and diagnostic IDs.
 
 [Official CLI collaborator contract](https://github.com/larksuite/cli/pull/2230)
 
+## Manage app collaborators and policy
+
+Call `client.spark().collaborator.add`, `.update`, or `.remove` to change a
+direct collaborator's access. Use `.update_settings` to patch selected policy
+fields. These calls require a user access token with `spark:app:write`.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::service::spark::v1::{
+    CollaboratorCommentBy, CollaboratorIdentity, CollaboratorRole, CollaboratorSettingsPatch,
+};
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+
+# async fn manage_collaborators(client: &LarkClient, app_id: &str, open_id: String, user_token: String) -> Result<(), LarkError> {
+let option = RequestOption {
+    user_access_token: Some(user_token),
+    ..Default::default()
+};
+let spark = client.spark();
+let member = CollaboratorIdentity::User(open_id);
+let added = spark.collaborator.add(app_id, &member, CollaboratorRole::Edit, Some(false), &option).await?;
+
+let mut patch = CollaboratorSettingsPatch::default();
+patch.comment_by = Some(CollaboratorCommentBy::Editor);
+let updated = spark.collaborator.update_settings(app_id, &patch, &option).await?;
+# let _ = (added, updated);
+# Ok(())
+# }
+```
+
+Pass `None` for `need_notification` to use Spark's default. The settings patch
+sends only fields set by the caller. `external_invite` follows `external_access`,
+and `copy_download_by` is read-only. Each write sends a single request. If a
+timeout or invalid response leaves the outcome unclear, read back the member
+with `list` or the policy with `get_settings` before attempting another write.
+
 ## Read Feishu/Lark app bindings
 
 Use `client.spark().lark_integration.list` to find visible self-built

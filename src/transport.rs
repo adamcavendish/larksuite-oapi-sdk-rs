@@ -413,9 +413,15 @@ async fn classify_buffered_response(
                         resp.status_code
                     ),
                     error: resp
-                        .log_id()
-                        .or_else(|| resp.request_id())
-                        .or_else(|| error.error.as_ref()?.log_id.as_deref())
+                        .diagnostic_id()
+                        .or_else(|| {
+                            error
+                                .error
+                                .as_ref()?
+                                .log_id
+                                .as_deref()
+                                .filter(|id| !id.trim().is_empty())
+                        })
                         .map(|id| CodeErrorInfo {
                             log_id: Some(id.to_owned()),
                             ..Default::default()
@@ -770,14 +776,19 @@ fn receive_response<'a>(
         let (full_url, response) =
             send_http_response(config, api_req, option, bearer_token, mode).await?;
         let status = response.status();
-        if mode == SendMode::WithoutReplay && status.is_redirection() {
+        // The non-replaying client never follows redirects. Collaborator calls
+        // pass this response to their decoder so it can retain diagnostic IDs.
+        if mode == SendMode::WithoutReplay
+            && status.is_redirection()
+            && !is_spark_collaborator_path(&api_req.api_path)
+        {
             return Err(LarkError::Http(aioduct::Error::Status(status)));
         }
         let status_code = status.as_u16();
         if let Err(error) = check_status_errors(api_req, status_code, response.headers()) {
-            if api_req.http_method == http::Method::GET
-                && (is_spark_openapi_key_path(&api_req.api_path)
-                    || is_spark_collaborator_path(&api_req.api_path))
+            if is_spark_collaborator_path(&api_req.api_path)
+                || (api_req.http_method == http::Method::GET
+                    && is_spark_openapi_key_path(&api_req.api_path))
             {
                 return Err(
                     sensitive_gateway_diagnostics(error, response, config.req_timeout).await,
@@ -808,15 +819,30 @@ async fn raw_send_inner(
         header,
         response,
     } = receive_response(config, api_req, option, bearer_token, mode).await?;
-    let raw_body = response.bytes().await.map_err(LarkError::Http)?.to_vec();
-
-    log_buffered_response(config, &full_url, status_code, &header, &raw_body);
-
-    Ok(ApiResp {
+    let mut api_resp = ApiResp {
         status_code,
         header,
-        raw_body,
-    })
+        raw_body: Vec::new(),
+    };
+    api_resp.raw_body = match response.bytes().await {
+        Ok(body) => body.to_vec(),
+        Err(_)
+            if mode == SendMode::WithoutReplay && is_spark_collaborator_path(&api_req.api_path) =>
+        {
+            return Err(api_resp
+                .invalid_sensitive_response("Spark collaborator", "failed to read response body"));
+        }
+        Err(error) => return Err(LarkError::Http(error)),
+    };
+
+    log_buffered_response(
+        config,
+        &full_url,
+        status_code,
+        &api_resp.header,
+        &api_resp.raw_body,
+    );
+    Ok(api_resp)
 }
 
 async fn raw_send_stream_inner(
@@ -1263,7 +1289,10 @@ fn is_spark_openapi_key_path(path: &str) -> bool {
 }
 
 fn is_spark_collaborator_path(path: &str) -> bool {
-    matches!(spark_app_subpath(path), Some("members" | "member-settings"))
+    matches!(
+        spark_app_subpath(path),
+        Some("members" | "members/remove" | "member-settings")
+    )
 }
 
 fn redact_json_for_logging(value: &Value) -> Value {
