@@ -31,6 +31,29 @@ impl ApiResp {
             .and_then(|v| v.to_str().ok())
     }
 
+    pub(crate) fn diagnostic_id(&self) -> Option<&str> {
+        [
+            HTTP_HEADER_KEY_LOG_ID,
+            HTTP_HEADER_KEY_REQUEST_ID,
+            HTTP_HEADER_REQUEST_ID,
+        ]
+        .into_iter()
+        .filter_map(|name| self.header.get(name)?.to_str().ok())
+        .find(|id| !id.trim().is_empty())
+    }
+
+    pub(crate) fn invalid_sensitive_response(&self, resource: &str, reason: &str) -> LarkError {
+        let status = self.status_code;
+        let mut message = format!("{resource} response (HTTP {status}): {reason}");
+        if let Some(id) = self.diagnostic_id() {
+            message.push_str(&format!(" (request ID: {id})"));
+        }
+        LarkError::Http(aioduct::Error::Other(Box::new(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            message,
+        ))))
+    }
+
     pub fn content_length(&self) -> Option<u64> {
         self.header
             .get(CONTENT_LENGTH)
