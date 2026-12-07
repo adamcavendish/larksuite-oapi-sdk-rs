@@ -92,6 +92,45 @@ Contract sources: official larksuite/cli main commits
 [`46c434f5`](https://github.com/larksuite/cli/commit/46c434f5)
 (`shortcuts/apps/apps_list.go`).
 
+## Read automation triggers
+
+Use `client.spark().automation.list` and `.get` with a user access token that
+has `spark:app:read`. The list returns one page. Pass `page_token` back unchanged
+with the same filter when `has_more` is true. Get a trigger by its name.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::service::spark::v1::{
+    AutomationTriggerType, ListAutomationTriggersQuery,
+};
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+
+# async fn read_triggers(client: &LarkClient, app_id: &str, user_token: String) -> Result<(), LarkError> {
+let option = RequestOption {
+    user_access_token: Some(user_token),
+    ..Default::default()
+};
+let spark = client.spark();
+let query = ListAutomationTriggersQuery::new(app_id)
+    .trigger_type(AutomationTriggerType::Webhook)
+    .page_size(20);
+let page = spark.automation.list(&query, &option).await?;
+if let Some(trigger) = page.items.first() {
+    let _detail = spark.automation.get(app_id, &trigger.name, &option).await?;
+}
+if page.has_more && let Some(cursor) = page.page_token.as_deref() {
+    let _next = spark.automation.list(&query.page_token(cursor), &option).await?;
+}
+# Ok(())
+# }
+```
+
+For webhook triggers, `token_enabled` reports whether bearer-token checks are
+enabled. Bearer tokens are excluded from these results. Use `preview_url()` and
+`runtime_url()` on the trigger condition to access invocation URLs explicitly.
+The SDK omits these URLs from debug output and serialization.
+
+[Official CLI automation trigger contract](https://github.com/larksuite/cli/pull/1886)
+
 ## Read OpenAPI key metadata
 
 Use `client.spark().openapi_key.list` and `.get` to read the keys of a Spark
