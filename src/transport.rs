@@ -403,15 +403,19 @@ async fn classify_buffered_response(
     resp: ApiResp,
 ) -> Result<RequestAttempt<ApiResp>, LarkError> {
     Ok(match response_retry_error(config, &resp).await {
-        Some(LarkError::Api(error)) if is_spark_collaborator_path(&api_req.api_path) => {
+        Some(LarkError::Api(error)) => {
+            let resource = if is_spark_collaborator_path(&api_req.api_path) {
+                "Spark collaborator"
+            } else if is_spark_automation_path(&api_req.api_path) {
+                "Spark automation trigger"
+            } else {
+                return Ok(RequestAttempt::Retry(LarkError::Api(error)));
+            };
             // Retried token errors may bypass the resource's response decoder.
             RequestAttempt::Retry(
                 CodeError {
                     code: error.code,
-                    msg: format!(
-                        "Spark collaborator request rejected (HTTP {})",
-                        resp.status_code
-                    ),
+                    msg: format!("{resource} request rejected (HTTP {})", resp.status_code),
                     error: resp
                         .diagnostic_id()
                         .or_else(|| {
@@ -788,7 +792,8 @@ fn receive_response<'a>(
         if let Err(error) = check_status_errors(api_req, status_code, response.headers()) {
             if is_spark_collaborator_path(&api_req.api_path)
                 || (api_req.http_method == http::Method::GET
-                    && is_spark_openapi_key_path(&api_req.api_path))
+                    && (is_spark_openapi_key_path(&api_req.api_path)
+                        || is_spark_automation_path(&api_req.api_path)))
             {
                 return Err(
                     sensitive_gateway_diagnostics(error, response, config.req_timeout).await,
@@ -826,6 +831,12 @@ async fn raw_send_inner(
     };
     api_resp.raw_body = match response.bytes().await {
         Ok(body) => body.to_vec(),
+        Err(_) if is_spark_automation_path(&api_req.api_path) => {
+            return Err(api_resp.invalid_sensitive_response(
+                "Spark automation trigger",
+                "failed to read response body",
+            ));
+        }
         Err(_)
             if mode == SendMode::WithoutReplay && is_spark_collaborator_path(&api_req.api_path) =>
         {
@@ -1153,12 +1164,18 @@ async fn sensitive_gateway_diagnostics(
         error => return error,
     };
     let headers = response.headers();
-    let request_id = headers
-        .get(crate::constants::HTTP_HEADER_KEY_REQUEST_ID)
-        .or_else(|| headers.get(crate::constants::HTTP_HEADER_REQUEST_ID));
-    let log_id = headers.get(crate::constants::HTTP_HEADER_KEY_LOG_ID);
+    let diagnostic_header = |name: &str| {
+        headers
+            .get(name)?
+            .to_str()
+            .ok()
+            .filter(|id| !id.trim().is_empty())
+    };
+    let request_id = diagnostic_header(crate::constants::HTTP_HEADER_KEY_REQUEST_ID)
+        .or_else(|| diagnostic_header(crate::constants::HTTP_HEADER_REQUEST_ID));
+    let log_id = diagnostic_header(crate::constants::HTTP_HEADER_KEY_LOG_ID);
     for (label, id) in [("request ID", request_id), ("log ID", log_id)] {
-        if let Some(id) = id.and_then(|value| value.to_str().ok()) {
+        if let Some(id) = id {
             message.push_str(&format!(" ({label}: {id})"));
         }
     }
@@ -1275,6 +1292,7 @@ fn is_sensitive_log_endpoint(raw_url: &str) -> bool {
             | crate::constants::APPLY_APP_TICKET_PATH
     ) || is_spark_openapi_key_path(&path)
         || is_spark_collaborator_path(&path)
+        || is_spark_automation_path(&path)
 }
 
 fn spark_app_subpath(path: &str) -> Option<&str> {
@@ -1286,6 +1304,10 @@ fn spark_app_subpath(path: &str) -> Option<&str> {
 fn is_spark_openapi_key_path(path: &str) -> bool {
     spark_app_subpath(path)
         .is_some_and(|path| path == "oapi_apikeys" || path.starts_with("oapi_apikeys/"))
+}
+
+fn is_spark_automation_path(path: &str) -> bool {
+    spark_app_subpath(path).is_some_and(|path| path == "triggers" || path.starts_with("triggers/"))
 }
 
 fn is_spark_collaborator_path(path: &str) -> bool {
