@@ -68,6 +68,10 @@ pub struct SpaceMember {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub member_role: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub r#type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member_perm: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub open_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
@@ -141,6 +145,21 @@ pub struct DeleteMemberReqBody {
     pub members: Option<Vec<SpaceMember>>,
 }
 
+/// The member and role to grant in a Wiki space.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct GrantMemberReqBody<'a> {
+    pub member_id: &'a str,
+    pub member_type: &'a str,
+    pub member_role: &'a str,
+}
+
+/// The ID type and role of the grant to revoke.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct RevokeMemberReqBody<'a> {
+    pub member_type: &'a str,
+    pub member_role: &'a str,
+}
+
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct MoveDocsToWikiReqBody {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -202,6 +221,15 @@ pub struct MemberListData {
     pub has_more: Option<bool>,
 }
 
+/// Result data for granting or revoking a Wiki space role.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SpaceMemberWriteData {
+    /// Member returned by the service, when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member: Option<SpaceMember>,
+}
+
 impl_resp!(CreateSpaceResp, SpaceData);
 impl_resp!(GetSpaceResp, SpaceData);
 impl_resp!(ListSpaceResp, SpaceListData);
@@ -211,6 +239,7 @@ impl_resp!(MoveNodeResp, NodeData);
 impl_resp!(CopyNodeResp, NodeData);
 impl_resp!(ListNodeResp, NodeListData);
 impl_resp!(ListMemberResp, MemberListData);
+impl_resp!(SpaceMemberWriteResp, SpaceMemberWriteData);
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -507,6 +536,7 @@ pub struct SpaceMemberResource<'a> {
 }
 
 impl<'a> SpaceMemberResource<'a> {
+    /// Sends the legacy member-add request. Use [`Self::grant`] to grant a single role.
     pub async fn add(
         &self,
         space_id: &str,
@@ -528,6 +558,7 @@ impl<'a> SpaceMemberResource<'a> {
         .await
     }
 
+    /// Sends the legacy member-delete request. Use [`Self::revoke`] to specify a role.
     pub async fn delete(
         &self,
         space_id: &str,
@@ -545,6 +576,62 @@ impl<'a> SpaceMemberResource<'a> {
         )
         .query("member_type", member_type)
         .send_empty()
+        .await
+    }
+
+    /// Revokes the specified role for a member of the Wiki space.
+    ///
+    /// Department IDs (`opendepartmentid`) require a user access token.
+    /// The SDK sends the mutation once. If the outcome is ambiguous, check the
+    /// current membership with [`Self::list`] before retrying.
+    pub async fn revoke(
+        &self,
+        space_id: &str,
+        member_id: &str,
+        body: &RevokeMemberReqBody<'_>,
+        option: &RequestOption,
+    ) -> Result<SpaceMemberWriteResp, LarkError> {
+        require_user_token_for_department(body.member_type, option)?;
+        RestRequest::new(
+            self.config,
+            http::Method::DELETE,
+            "/open-apis/wiki/v2/spaces/:space_id/members/:member_id",
+            vec![AccessTokenType::Tenant, AccessTokenType::User],
+            option,
+        )
+        .path_param("space_id", space_id)
+        .path_param("member_id", member_id)
+        .json_body(body)?
+        .send_response_without_replay::<SpaceMemberWriteData, SpaceMemberWriteResp>()
+        .await
+    }
+
+    /// Grants one member a role in the Wiki space.
+    ///
+    /// Pass `None` for the service's default notification behavior or
+    /// `Some(false)` to explicitly suppress the notification. Department IDs
+    /// (`opendepartmentid`) require a user access token.
+    /// The SDK sends the mutation once. If the outcome is ambiguous, check the
+    /// current membership with [`Self::list`] before retrying.
+    pub async fn grant(
+        &self,
+        space_id: &str,
+        body: &GrantMemberReqBody<'_>,
+        need_notification: Option<bool>,
+        option: &RequestOption,
+    ) -> Result<SpaceMemberWriteResp, LarkError> {
+        require_user_token_for_department(body.member_type, option)?;
+        RestRequest::new(
+            self.config,
+            http::Method::POST,
+            "/open-apis/wiki/v2/spaces/:space_id/members",
+            vec![AccessTokenType::Tenant, AccessTokenType::User],
+            option,
+        )
+        .path_param("space_id", space_id)
+        .query("need_notification", need_notification)
+        .json_body(body)?
+        .send_response_without_replay::<SpaceMemberWriteData, SpaceMemberWriteResp>()
         .await
     }
 
@@ -570,6 +657,23 @@ impl<'a> SpaceMemberResource<'a> {
         .send_response::<MemberListData, ListMemberResp>()
         .await
     }
+}
+
+fn require_user_token_for_department(
+    member_type: &str,
+    option: &RequestOption,
+) -> Result<(), LarkError> {
+    if member_type == "opendepartmentid"
+        && option
+            .user_access_token
+            .as_deref()
+            .is_none_or(|token| token.trim().is_empty())
+    {
+        return Err(LarkError::IllegalParam(
+            "Wiki department membership changes require a user access token".into(),
+        ));
+    }
+    Ok(())
 }
 
 pub struct SpaceSettingResource<'a> {
