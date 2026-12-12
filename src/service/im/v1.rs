@@ -10,6 +10,9 @@ use crate::service::common::{
     impl_page_iterator_controls,
 };
 
+mod join_requests;
+pub use join_requests::*;
+
 // ── Domain types ──
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -2581,6 +2584,13 @@ impl<'a> SearchChatQuery<'a> {
 }
 
 impl<'a> ChatResource<'a> {
+    /// Lists and handles pending chat join requests on behalf of a chat owner or admin.
+    pub fn join_requests(&self) -> ChatJoinRequestsResource<'a> {
+        ChatJoinRequestsResource {
+            config: self.config,
+        }
+    }
+
     pub async fn create(
         &self,
         user_id_type: Option<&str>,
