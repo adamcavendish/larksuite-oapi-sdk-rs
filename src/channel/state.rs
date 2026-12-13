@@ -43,23 +43,60 @@ impl ChannelState {
         &self,
         event: P2MessageReceiveV1,
     ) -> ChannelDecision<NormalizedMessage> {
+        match self.begin_delivery(event) {
+            Ok((decision, delivery)) => {
+                delivery.complete();
+                decision
+            }
+            Err(duplicate) => ChannelDecision::Rejected(duplicate),
+        }
+    }
+
+    pub(super) fn begin_delivery(
+        &self,
+        event: P2MessageReceiveV1,
+    ) -> Result<(ChannelDecision<NormalizedMessage>, Delivery<'_>), RejectEvent> {
         let mut message = NormalizedMessage::from_event(event);
         let identity = lock(&self.bot_cache).identity.clone();
         message.apply_bot_identity(identity.as_ref());
 
         let policy = self.policy();
         let event_key = message.message_id.clone();
-        if policy.reject_duplicates
-            && !event_key.is_empty()
-            && !lock(&self.dedup).insert(event_key.clone())
-        {
-            return ChannelDecision::Rejected(RejectEvent {
-                reason: RejectReason::Duplicate,
-                event_key,
-                detail: "message already handled".into(),
-            });
+        let mut delivery = Delivery {
+            cache: &self.dedup,
+            key: None,
+        };
+        if policy.reject_duplicates && !event_key.is_empty() {
+            let mut cache = lock(&self.dedup);
+            if cache.seen.contains(&event_key) {
+                return Ok((
+                    ChannelDecision::Rejected(RejectEvent {
+                        reason: RejectReason::Duplicate,
+                        event_key,
+                        detail: "message already handled".into(),
+                    }),
+                    delivery,
+                ));
+            }
+            if !cache.pending.insert(event_key.clone()) {
+                return Err(RejectEvent {
+                    reason: RejectReason::Duplicate,
+                    event_key,
+                    detail: "message is still being handled".into(),
+                });
+            }
+            delivery.key = Some(event_key.clone());
         }
 
+        Ok((self.evaluate_message(message, event_key, &policy), delivery))
+    }
+
+    fn evaluate_message(
+        &self,
+        message: NormalizedMessage,
+        event_key: String,
+        policy: &ChannelPolicy,
+    ) -> ChannelDecision<NormalizedMessage> {
         if let Some(max_age) = policy.max_event_age
             && is_stale(&message.create_time, max_age)
         {
@@ -102,9 +139,9 @@ impl ChannelState {
         }
 
         if message.chat_type == "group" {
-            self.evaluate_group_policy(message, event_key, &policy)
+            self.evaluate_group_policy(message, event_key, policy)
         } else {
-            self.evaluate_dm_policy(message, event_key, &policy)
+            self.evaluate_dm_policy(message, event_key, policy)
         }
     }
 
@@ -239,8 +276,33 @@ impl ChannelState {
     }
 }
 
+// Only the ID is reserved while callbacks run. Dropping their future releases it.
+pub(super) struct Delivery<'a> {
+    cache: &'a Mutex<DedupCache>,
+    key: Option<String>,
+}
+
+impl Delivery<'_> {
+    pub(super) fn complete(mut self) {
+        if let Some(key) = self.key.take() {
+            let mut cache = lock(self.cache);
+            cache.pending.remove(&key);
+            cache.insert(key);
+        }
+    }
+}
+
+impl Drop for Delivery<'_> {
+    fn drop(&mut self) {
+        if let Some(key) = &self.key {
+            lock(self.cache).pending.remove(key);
+        }
+    }
+}
+
 #[derive(Debug)]
 struct DedupCache {
+    pending: HashSet<String>,
     capacity: usize,
     seen: HashSet<String>,
     order: VecDeque<String>,
@@ -250,6 +312,7 @@ impl DedupCache {
     pub(super) fn new(capacity: usize) -> Self {
         Self {
             capacity: capacity.max(1),
+            pending: HashSet::new(),
             seen: HashSet::new(),
             order: VecDeque::new(),
         }
@@ -264,18 +327,10 @@ impl DedupCache {
         }
     }
 
-    fn insert(&mut self, key: String) -> bool {
-        if self.seen.contains(&key) {
-            return false;
-        }
+    fn insert(&mut self, key: String) {
         self.seen.insert(key.clone());
         self.order.push_back(key);
-        while self.order.len() > self.capacity {
-            if let Some(old) = self.order.pop_front() {
-                self.seen.remove(&old);
-            }
-        }
-        true
+        self.resize(self.capacity);
     }
 }
 

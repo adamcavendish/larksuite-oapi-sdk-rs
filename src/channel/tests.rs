@@ -1573,3 +1573,124 @@ fn ogg_duration_bytes(granule: i64) -> Vec<u8> {
     data[16..24].copy_from_slice(&granule.to_le_bytes());
     data
 }
+
+#[cfg(feature = "channel")]
+#[tokio::test]
+async fn failed_message_handler_allows_redelivery_and_success_suppresses_duplicates() {
+    let invocations = Arc::new(AtomicUsize::new(0));
+    let calls = invocations.clone();
+    let state = Arc::new(ChannelState::new(
+        ChannelPolicy::default(),
+        BotIdentityCacheConfig::default(),
+    ));
+    state.remember_bot_identity(BotIdentity {
+        open_id: Some("ou_bot".into()),
+        ..Default::default()
+    });
+    let dispatcher = register_channel_handlers(
+        EventDispatcher::new("", ""),
+        LarkClient::builder("app", "secret").build().unwrap(),
+        state,
+        Arc::new(ChannelHandlers {
+            messages: vec![Arc::new(move |_| {
+                let n = calls.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async move {
+                    if n == 0 {
+                        Err(crate::LarkError::Event("worker unavailable".into()))
+                    } else {
+                        Ok(())
+                    }
+                })
+            })],
+            ..Default::default()
+        }),
+    );
+    let event = dm_message_event("om_test");
+    let msg = serde_json::json!({"schema":"2.0","header":{"event_id":"test","app_id":"app","tenant_key":"tenant","create_time":"0","event_type":"im.message.receive_v1"},"event":event});
+    let mut statuses = vec![];
+    for _ in 0..3 {
+        let reply = dispatcher
+            .dispatch_for_ws(EventReq {
+                headers: Default::default(),
+                body: serde_json::to_vec(&msg).unwrap(),
+                request_uri: String::new(),
+            })
+            .await;
+        statuses.push(reply.response().status_code);
+    }
+    assert_eq!(statuses, vec![500, 200, 200]);
+    assert_eq!(invocations.load(Ordering::SeqCst), 2);
+}
+
+#[cfg(feature = "channel")]
+#[tokio::test]
+async fn pending_message_survives_eviction_and_is_released_on_cancellation_or_observer_error() {
+    let state = Arc::new(ChannelState::new(
+        ChannelPolicy::default(),
+        BotIdentityCacheConfig::default(),
+    ));
+    state.remember_bot_identity(BotIdentity {
+        open_id: Some("ou_bot".into()),
+        ..Default::default()
+    });
+    let client = LarkClient::builder("app", "secret").build().unwrap();
+    let started = Arc::new(tokio::sync::Notify::new());
+    let signal = started.clone();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let observations = AtomicUsize::new(0);
+    let handlers = Arc::new(ChannelHandlers {
+        messages: vec![Arc::new(move |_| {
+            let attempt = count.fetch_add(1, Ordering::SeqCst);
+            let signal = signal.clone();
+            Box::pin(async move {
+                if attempt == 0 {
+                    signal.notify_one();
+                    std::future::pending::<()>().await;
+                }
+                Ok(())
+            })
+        })],
+        observers: vec![Arc::new(move |event| {
+            let fail = matches!(event, ChannelEvent::Message(_))
+                && observations.fetch_add(1, Ordering::SeqCst) == 0;
+            Box::pin(async move {
+                if fail {
+                    return Err(crate::LarkError::Event("observer failed".into()));
+                }
+                Ok(())
+            })
+        })],
+        ..Default::default()
+    });
+    let deliver = || {
+        emit_message_event(
+            client.clone(),
+            state.clone(),
+            handlers.clone(),
+            dm_message_event("pending"),
+        )
+    };
+    let task = tokio::spawn(deliver());
+    tokio::time::timeout(Duration::from_secs(5), started.notified())
+        .await
+        .unwrap();
+    state.update_policy(ChannelPolicy::default().dedup_capacity(1));
+    for id in ["first", "second"] {
+        assert!(matches!(
+            state.accept_message(dm_message_event(id)),
+            ChannelDecision::Accepted(_)
+        ));
+    }
+    assert!(matches!(deliver().await, Err(crate::LarkError::Event(_))));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+
+    assert!(
+        matches!(deliver().await, Err(crate::LarkError::Event(msg)) if msg == "observer failed")
+    );
+    deliver().await.unwrap();
+    deliver().await.unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+}
