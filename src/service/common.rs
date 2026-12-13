@@ -420,8 +420,22 @@ impl<T> PageIteratorState<T> {
         items: Option<Vec<T>>,
         page_token: Option<String>,
         has_more: Option<bool>,
-    ) {
-        let prev_page_token = self.next_page_token.clone();
+    ) -> Result<(), LarkError> {
+        if has_more == Some(true)
+            && items.as_ref().is_some_and(|items| !items.is_empty())
+            && page_token.is_some()
+            && page_token.as_deref() == self.page_token_for_request()
+        {
+            self.exhausted = true;
+            return Err(LarkError::Http(aioduct::Error::Other(Box::new(
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "pagination cursor did not advance",
+                ),
+            ))));
+        }
+
+        let prev_page_token = self.next_page_token.take();
         self.started = true;
         self.request_page_token = None;
         self.items = items.unwrap_or_default().into();
@@ -432,6 +446,7 @@ impl<T> PageIteratorState<T> {
         };
         self.exhausted =
             self.items.is_empty() || !has_more.unwrap_or(false) || self.next_page_token.is_none();
+        Ok(())
     }
 
     pub(crate) async fn next_page<F, Fut>(&mut self, fetch: F) -> Result<Option<T>, LarkError>
@@ -448,7 +463,7 @@ impl<T> PageIteratorState<T> {
 
         let page_token = self.page_token_for_request().map(ToOwned::to_owned);
         let page = fetch(page_token).await?;
-        self.accept_page(page.items, page.page_token, page.has_more);
+        self.accept_page(page.items, page.page_token, page.has_more)?;
         Ok(self.pop())
     }
 }
@@ -465,7 +480,7 @@ macro_rules! page_iterator_next {
         let $page_token = $state.page_token_for_request();
         let page: Result<(Option<Vec<_>>, Option<String>, Option<bool>), LarkError> = $fetch;
         let (items, page_token, has_more) = page?;
-        $state.accept_page(items, page_token, has_more);
+        $state.accept_page(items, page_token, has_more)?;
         Ok($state.pop())
     }};
 }
@@ -699,6 +714,34 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(item, None);
+    }
+
+    #[tokio::test]
+    async fn page_iterator_rejects_a_stalled_seed_only_if_more_pages_are_expected() {
+        for has_more in [true, false] {
+            let mut state = PageIteratorState::default().with_page_token(Some("seed".into()));
+            let item = state
+                .next_page(|cursor| async move {
+                    assert_eq!(cursor.as_deref(), Some("seed"));
+                    Ok(PageIteratorPage::new(Some(vec![1]), cursor, Some(has_more)))
+                })
+                .await;
+            if has_more {
+                assert!(matches!(
+                    item,
+                    Err(LarkError::Http(aioduct::Error::Other(_)))
+                ));
+            } else {
+                assert_eq!(item.unwrap(), Some(1));
+            }
+            assert_eq!(
+                state
+                    .next_page(|_| async { panic!("unexpected fetch") })
+                    .await
+                    .unwrap(),
+                None
+            );
+        }
     }
 
     #[tokio::test]
