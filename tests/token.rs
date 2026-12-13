@@ -811,3 +811,110 @@ async fn client_assertion_cache_preserves_legacy_bearer_tokens() {
         }
     }
 }
+
+#[tokio::test]
+async fn rotating_the_key_during_issuance_never_relabels_or_caches_the_old_token() {
+    use larksuite_oapi_sdk_rs::{DPoPMode, MemoryDPoPKeyStore};
+    use tokio::io::{AsyncWriteExt, BufReader};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let store = Arc::new(MemoryDPoPKeyStore::new());
+    let first = store.load_or_generate("default").unwrap();
+    let client = LarkClient::builder("app", "secret")
+        .oauth_base_url(format!("http://{addr}"))
+        .dpop_mode(DPoPMode::Required)
+        .dpop_key_store(store.clone())
+        .client_assertion_provider(Arc::new(TestAssertion))
+        .build()
+        .unwrap();
+    let server = tokio::spawn({
+        let client = client.clone();
+        let store = store.clone();
+        async move {
+            for token in ["old", "fresh"] {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let req = common::read_request(&mut BufReader::new(&mut stream))
+                    .await
+                    .unwrap();
+                assert!(req.to_ascii_lowercase().contains("dpop: "));
+                if token == "old" {
+                    client.rotate_dpop_key().unwrap();
+                    store.load_or_generate("default").unwrap();
+                }
+                let body = serde_json::json!({"code":0, "token_type":"DPoP", "expires_in":7200, "access_token":token});
+                stream
+                    .write_all(http_response(200, &body.to_string()).as_bytes())
+                    .await
+                    .unwrap();
+                stream.shutdown().await.unwrap();
+            }
+        }
+    });
+    let manager = TokenManager::new(client.config().token_cache().clone());
+    let issue = || manager.get_client_assertion_tenant_token(client.config(), None);
+    assert!(matches!(issue().await, Err(LarkError::DPoPBinding(_))));
+    let replacement = store.load_or_generate("default").unwrap();
+    assert_ne!(first.thumbprint(), replacement.thumbprint());
+    for _ in 0..2 {
+        let issued = issue().await.unwrap();
+        assert_eq!(issued.access_token, "fresh");
+        assert_eq!(
+            issued.dpop_binding.unwrap().key_thumbprint(),
+            replacement.thumbprint()
+        );
+    }
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn client_assertion_binding_requires_a_proof_on_the_successful_attempt() {
+    use larksuite_oapi_sdk_rs::{DPoPKey, DPoPMode};
+    let bearer = http_response(
+        200,
+        r#"{"code":0,"token_type":"Bearer","access_token":"plain","expires_in":7200}"#,
+    );
+    let bound = http_response(
+        200,
+        r#"{"code":0,"token_type":"DPoP","access_token":"bound","expires_in":7200}"#,
+    );
+    for (mode, replies, expected) in [
+        (DPoPMode::Required, vec![bound.clone()], Some("bound")),
+        (DPoPMode::Required, vec![bearer.clone()], None),
+        (
+            DPoPMode::Preferred,
+            vec![bearer.clone(), bearer.clone()],
+            Some("plain"),
+        ),
+        (DPoPMode::Preferred, vec![bearer, bound], None),
+    ] {
+        let count = replies.len();
+        let (addr, _server, requests) = mock_server_with_requests(replies).await;
+        let key = DPoPKey::generate();
+        let client = LarkClient::builder("app", "secret")
+            .oauth_base_url(format!("http://{addr}"))
+            .dpop_mode(mode)
+            .dpop_key(key.clone())
+            .client_assertion_provider(Arc::new(TestAssertion))
+            .build()
+            .unwrap();
+        let result = TokenManager::new(client.config().token_cache().clone())
+            .get_client_assertion_tenant_token(client.config(), None)
+            .await;
+        if let Some(expected) = expected {
+            let issued = result.unwrap();
+            assert_eq!(issued.access_token, expected);
+            assert_eq!(
+                issued.dpop_binding.map(|binding| binding.key_thumbprint()),
+                (expected == "bound").then(|| key.thumbprint())
+            );
+        } else {
+            assert!(matches!(result, Err(LarkError::DPoPBinding(_))));
+        }
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), count);
+        for (index, request) in requests.iter().enumerate() {
+            assert_eq!(request.to_ascii_lowercase().contains("dpop: "), index == 0);
+        }
+    }
+}

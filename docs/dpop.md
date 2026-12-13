@@ -45,6 +45,12 @@ selected key. The next DPoP request generates a new key and obtains a new
 binding. An explicitly supplied `DPoPKey` cannot be rotated through the client;
 replace it in the builder instead.
 
+Client-assertion issuance uses the key that signed the request for both the
+returned binding and the cached thumbprint. If the SDK detects key removal or
+rotation while waiting for the response, it returns `LarkError::DPoPBinding`
+without caching the token or repeating the exchange. Request a new token
+after rotation completes.
+
 Choose the maximum allowed offset when creating an `OffsetDPoPClock`.
 Call `client.authen().oauth.sync_dpop_clock(&clock)` to calibrate it against
 the Accounts heartbeat, or apply a trusted timestamp directly with
