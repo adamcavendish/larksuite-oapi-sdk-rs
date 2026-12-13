@@ -2,7 +2,8 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::error::LarkError;
-use crate::resp::{ApiResp, CodeError, CodeErrorInfo};
+use crate::resp::ApiResp;
+use crate::transport::SensitiveResource;
 
 pub(super) fn required_segment<'a>(name: &str, value: &'a str) -> Result<&'a str, LarkError> {
     let value = value.trim();
@@ -22,7 +23,7 @@ struct Envelope {
 }
 
 pub(super) fn decode_response<T: serde::de::DeserializeOwned>(
-    resource: &str,
+    resource: SensitiveResource,
     response: &ApiResp,
 ) -> Result<Option<T>, LarkError> {
     let envelope = serde_json::from_slice::<Envelope>(&response.raw_body)
@@ -34,14 +35,9 @@ pub(super) fn decode_response<T: serde::de::DeserializeOwned>(
             .and_then(|error| error.get("log_id"))
             .and_then(Value::as_str)
             .filter(|id| !id.trim().is_empty());
-        return Err(platform_error(
-            envelope.code,
-            response.diagnostic_id().or(body_log_id),
-            format!(
-                "{resource} request rejected (HTTP {})",
-                response.status_code
-            ),
-        ));
+        return Err(resource
+            .rejection(response, envelope.code, body_log_id)
+            .into());
     }
     if !(200..300).contains(&response.status_code) {
         return Err(invalid_response(
@@ -57,18 +53,10 @@ pub(super) fn decode_response<T: serde::de::DeserializeOwned>(
         .map_err(|_| invalid_response(resource, response, "invalid response data"))
 }
 
-pub(super) fn invalid_response(resource: &str, response: &ApiResp, reason: &str) -> LarkError {
-    response.invalid_sensitive_response(resource, reason)
-}
-
-pub(super) fn platform_error(code: i64, id: Option<&str>, message: String) -> LarkError {
-    CodeError {
-        code,
-        msg: message,
-        error: id.map(|id| CodeErrorInfo {
-            log_id: Some(id.to_owned()),
-            ..Default::default()
-        }),
-    }
-    .into()
+pub(super) fn invalid_response(
+    resource: SensitiveResource,
+    response: &ApiResp,
+    reason: &str,
+) -> LarkError {
+    response.invalid_sensitive_response(resource.name(), reason)
 }

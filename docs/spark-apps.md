@@ -92,6 +92,17 @@ Contract sources: official larksuite/cli main commits
 [`46c434f5`](https://github.com/larksuite/cli/commit/46c434f5)
 (`shortcuts/apps/apps_list.go`).
 
+## Diagnostics for sensitive endpoints
+
+The SDK omits request and response bodies from debug logs for collaborators,
+automation triggers, and OpenAPI keys. Errors use fixed summaries and retain
+available platform codes and diagnostic IDs. Routing a request through a
+platform URL resolver preserves these protections.
+
+Use the typed methods below for redacted results. A successful `raw_request`
+or `raw_request_typed` still returns the original response bytes. Treat those
+bytes and any data you decode from them as sensitive.
+
 ## Read automation triggers
 
 Use `client.spark().automation.list` and `.get` with a user access token that

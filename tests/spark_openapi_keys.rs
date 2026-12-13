@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use common::{http_response, http_response_with_headers, mock_server_with_requests};
 use larksuite_oapi_sdk_rs::service::spark::v1::ListOpenApiKeysQuery;
-use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+use larksuite_oapi_sdk_rs::{AccessTokenType, ApiReq, LarkClient, LarkError, RequestOption};
 use serde_json::json;
 
 const RAW_KEY: &str = "synthetic-secret-value-9876";
@@ -389,4 +389,87 @@ async fn gateway_status_errors_keep_diagnostics_and_retry_behavior() {
     let bytes = integration_logs().0.lock().unwrap();
     assert!(!String::from_utf8_lossy(&bytes).contains(RAW_KEY));
     server.abort();
+}
+
+#[tokio::test]
+async fn raw_key_errors_stay_redacted_when_the_resolver_replaces_the_path() {
+    integration_logs();
+    let rejection = |status, code| {
+        http_response_with_headers(
+            status,
+            "Content-Type: application/json\r\nX-Request-Id: safe-id\r\n",
+            &json!({"code": code, "msg": RAW_KEY, "error": {"message": RAW_KEY, "log_id":"platform-id"}}).to_string(),
+        )
+    };
+    let (addr, _server, requests) = mock_server_with_requests(vec![
+        rejection(401, 99991671),
+        rejection(403, 99991672),
+        http_response_with_headers(
+            200,
+            "Content-Type: application/json\r\nX-Request-Id: invalid-data\r\n",
+            &json!({"code":0, "data": RAW_KEY}).to_string(),
+        ),
+        rejection(429, 42901),
+        format!("HTTP/1.1 502 Bad Gateway\r\nX-Request-Id: truncated-id\r\nContent-Length: 1024\r\nConnection: close\r\n\r\n{RAW_KEY}"),
+    ])
+    .await;
+    let client = LarkClient::builder("app", "secret")
+        .base_url("https://platform.example")
+        .platform_url_resolver(Arc::new(move |_: &str| {
+            Ok(format!("http://{addr}/gateway/read"))
+        }))
+        .log_req_at_debug()
+        .build()
+        .unwrap();
+    let mut req = ApiReq::new(
+        http::Method::GET,
+        "/open-apis/spark/v1/apps/:app_id/oapi_apikeys",
+    );
+    req.path_params.set("app_id", "app/a");
+    req.supported_access_token_types = vec![AccessTokenType::User];
+    let option = user_option();
+    let token = client.raw_request(&req, &option).await.unwrap_err();
+    let denied = client
+        .raw_request_typed::<u64>(&req, &option)
+        .await
+        .unwrap_err();
+    let invalid = client
+        .raw_request_typed::<u64>(&req, &option)
+        .await
+        .unwrap_err();
+    let limited = client
+        .spark()
+        .openapi_key
+        .get("app/a", "key", &option)
+        .await
+        .unwrap_err();
+    let truncated = client
+        .spark()
+        .openapi_key
+        .get("app/a", "key", &option)
+        .await
+        .unwrap_err();
+    for error in [&token, &denied, &invalid, &limited, &truncated] {
+        assert!(!format!("{error:?} {error}").contains(RAW_KEY));
+    }
+    for (error, code, id) in [
+        (token, 99991671, "platform-id"),
+        (denied, 99991672, "safe-id"),
+    ] {
+        assert!(matches!(error, LarkError::Api(ref api)
+            if api.code == code && api.msg == "Spark OpenAPI key request rejected"));
+        assert!(error.to_string().contains(id));
+    }
+    assert!(invalid.to_string().contains("invalid-data"));
+    assert!(
+        matches!(limited, LarkError::RateLimited(msg) if msg.contains("42901") && msg.contains("safe-id"))
+    );
+    let requests = requests.lock().unwrap();
+    assert!(matches!(truncated, LarkError::Http(_)));
+    assert!(truncated.to_string().contains("HTTP 502"));
+    assert!(truncated.to_string().contains("truncated-id"));
+    assert_eq!(requests.len(), 5);
+    assert!(requests.iter().all(|r| r.starts_with("GET /gateway/read ")));
+    let logs = integration_logs().0.lock().unwrap();
+    assert!(!String::from_utf8_lossy(&logs).contains(RAW_KEY));
 }

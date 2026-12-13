@@ -12,7 +12,9 @@ use larksuite_oapi_sdk_rs::service::spark::v1::{
     CollaboratorRole, CollaboratorSettingField, CollaboratorSettingsPatch, CollaboratorType,
     ListCollaboratorsQuery,
 };
-use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+use larksuite_oapi_sdk_rs::{
+    AccessTokenType, ApiReq, LarkClient, LarkError, ReqBody, RequestOption,
+};
 use serde_json::{Value, json};
 
 const META_TOKEN: &str = "synthetic-private-meta-token";
@@ -659,4 +661,39 @@ async fn write_timeout_sends_only_one_request() {
         .unwrap_err();
     assert!(matches!(error, LarkError::ClientTimeout(_)), "{error}");
     server.await.unwrap();
+}
+
+#[tokio::test]
+async fn raw_collaborator_requests_omit_both_bodies_and_keep_gateway_diagnostics() {
+    let (addr, _server, _) = mock_server_with_requests(vec![
+        ok_response(json!({"private": META_TOKEN})),
+        http_response_with_headers(
+            504,
+            "X-Request-Id: gateway-id\r\n",
+            &json!({"code": 50401, "msg": META_TOKEN}).to_string(),
+        ),
+    ])
+    .await;
+    let client = client(addr);
+    let mut req = ApiReq::new(
+        http::Method::POST,
+        format!("/open-apis/spark/v1/apps/app/members/remove/?x={META_TOKEN}"),
+    );
+    req.body = Some(ReqBody::json(&json!({"private": META_TOKEN})).unwrap());
+    req.supported_access_token_types = vec![AccessTokenType::User];
+    let response = client.raw_request(&req, &user_option()).await.unwrap();
+    assert!(String::from_utf8_lossy(&response.raw_body).contains(META_TOKEN));
+    let error = client.raw_request(&req, &user_option()).await.unwrap_err();
+    assert!(!format!("{error:?} {error}").contains(META_TOKEN));
+    assert!(
+        matches!(error, LarkError::ServerTimeout(msg) if msg.contains("gateway-id") && msg.contains("50401"))
+    );
+    check_logs(addr, 1);
+    let logs = logs().0.lock().unwrap();
+    assert!(
+        String::from_utf8_lossy(&logs)
+            .lines()
+            .any(|line| line.contains(&addr.to_string())
+                && line.contains("<omitted sensitive token request>"))
+    );
 }

@@ -8,8 +8,9 @@ use crate::error::LarkError;
 use crate::req::RequestOption;
 use crate::resp::ApiResp;
 use crate::service::common::RestRequest;
+use crate::transport::SensitiveResource;
 
-const RESOURCE: &str = "Spark collaborator";
+const RESOURCE: SensitiveResource = SensitiveResource::Collaborator;
 
 /// Permission granted to a direct collaborator.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -273,6 +274,7 @@ impl CollaboratorResource<'_> {
             vec![AccessTokenType::User],
             option,
         )
+        .sensitive(RESOURCE)
         .path_param("app_id", required_segment("app_id", query.app_id)?)
         .query("role", query.role.map(CollaboratorRole::as_str))
         .query(
@@ -306,6 +308,7 @@ impl CollaboratorResource<'_> {
             vec![AccessTokenType::User],
             option,
         )
+        .sensitive(RESOURCE)
         .path_param("app_id", required_segment("app_id", app_id)?)
         .send_raw()
         .await?;
@@ -343,6 +346,7 @@ impl CollaboratorResource<'_> {
             vec![AccessTokenType::User],
             option,
         )
+        .sensitive(RESOURCE)
         .path_param("app_id", require_write_app_id(app_id)?)
         .json_body(&MemberRoleBody {
             identity: WriteIdentity::try_from(identity)?,
@@ -372,6 +376,7 @@ impl CollaboratorResource<'_> {
             vec![AccessTokenType::User],
             option,
         )
+        .sensitive(RESOURCE)
         .path_param("app_id", require_write_app_id(app_id)?)
         .json_body(&MemberRoleBody {
             identity: WriteIdentity::try_from(identity)?,
@@ -407,6 +412,7 @@ impl CollaboratorResource<'_> {
             vec![AccessTokenType::User],
             option,
         )
+        .sensitive(RESOURCE)
         .path_param("app_id", require_write_app_id(app_id)?)
         .json_body(&WriteIdentity::try_from(identity)?)?
         .without_replay()
@@ -436,6 +442,7 @@ impl CollaboratorResource<'_> {
             vec![AccessTokenType::User],
             option,
         )
+        .sensitive(RESOURCE)
         .path_param("app_id", require_write_app_id(app_id)?)
         .json_body(patch)?
         .without_replay()
