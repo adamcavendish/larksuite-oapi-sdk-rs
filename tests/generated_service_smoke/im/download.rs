@@ -59,11 +59,39 @@ async fn im_message_resource_download_smoke() {
         .unwrap();
 
     assert_eq!(resp.file_name.as_deref(), Some("resource.bin"));
+    resp.api_resp.check_status().unwrap();
     assert_eq!(resp.data, body.as_bytes());
     assert_eq!(resp.api_resp.raw_body, body.as_bytes());
     let request = requests.lock().unwrap().join("\n");
     assert!(request.contains("GET /open-apis/im/v1/messages/msg-1/resources/file-key-1?"));
     assert!(request.contains("type=image"));
+}
+
+#[tokio::test]
+async fn im_download_status_errors_leave_buffered_and_streamed_bodies_readable() {
+    for (status, content_type, body) in [
+        (404, "application/json", r#"{"code":123,"msg":"not found"}"#),
+        (502, "text/plain", "bad gateway"),
+    ] {
+        let reply =
+            http_response_with_headers(status, &format!("Content-Type: {content_type}\r\n"), body);
+        let (addr, _server, _) = mock_server_with_requests(vec![reply.clone(), reply]).await;
+        let client = client_for(addr);
+        let buffered = client
+            .im()
+            .file
+            .get("key", &RequestOption::default())
+            .await
+            .unwrap();
+        assert_eq!(buffered.api_resp.status_code, status);
+        assert!(buffered.api_resp.check_status().is_err());
+        assert_eq!(buffered.data, body.as_bytes());
+
+        let mut streamed = open_message_resource_stream(&client).await;
+        assert_eq!(streamed.api_resp.status_code, status);
+        assert!(streamed.api_resp.check_status().is_err());
+        assert_eq!(collect_body(&mut streamed.body).await, body.as_bytes());
+    }
 }
 
 #[tokio::test]
@@ -181,6 +209,7 @@ async fn im_message_resource_stream_replays_non_success_json_body() {
     assert_eq!(resp.file_name, None);
     assert_eq!(resp.content_length, Some(body.len() as u64));
     assert_eq!(resp.api_resp.status_code, 400);
+    assert!(resp.api_resp.check_status().is_err());
     assert_eq!(resp.api_resp.raw_body, body.as_bytes());
     assert_eq!(collect_body(&mut resp.body).await, body.as_bytes());
 }
@@ -198,6 +227,7 @@ async fn im_message_resource_stream_json_without_disposition_does_not_prebuffer(
     let client = client_for(addr);
     let mut resp = open_message_resource_stream(&client).await;
 
+    resp.api_resp.check_status().unwrap();
     assert_eq!(resp.file_name, None);
     assert_eq!(resp.content_length, None);
     assert!(resp.api_resp.raw_body.is_empty());

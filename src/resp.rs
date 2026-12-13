@@ -18,6 +18,24 @@ pub struct ApiResp {
 }
 
 impl ApiResp {
+    fn http_status(&self) -> http::StatusCode {
+        http::StatusCode::from_u16(self.status_code)
+            .unwrap_or(http::StatusCode::INTERNAL_SERVER_ERROR)
+    }
+
+    /// Return an HTTP error for a non-2xx status without reading the body.
+    ///
+    /// Call this before saving a download. This checks only the HTTP status,
+    /// so a successful JSON file is never interpreted as a Lark API envelope.
+    pub fn check_status(&self) -> Result<(), LarkError> {
+        let status = self.http_status();
+        if status.is_success() {
+            Ok(())
+        } else {
+            Err(aioduct::Error::Status(status).into())
+        }
+    }
+
     pub fn request_id(&self) -> Option<&str> {
         self.header
             .get(HTTP_HEADER_KEY_REQUEST_ID)
@@ -83,8 +101,7 @@ impl ApiResp {
             data: Option<&'a RawValue>,
         }
 
-        let status = http::StatusCode::from_u16(self.status_code)
-            .unwrap_or(http::StatusCode::INTERNAL_SERVER_ERROR);
+        let status = self.http_status();
         let envelope = match serde_json::from_slice::<Envelope<'_>>(&self.raw_body) {
             Ok(mut envelope) if !envelope.code_error.success() => {
                 if let Some(log_id) = self.log_id().filter(|id| !id.is_empty()) {

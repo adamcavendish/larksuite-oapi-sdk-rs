@@ -50,6 +50,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     if let Some(image_key) = image_key {
         let resp = client.im().image.get(&image_key, &option).await?;
+        resp.api_resp.check_status()?;
         println!(
             "downloaded image: file_name={:?}, bytes={}",
             resp.file_name,
@@ -59,6 +60,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     if let Some(file_key) = file_key {
         let resp = client.im().file.get(&file_key, &option).await?;
+        resp.api_resp.check_status()?;
         println!(
             "downloaded file: file_name={:?}, bytes={}",
             resp.file_name,
