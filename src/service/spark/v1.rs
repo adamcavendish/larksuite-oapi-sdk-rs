@@ -919,7 +919,8 @@ impl<'a> AppResource<'a> {
         )
         .path_param("app_id", app_id)
         .json_body(&body)?
-        .send_without_replay()
+        .without_replay()
+        .send()
         .await?;
         let (api_resp, code_error, data) = parse_v2(api_resp, raw);
         Ok(CreateAppReleaseResp {
@@ -1168,7 +1169,8 @@ impl<'a> AppResource<'a> {
             option,
         )
         .path_param("app_id", app_id)
-        .send_json_without_replay()
+        .without_replay()
+        .send_json()
         .await
     }
 
@@ -1266,7 +1268,8 @@ impl<'a> AppResource<'a> {
         )
         .path_param("app_id", app_id)
         .json_body(&body)?
-        .send_json_without_replay()
+        .without_replay()
+        .send_json()
         .await
     }
 

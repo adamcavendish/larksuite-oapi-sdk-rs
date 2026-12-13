@@ -3986,7 +3986,8 @@ impl BotResource<'_> {
         option: &RequestOption,
     ) -> Result<crate::service::common::JsonResp, LarkError> {
         self.countdown_request(body, option)?
-            .send_json_without_replay()
+            .without_replay()
+            .send_json()
             .await
     }
 

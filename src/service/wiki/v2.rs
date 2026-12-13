@@ -602,7 +602,8 @@ impl<'a> SpaceMemberResource<'a> {
         .path_param("space_id", space_id)
         .path_param("member_id", member_id)
         .json_body(body)?
-        .send_response_without_replay::<SpaceMemberWriteData, SpaceMemberWriteResp>()
+        .without_replay()
+        .send_response::<SpaceMemberWriteData, SpaceMemberWriteResp>()
         .await
     }
 
@@ -631,7 +632,8 @@ impl<'a> SpaceMemberResource<'a> {
         .path_param("space_id", space_id)
         .query("need_notification", need_notification)
         .json_body(body)?
-        .send_response_without_replay::<SpaceMemberWriteData, SpaceMemberWriteResp>()
+        .without_replay()
+        .send_response::<SpaceMemberWriteData, SpaceMemberWriteResp>()
         .await
     }
 

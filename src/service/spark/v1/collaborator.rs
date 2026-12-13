@@ -349,7 +349,8 @@ impl CollaboratorResource<'_> {
             role,
             need_notification,
         })?
-        .send_raw_without_replay()
+        .without_replay()
+        .send_raw()
         .await?;
         decode_mutation(&response)
     }
@@ -377,7 +378,8 @@ impl CollaboratorResource<'_> {
             role,
             need_notification: None,
         })?
-        .send_raw_without_replay()
+        .without_replay()
+        .send_raw()
         .await?;
 
         let data: RoleUpdateData = decode_write_data(&response)?;
@@ -407,7 +409,8 @@ impl CollaboratorResource<'_> {
         )
         .path_param("app_id", require_write_app_id(app_id)?)
         .json_body(&WriteIdentity::try_from(identity)?)?
-        .send_raw_without_replay()
+        .without_replay()
+        .send_raw()
         .await?;
         decode_mutation(&response)
     }
@@ -435,7 +438,8 @@ impl CollaboratorResource<'_> {
         )
         .path_param("app_id", require_write_app_id(app_id)?)
         .json_body(patch)?
-        .send_raw_without_replay()
+        .without_replay()
+        .send_raw()
         .await?;
 
         let data: CollaboratorSettingsUpdate = decode_write_data(&response)?;

@@ -3,7 +3,7 @@ use crate::constants::AccessTokenType;
 use crate::error::LarkError;
 use crate::req::{ApiReq, RequestOption};
 use crate::resp::{ApiResp, RawResponse};
-use crate::transport;
+use crate::transport::{self, ReplayPolicy};
 
 impl LarkClient {
     /// Execute a custom OpenAPI request with SDK auth and token handling.
@@ -18,7 +18,7 @@ impl LarkClient {
         api_req: &ApiReq,
         option: &RequestOption,
     ) -> Result<ApiResp, LarkError> {
-        transport::request(&self.config, api_req, option).await
+        transport::request(&self.config, api_req, option, ReplayPolicy::Standard).await
     }
 
     /// Execute a custom OpenAPI request with the given supported token type.
@@ -29,7 +29,7 @@ impl LarkClient {
         option: &RequestOption,
     ) -> Result<ApiResp, LarkError> {
         api_req.supported_access_token_types = vec![token_type];
-        transport::request(&self.config, &api_req, option).await
+        transport::request(&self.config, &api_req, option, ReplayPolicy::Standard).await
     }
 
     /// Execute a custom OpenAPI request and deserialize its `data` field.
@@ -42,7 +42,7 @@ impl LarkClient {
         api_req: &ApiReq,
         option: &RequestOption,
     ) -> Result<(ApiResp, RawResponse<T>), LarkError> {
-        transport::request_typed(&self.config, api_req, option).await
+        transport::request_typed(&self.config, api_req, option, ReplayPolicy::Standard).await
     }
 
     /// Execute a custom OpenAPI request with the given supported token type and
@@ -54,7 +54,7 @@ impl LarkClient {
         option: &RequestOption,
     ) -> Result<(ApiResp, RawResponse<T>), LarkError> {
         api_req.supported_access_token_types = vec![token_type];
-        transport::request_typed(&self.config, &api_req, option).await
+        transport::request_typed(&self.config, &api_req, option, ReplayPolicy::Standard).await
     }
 
     pub async fn download_file(&self, url: &str) -> Result<Vec<u8>, LarkError> {

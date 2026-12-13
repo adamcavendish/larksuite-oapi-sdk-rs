@@ -196,8 +196,8 @@ impl ChatJoinRequestsResource<'_> {
         .path_param("chat_id", chat_id)
         .query("member_id_type", member_id_type)
         .json_body(&HandleChatJoinRequestsBody { items })?
-        .send_response_without_replay::<HandleChatJoinRequestsRespData, HandleChatJoinRequestsResp>(
-        )
+        .without_replay()
+        .send_response::<HandleChatJoinRequestsRespData, HandleChatJoinRequestsResp>()
         .await
     }
 }

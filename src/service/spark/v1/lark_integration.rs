@@ -195,7 +195,8 @@ impl LarkIntegrationResource<'_> {
         )
         .path_param("app_id", app_id)
         .json_body(&BindBody { lark_app_id })?
-        .send_raw_without_replay()
+        .without_replay()
+        .send_raw()
         .await?;
         decode_response(response)
     }
@@ -218,7 +219,8 @@ impl LarkIntegrationResource<'_> {
             option,
         )
         .path_param("app_id", require_app_id(app_id)?)
-        .send_raw_without_replay()
+        .without_replay()
+        .send_raw()
         .await?;
         let raw = response.decode_json::<IgnoredAny>()?;
         Ok(EmptyResp {
