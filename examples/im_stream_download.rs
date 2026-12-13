@@ -24,6 +24,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .message_resource
         .get_stream_by_query(&query, &option)
         .await?;
+    resp.api_resp.check_status()?;
 
     if let (Some(content_length), Some(max_bytes)) = (resp.content_length, max_bytes)
         && content_length > max_bytes

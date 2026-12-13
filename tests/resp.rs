@@ -281,3 +281,22 @@ fn raw_response_deserialize_without_data() {
     assert!(!resp.code_error.success());
     assert!(resp.data.is_none());
 }
+
+#[test]
+fn check_status_accepts_only_success_and_keeps_the_original_response() {
+    let mut response = make_api_resp(vec![("X-Request-Id", "req-1")], b"private body");
+    for code in [200, 204, 206, 299] {
+        response.status_code = code;
+        response.check_status().unwrap();
+    }
+    for code in [199, 300, 404, 502] {
+        response.status_code = code;
+        let error = response.check_status().unwrap_err();
+        assert!(
+            matches!(error, larksuite_oapi_sdk_rs::LarkError::Http(aioduct::Error::Status(status)) if status.as_u16() == code)
+        );
+        assert!(!error.to_string().contains("private body"));
+        assert_eq!(response.request_id(), Some("req-1"));
+        assert_eq!(response.raw_body, b"private body");
+    }
+}
