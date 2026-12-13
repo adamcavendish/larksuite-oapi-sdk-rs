@@ -2097,6 +2097,9 @@ impl<'a> MessageReactionResource<'a> {
     }
 }
 
+/// Download message attachments using raw message IDs and file keys.
+/// Both buffered and streaming requests encode each ID as one path segment.
+/// A literal `%2F` in an ID is sent as `%252F`. Pass `/` for a slash.
 pub struct MessageResourceDownload<'a> {
     config: &'a Config,
 }
@@ -2155,17 +2158,15 @@ impl<'a> MessageResourceDownload<'a> {
         query: &GetMessageResourceDownloadQuery<'_>,
         option: &'b RequestOption,
     ) -> RestRequest<'b> {
-        let path = format!(
-            "/open-apis/im/v1/messages/{}/resources/{}",
-            query.message_id, query.file_key
-        );
         RestRequest::new(
             self.config,
             http::Method::GET,
-            path,
+            "/open-apis/im/v1/messages/:message_id/resources/:file_key",
             vec![AccessTokenType::Tenant, AccessTokenType::User],
             option,
         )
+        .path_param("message_id", query.message_id)
+        .path_param("file_key", query.file_key)
         .query("type", query.resource_type)
     }
 }
@@ -2415,19 +2416,21 @@ impl<'a> FileResource<'a> {
         .await
     }
 
+    /// Pass a raw file key. The SDK encodes it as a single path segment,
+    /// including any literal percent signs in pre-encoded input.
     pub async fn get(
         &self,
         file_key: &str,
         option: &RequestOption,
     ) -> Result<DownloadResp, LarkError> {
-        let path = format!("/open-apis/im/v1/files/{file_key}");
         RestRequest::new(
             self.config,
             http::Method::GET,
-            path,
+            "/open-apis/im/v1/files/:file_key",
             vec![AccessTokenType::Tenant],
             option,
         )
+        .path_param("file_key", file_key)
         .download()
         .await
     }
@@ -2470,19 +2473,21 @@ impl<'a> ImageResource<'a> {
         .await
     }
 
+    /// Pass a raw image key. The SDK encodes it as a single path segment,
+    /// including any literal percent signs in pre-encoded input.
     pub async fn get(
         &self,
         image_key: &str,
         option: &RequestOption,
     ) -> Result<DownloadResp, LarkError> {
-        let path = format!("/open-apis/im/v1/images/{image_key}");
         RestRequest::new(
             self.config,
             http::Method::GET,
-            path,
+            "/open-apis/im/v1/images/:image_key",
             vec![AccessTokenType::Tenant],
             option,
         )
+        .path_param("image_key", image_key)
         .download()
         .await
     }
