@@ -361,14 +361,14 @@ impl TokenManager {
         url: &str,
         body: &impl Serialize,
         extra_headers: Option<http::HeaderMap>,
-    ) -> Result<(u16, OAuthTokenResp), LarkError> {
+    ) -> Result<(u16, OAuthTokenResp, Option<DPoPKey>), LarkError> {
         let destination = crate::url_resolver::resolve(config.platform_url_resolver.as_ref(), url)?;
         let url = destination.as_str();
         let mut api_req = ApiReq::new(http::Method::POST, url);
         api_req.body = Some(ReqBody::json(body)?);
         api_req.supported_access_token_types = vec![AccessTokenType::None];
 
-        let mut option = dpop_option(config, url)?;
+        let (mut option, mut signing_key) = dpop_option(config, url)?;
         if let Some(extra_headers) = extra_headers.as_ref() {
             option
                 .headers
@@ -393,9 +393,25 @@ impl TokenManager {
         }
 
         let mut parsed = parsed?;
+        // Checking for rotation must not generate a replacement for a removed key.
+        if let Some(key) = &signing_key
+            && config.dpop_key.is_none()
+        {
+            let current = config
+                .dpop_key_store
+                .load(&config.dpop_key_id)
+                .map_err(|err| LarkError::DPoPBinding(err.to_string()))?;
+            if current
+                .as_ref()
+                .is_none_or(|current| current.thumbprint() != key.thumbprint())
+            {
+                return Err(LarkError::DPoPBinding(
+                    "DPoP key changed during token issuance".into(),
+                ));
+            }
+        }
         if config.app_type != AppType::Marketplace
-            && config.dpop_mode != crate::dpop::DPoPMode::Disabled
-            && config.resolved_dpop_key()?.is_some()
+            && signing_key.is_some()
             && !parsed.token_type.eq_ignore_ascii_case("DPoP")
         {
             if config.dpop_mode == crate::dpop::DPoPMode::Preferred {
@@ -410,6 +426,7 @@ impl TokenManager {
                     None,
                 )
                 .await?;
+                signing_key = None;
                 parsed = serde_json::from_slice(&plain.raw_body)?;
             } else {
                 return Err(LarkError::DPoPBinding(format!(
@@ -418,7 +435,7 @@ impl TokenManager {
                 )));
             }
         }
-        Ok((api_resp.status_code, parsed))
+        Ok((api_resp.status_code, parsed, signing_key))
     }
 
     async fn get_tenant_token_by_client_assertion(
@@ -529,7 +546,7 @@ impl TokenManager {
             client_id: &config.app_id,
             tenant_key: (config.app_type == AppType::Marketplace).then_some(tenant_key),
         };
-        let (status_code, resp) = self
+        let (status_code, resp, signing_key) = self
             .oauth_token_request(config, &request_url, &body, extra_headers)
             .await?;
 
@@ -607,18 +624,26 @@ impl TokenManager {
         } else {
             &resp.token_type
         };
+        let dpop_binding = if token_type.eq_ignore_ascii_case("DPoP") {
+            let key = signing_key.ok_or_else(|| {
+                LarkError::DPoPBinding(
+                    "token endpoint returned DPoP without a request proof".into(),
+                )
+            })?;
+            Some(crate::dpop::DPoPBinding::new(
+                resp.access_token.clone(),
+                key,
+            )?)
+        } else {
+            None
+        };
         let ttl = Duration::from_secs(resp.expires_in.saturating_sub(EXPIRY_DELTA_SECONDS));
         let cached = CachedIssuedToken {
             access_token: resp.access_token.clone(),
             token_type: token_type.to_string(),
-            dpop_jkt: if token_type.eq_ignore_ascii_case("DPoP") {
-                config
-                    .resolved_dpop_key()?
-                    .as_ref()
-                    .map(DPoPKey::thumbprint)
-            } else {
-                None
-            },
+            dpop_jkt: dpop_binding
+                .as_ref()
+                .map(|binding| binding.key_thumbprint()),
         };
         if config.enable_token_cache {
             let cached = serde_json::to_string(&cached)?;
@@ -627,14 +652,6 @@ impl TokenManager {
             }
         }
 
-        let dpop_binding = if token_type.eq_ignore_ascii_case("DPoP") {
-            config
-                .resolved_dpop_key()?
-                .map(|key| crate::dpop::DPoPBinding::new(resp.access_token.clone(), key))
-                .transpose()?
-        } else {
-            None
-        };
         Ok(ClientAssertionTenantToken {
             access_token: resp.access_token,
             status_message: resp.status_message.filter(|message| !message.is_empty()),
@@ -669,20 +686,20 @@ impl TokenManager {
     }
 }
 
-fn dpop_option(config: &Config, url: &str) -> Result<RequestOption, LarkError> {
+fn dpop_option(config: &Config, url: &str) -> Result<(RequestOption, Option<DPoPKey>), LarkError> {
     let mut option = RequestOption::default();
     if config.dpop_mode == crate::dpop::DPoPMode::Disabled {
-        return Ok(option);
+        return Ok((option, None));
     }
     let Some(key) = (match config.resolved_dpop_key() {
         Ok(key) => key,
         Err(err) if config.dpop_mode == crate::dpop::DPoPMode::Preferred => {
             tracing::warn!("DPoP key store unavailable, falling back to Bearer: {err}");
-            return Ok(option);
+            return Ok((option, None));
         }
         Err(err) => return Err(err),
     }) else {
-        return Ok(option);
+        return Ok((option, None));
     };
     let now = config.dpop_clock.now_unix_seconds()?;
     let proof = key.proof("POST", url, now)?;
@@ -692,7 +709,7 @@ fn dpop_option(config: &Config, url: &str) -> Result<RequestOption, LarkError> {
         http::HeaderValue::from_str(&proof).map_err(|e| LarkError::DPoPBinding(e.to_string()))?,
     );
     option.headers = Some(headers);
-    Ok(option)
+    Ok((option, Some(key)))
 }
 
 fn app_access_token_cache_key(app_id: &str, app_secret: &str) -> String {
