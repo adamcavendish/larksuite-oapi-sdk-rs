@@ -159,3 +159,32 @@ async fn im_search_chat_iterator_errors_are_propagated() {
     let err = Box::pin(iter.next(&option)).await.unwrap_err();
     assert!(matches!(err, LarkError::Api(_)));
 }
+
+#[tokio::test]
+async fn im_message_iterator_rejects_a_stalled_cursor_once_without_emitting_the_page() {
+    let page = http_response(
+        200,
+        r#"{"code":0,"data":{"items":[{"message_id":"m1"}],"page_token":"private-cursor","has_more":true}}"#,
+    );
+    let (addr, _server, requests) =
+        mock_server_with_requests(vec![page.clone(), page.clone(), page]).await;
+    let client = client_for(addr);
+    let mut iter = client
+        .im()
+        .message
+        .list_by_iterator("chat", "chat", None, None, None, Some(1));
+    let option = RequestOption {
+        tenant_access_token: Some("tenant-token".into()),
+        ..Default::default()
+    };
+
+    let first = Box::pin(iter.next(&option)).await.unwrap().unwrap();
+    assert_eq!(first.message_id.as_deref(), Some("m1"));
+    let error = Box::pin(iter.next(&option)).await.unwrap_err();
+    assert!(matches!(error, LarkError::Http(aioduct::Error::Other(_))));
+    assert!(!error.to_string().contains("private-cursor"));
+    assert!(Box::pin(iter.next(&option)).await.unwrap().is_none());
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[1].contains("page_token=private-cursor"));
+}
