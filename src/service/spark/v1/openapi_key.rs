@@ -2,16 +2,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::require_app_user;
-use super::sensitive_response::{
-    decode_response, invalid_response, platform_error, required_segment,
-};
+use super::sensitive_response::{decode_response, invalid_response, required_segment};
 use crate::config::Config;
 use crate::constants::AccessTokenType;
 use crate::error::LarkError;
 use crate::req::RequestOption;
 use crate::service::common::RestRequest;
+use crate::transport::SensitiveResource;
 
-const RESOURCE: &str = "Spark OpenAPI key";
+const RESOURCE: SensitiveResource = SensitiveResource::OpenApiKey;
 
 /// One page of Spark OpenAPI keys. Omitted paging fields use server defaults.
 #[derive(Debug, Clone, Copy)]
@@ -74,14 +73,13 @@ impl OpenApiKeyResource<'_> {
             vec![AccessTokenType::User],
             option,
         )
+        .sensitive(RESOURCE)
         .path_param("app_id", required_segment("app_id", query.app_id)?)
         .query("limit", query.limit)
         .query("offset", query.offset)
         .send_raw()
-        .await
-        .map_err(sanitize_key_error)?;
-        let data: Option<ListKeyData> =
-            decode_response(RESOURCE, &response).map_err(sanitize_key_error)?;
+        .await?;
+        let data: Option<ListKeyData> = decode_response(RESOURCE, &response)?;
         let infos = data.and_then(|data| data.infos).unwrap_or_default();
         Ok(infos.into_iter().map(OpenApiKeyInfo::from).collect())
     }
@@ -101,13 +99,12 @@ impl OpenApiKeyResource<'_> {
             vec![AccessTokenType::User],
             option,
         )
+        .sensitive(RESOURCE)
         .path_param("app_id", required_segment("app_id", app_id)?)
         .path_param("key_id", required_segment("key_id", key_id)?)
         .send_raw()
-        .await
-        .map_err(sanitize_key_error)?;
-        let data: Option<GetKeyData> =
-            decode_response(RESOURCE, &response).map_err(sanitize_key_error)?;
+        .await?;
+        let data: Option<GetKeyData> = decode_response(RESOURCE, &response)?;
         data.and_then(|data| data.info)
             .map(OpenApiKeyInfo::from)
             .ok_or_else(|| invalid_response(RESOURCE, &response, "missing data.info"))
@@ -145,20 +142,5 @@ impl From<WireKeyInfo> for OpenApiKeyInfo {
             status: wire.status,
             key_preview,
         }
-    }
-}
-
-// Keep the same public error summary for business errors from transport and decoding.
-fn sanitize_key_error(error: LarkError) -> LarkError {
-    match error {
-        LarkError::Api(error) => platform_error(
-            error.code,
-            error
-                .error
-                .as_ref()
-                .and_then(|details| details.log_id.as_deref()),
-            format!("{RESOURCE} request rejected"),
-        ),
-        other => other,
     }
 }

@@ -7,7 +7,7 @@ pub use crate::constants::AccessTokenType;
 use crate::error::LarkError;
 pub use crate::req::{ApiReq, ReqBody, RequestOption};
 pub use crate::resp::{ApiResp, CodeError, RawResponse};
-use crate::transport::{self, ReplayPolicy};
+use crate::transport::{self, ReplayPolicy, RequestPolicy, SensitiveResource};
 
 type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -98,7 +98,7 @@ pub(crate) struct RestRequest<'a> {
     api_req: ApiReq,
     option: &'a RequestOption,
     file_upload: bool,
-    replay: ReplayPolicy,
+    policy: RequestPolicy,
 }
 
 impl<'a> RestRequest<'a> {
@@ -121,16 +121,21 @@ impl<'a> RestRequest<'a> {
     ) -> Self {
         Self {
             config,
+            policy: RequestPolicy::for_request(config, &api_req),
             api_req,
             option,
             file_upload: false,
-            replay: ReplayPolicy::Standard,
         }
     }
 
     /// Send the resource request once, without retries or redirects.
     pub(crate) fn without_replay(mut self) -> Self {
-        self.replay = ReplayPolicy::Never;
+        self.policy.replay = ReplayPolicy::Never;
+        self
+    }
+
+    pub(crate) fn sensitive(mut self, resource: SensitiveResource) -> Self {
+        self.policy.sensitive = Some(resource);
         self
     }
 
@@ -190,7 +195,7 @@ impl<'a> RestRequest<'a> {
             } else {
                 self.option
             };
-            transport::request_typed::<T>(self.config, &self.api_req, request_option, self.replay)
+            transport::request_typed::<T>(self.config, &self.api_req, request_option, self.policy)
                 .await
         })
     }
@@ -225,7 +230,7 @@ impl<'a> RestRequest<'a> {
     }
 
     pub(crate) async fn send_raw(self) -> Result<ApiResp, LarkError> {
-        transport::request(self.config, &self.api_req, self.option, self.replay).await
+        transport::request(self.config, &self.api_req, self.option, self.policy).await
     }
 
     pub(crate) async fn send_json(self) -> Result<JsonResp, LarkError> {
@@ -235,7 +240,7 @@ impl<'a> RestRequest<'a> {
     pub(crate) async fn download(self) -> Result<DownloadResp, LarkError> {
         let mut option = self.option.clone();
         option.file_download = true;
-        let api_resp = transport::request(self.config, &self.api_req, &option, self.replay).await?;
+        let api_resp = transport::request(self.config, &self.api_req, &option, self.policy).await?;
         let file_name = api_resp.file_name_by_header();
         let data = api_resp.raw_body.clone();
         Ok(DownloadResp {
@@ -259,7 +264,7 @@ impl<'a> RestRequest<'a> {
             self.config,
             &self.api_req,
             &option,
-            self.replay,
+            self.policy,
             error_limit,
         )
         .await?;
@@ -603,6 +608,44 @@ pub async fn request_json(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sensitive_resources_can_be_declared_or_inferred_from_compatibility_requests() {
+        let config = Config::new("app", "secret");
+        let option = RequestOption::default();
+        let write = RestRequest::new(
+            &config,
+            http::Method::POST,
+            "/gateway/write",
+            vec![AccessTokenType::User],
+            &option,
+        )
+        .sensitive(SensitiveResource::Collaborator)
+        .without_replay();
+        assert_eq!(
+            write.policy.sensitive,
+            Some(SensitiveResource::Collaborator)
+        );
+        assert!(write.policy.replay == ReplayPolicy::Never);
+
+        for (route, expected) in [
+            ("members/remove", Some(SensitiveResource::Collaborator)),
+            ("member-settings", Some(SensitiveResource::Collaborator)),
+            ("triggers/:name", Some(SensitiveResource::AutomationTrigger)),
+            ("oapi_apikeys/:id", Some(SensitiveResource::OpenApiKey)),
+            ("triggers-history", None),
+            ("memberships", None),
+            ("releases?next=/open-apis/spark/v1/apps/app/members", None),
+        ] {
+            let req = ApiReq::new(
+                http::Method::GET,
+                format!("/gateway/open-apis/spark/v1/apps/:app_id/{route}"),
+            );
+            let request = RestRequest::from_api_req(&config, req, &option);
+            assert_eq!(request.policy.sensitive, expected, "{route}");
+            assert!(request.policy.replay == ReplayPolicy::Standard);
+        }
+    }
 
     #[test]
     fn download_resp_data_stays_vec_u8() {

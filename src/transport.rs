@@ -13,36 +13,71 @@ use crate::constants::{
 };
 use crate::error::LarkError;
 use crate::req::{ApiReq, FormDataValue, ReqBody, RequestOption};
-use crate::resp::{ApiResp, CodeError, CodeErrorInfo, RawResponse};
+use crate::resp::{ApiResp, CodeError, RawResponse};
 use crate::token::{AppTicketManager, TokenManager, usable_token};
+
+mod diagnostics;
+pub(crate) use diagnostics::SensitiveResource;
 
 type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum ReplayPolicy {
+    #[default]
     Standard,
     Never,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct RequestPolicy {
+    pub(crate) replay: ReplayPolicy,
+    pub(crate) sensitive: Option<SensitiveResource>,
+}
+
+impl RequestPolicy {
+    pub(crate) fn for_request(config: &Config, req: &ApiReq) -> Self {
+        Self {
+            sensitive: SensitiveResource::for_request(config, req),
+            ..Self::default()
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SendMode {
-    Standard,
+    Resource(RequestPolicy),
     ResolvedAbsolute,
-    WithoutReplay,
+}
+
+impl SendMode {
+    fn without_replay(self) -> bool {
+        matches!(self, Self::Resource(policy) if policy.replay == ReplayPolicy::Never)
+    }
+
+    fn omit_bodies(self, url: &str) -> bool {
+        self.sensitive().is_some() || is_sensitive_log_endpoint(url)
+    }
+
+    fn sensitive(self) -> Option<SensitiveResource> {
+        match self {
+            Self::Resource(policy) => policy.sensitive,
+            Self::ResolvedAbsolute => None,
+        }
+    }
 }
 
 pub(crate) fn request<'a>(
     config: &'a Config,
     api_req: &'a ApiReq,
     option: &'a RequestOption,
-    replay: ReplayPolicy,
+    policy: RequestPolicy,
 ) -> BoxFuture<'a, Result<ApiResp, LarkError>> {
     Box::pin(async move {
         let span = request_span(api_req);
 
         let source = span.in_scope(|| prepare_request(config, api_req, option))?;
 
-        do_request(config, api_req, option, source, replay)
+        do_request(config, api_req, option, source, policy)
             .instrument(span)
             .await
     })
@@ -52,7 +87,7 @@ pub(crate) fn request_stream<'a>(
     config: &'a Config,
     api_req: &'a ApiReq,
     option: &'a RequestOption,
-    replay: ReplayPolicy,
+    policy: RequestPolicy,
     error_limit: Option<usize>,
 ) -> BoxFuture<'a, Result<StreamResp, LarkError>> {
     Box::pin(async move {
@@ -60,7 +95,7 @@ pub(crate) fn request_stream<'a>(
 
         let source = span.in_scope(|| prepare_request(config, api_req, option))?;
 
-        do_request_stream(config, api_req, option, source, replay, error_limit)
+        do_request_stream(config, api_req, option, source, policy, error_limit)
             .instrument(span)
             .await
     })
@@ -70,12 +105,12 @@ pub(crate) async fn request_typed<T: for<'de> serde::Deserialize<'de>>(
     config: &Config,
     api_req: &ApiReq,
     option: &RequestOption,
-    replay: ReplayPolicy,
+    policy: RequestPolicy,
 ) -> Result<(ApiResp, RawResponse<T>), LarkError> {
-    let resp = request(config, api_req, option, replay).await?;
+    let resp = request(config, api_req, option, policy).await?;
 
     // Single-attempt writes have always decoded the platform envelope.
-    if option.file_download && replay == ReplayPolicy::Standard {
+    if option.file_download && policy.replay == ReplayPolicy::Standard {
         return Ok((
             resp,
             RawResponse {
@@ -85,7 +120,10 @@ pub(crate) async fn request_typed<T: for<'de> serde::Deserialize<'de>>(
         ));
     }
 
-    let raw = resp.decode_json()?;
+    let raw = resp.decode_json().map_err(|error| match policy.sensitive {
+        Some(resource) => resource.redact_error(&resp, error),
+        None => error,
+    })?;
     Ok((resp, raw))
 }
 
@@ -136,11 +174,19 @@ impl StreamBody {
     }
 }
 
+fn diagnostic_path(api_req: &ApiReq) -> &str {
+    api_req
+        .api_path
+        .split(['?', '#'])
+        .next()
+        .unwrap_or_default()
+}
+
 fn request_span(api_req: &ApiReq) -> tracing::Span {
     tracing::info_span!(
         "lark.request",
         method = %api_req.http_method,
-        path = %api_req.api_path,
+        path = %diagnostic_path(api_req),
     )
 }
 
@@ -310,13 +356,13 @@ async fn do_request(
     api_req: &ApiReq,
     option: &RequestOption,
     source: CredentialSource<'_>,
-    replay: ReplayPolicy,
+    policy: RequestPolicy,
 ) -> Result<ApiResp, LarkError> {
     send_request(
         config,
         option,
         source,
-        replay,
+        policy,
         |credentials, mode| async move {
             let mut attempt = option.clone();
             if attempt.dpop_binding.is_none() {
@@ -333,7 +379,6 @@ async fn do_request(
             let Some(error) = token_rejection(config, &resp, mode).await else {
                 return Ok(RequestAttempt::Done(resp));
             };
-            let error = redact_token_rejection(api_req, &resp, error);
             Ok(RequestAttempt::TokenRejected(
                 error.into(),
                 credentials.token,
@@ -343,35 +388,6 @@ async fn do_request(
     .await
 }
 
-// Token errors may bypass the resource's response decoder.
-fn redact_token_rejection(api_req: &ApiReq, resp: &ApiResp, error: CodeError) -> CodeError {
-    let resource = if is_spark_collaborator_path(&api_req.api_path) {
-        "Spark collaborator"
-    } else if is_spark_automation_path(&api_req.api_path) {
-        "Spark automation trigger"
-    } else {
-        return error;
-    };
-    CodeError {
-        code: error.code,
-        msg: format!("{resource} request rejected (HTTP {})", resp.status_code),
-        error: resp
-            .diagnostic_id()
-            .or_else(|| {
-                error
-                    .error
-                    .as_ref()?
-                    .log_id
-                    .as_deref()
-                    .filter(|id| !id.trim().is_empty())
-            })
-            .map(|id| CodeErrorInfo {
-                log_id: Some(id.to_owned()),
-                ..Default::default()
-            }),
-    }
-}
-
 fn token_rejection<'a>(
     config: &'a Config,
     resp: &'a ApiResp,
@@ -379,10 +395,7 @@ fn token_rejection<'a>(
 ) -> BoxFuture<'a, Option<CodeError>> {
     Box::pin(async move {
         // Single-attempt responses belong to the resource decoder, including token errors.
-        if mode == SendMode::WithoutReplay
-            || !is_json_content_type(resp)
-            || resp.raw_body.is_empty()
-        {
+        if mode.without_replay() || !is_json_content_type(resp) || resp.raw_body.is_empty() {
             return None;
         }
 
@@ -399,6 +412,14 @@ fn token_rejection<'a>(
             let _ = atm.apply_app_ticket(config).await;
         }
         if is_token_invalid_error(code_err.code) {
+            // A token rejection can bypass the resource decoder.
+            if let Some(resource) = mode.sensitive() {
+                let body_id = code_err
+                    .error
+                    .as_ref()
+                    .and_then(|info| info.log_id.as_deref());
+                return Some(resource.rejection(resp, code_err.code, body_id));
+            }
             if let Some(id) = resp.diagnostic_id() {
                 let info = code_err.error.get_or_insert_with(Default::default);
                 if info
@@ -421,14 +442,14 @@ async fn do_request_stream(
     api_req: &ApiReq,
     option: &RequestOption,
     source: CredentialSource<'_>,
-    replay: ReplayPolicy,
+    policy: RequestPolicy,
     error_limit: Option<usize>,
 ) -> Result<StreamResp, LarkError> {
     send_request(
         config,
         option,
         source,
-        replay,
+        policy,
         |credentials, mode| async move {
             let mut attempt = option.clone();
             if attempt.dpop_binding.is_none() {
@@ -461,16 +482,17 @@ async fn send_request<T, F, Fut>(
     config: &Config,
     option: &RequestOption,
     source: CredentialSource<'_>,
-    replay: ReplayPolicy,
+    policy: RequestPolicy,
     mut send: F,
 ) -> Result<T, LarkError>
 where
     F: FnMut(ResolvedCredentials, SendMode) -> Fut,
     Fut: Future<Output = Result<RequestAttempt<T>, LarkError>>,
 {
-    let (attempts, mode) = match replay {
-        ReplayPolicy::Standard => (config.max_retries, SendMode::Standard),
-        ReplayPolicy::Never => (1, SendMode::WithoutReplay),
+    let mode = SendMode::Resource(policy);
+    let attempts = match policy.replay {
+        ReplayPolicy::Standard => config.max_retries,
+        ReplayPolicy::Never => 1,
     };
     let mut refreshed: Option<ResolvedCredentials> = None;
     for attempt in 1..=attempts {
@@ -588,7 +610,14 @@ pub(crate) async fn raw_send(
     option: &RequestOption,
     bearer_token: Option<&str>,
 ) -> Result<ApiResp, LarkError> {
-    raw_send_inner(config, api_req, option, bearer_token, SendMode::Standard).await
+    raw_send_inner(
+        config,
+        api_req,
+        option,
+        bearer_token,
+        SendMode::Resource(RequestPolicy::default()),
+    )
+    .await
 }
 
 struct ReceivedResponse {
@@ -609,20 +638,20 @@ fn receive_response<'a>(
         let (full_url, response) =
             send_http_response(config, api_req, option, bearer_token, mode).await?;
         let status = response.status();
-        // The non-replaying client never follows redirects. Collaborator calls
-        // pass this response to their decoder so it can retain diagnostic IDs.
-        if mode == SendMode::WithoutReplay
+        // Some resources decode the redirect itself to preserve diagnostic IDs.
+        if mode.without_replay()
             && status.is_redirection()
-            && !is_spark_collaborator_path(&api_req.api_path)
+            && !mode
+                .sensitive()
+                .is_some_and(SensitiveResource::decode_redirect)
         {
             return Err(LarkError::Http(aioduct::Error::Status(status)));
         }
         let status_code = status.as_u16();
         if let Err(error) = check_status_errors(api_req, status_code, response.headers()) {
-            if is_spark_collaborator_path(&api_req.api_path)
-                || (api_req.http_method == http::Method::GET
-                    && (is_spark_openapi_key_path(&api_req.api_path)
-                        || is_spark_automation_path(&api_req.api_path)))
+            if mode
+                .sensitive()
+                .is_some_and(|resource| resource.gateway_diagnostics(&api_req.http_method))
             {
                 return Err(
                     sensitive_gateway_diagnostics(error, response, config.req_timeout).await,
@@ -658,25 +687,18 @@ async fn raw_send_inner(
         header,
         raw_body: Vec::new(),
     };
-    api_resp.raw_body = match response.bytes().await {
-        Ok(body) => body.to_vec(),
-        Err(_) if is_spark_automation_path(&api_req.api_path) => {
-            return Err(api_resp.invalid_sensitive_response(
-                "Spark automation trigger",
-                "failed to read response body",
-            ));
-        }
-        Err(_)
-            if mode == SendMode::WithoutReplay && is_spark_collaborator_path(&api_req.api_path) =>
-        {
-            return Err(api_resp
-                .invalid_sensitive_response("Spark collaborator", "failed to read response body"));
-        }
-        Err(error) => return Err(LarkError::Http(error)),
-    };
+    api_resp.raw_body = response
+        .bytes()
+        .await
+        .map_err(|error| match mode.sensitive() {
+            Some(resource) => resource.body_error(&api_resp),
+            None => LarkError::Http(error),
+        })?
+        .to_vec();
 
     log_buffered_response(
         config,
+        mode,
         &full_url,
         status_code,
         &api_resp.header,
@@ -714,7 +736,7 @@ async fn raw_send_stream_inner(
         } else {
             response.bytes().await.map_err(LarkError::Http)?.to_vec()
         };
-        log_buffered_response(config, &full_url, status_code, &header, &raw_body);
+        log_buffered_response(config, mode, &full_url, status_code, &header, &raw_body);
 
         return Ok(StreamResp {
             api_resp: ApiResp {
@@ -758,7 +780,7 @@ async fn send_http_response(
             .headers
             .as_ref()
             .is_some_and(|headers| headers.contains_key("dpop"));
-    let client = if mode == SendMode::WithoutReplay {
+    let client = if mode.without_replay() {
         &config.non_replaying_http_client
     } else if has_dpop && config.platform_url_resolver.is_some() {
         &config.dpop_http_client
@@ -865,7 +887,7 @@ async fn send_http_response(
 
     if config.log_req_at_debug {
         let sensitive_endpoint =
-            config.platform_url_resolver.is_some() || is_sensitive_log_endpoint(&full_url);
+            config.platform_url_resolver.is_some() || mode.omit_bodies(&full_url);
         match &api_req.body {
             Some(ReqBody::Json(_)) if sensitive_endpoint => {
                 tracing::debug!(
@@ -955,7 +977,7 @@ fn check_status_errors(
             .and_then(|v| v.to_str().ok())
             .unwrap_or("");
         tracing::info!(
-            path = %api_req.api_path,
+            path = %diagnostic_path(api_req),
             log_id = %log_id,
             "server timeout (504)"
         );
@@ -971,7 +993,7 @@ fn check_status_errors(
             .and_then(|v| v.to_str().ok())
             .unwrap_or("");
         tracing::info!(
-            path = %api_req.api_path,
+            path = %diagnostic_path(api_req),
             log_id = %log_id,
             "rate limited (429)"
         );
@@ -1036,6 +1058,7 @@ async fn sensitive_gateway_diagnostics(
 
 fn log_buffered_response(
     config: &Config,
+    mode: SendMode,
     full_url: &str,
     status_code: u16,
     header: &http::HeaderMap,
@@ -1050,7 +1073,8 @@ fn log_buffered_response(
                 .get(CONTENT_TYPE)
                 .and_then(|v| v.to_str().ok())
                 .unwrap_or("");
-            let body_str = response_body_for_debug(full_url, content_type, raw_body);
+            let body_str =
+                response_body_for_debug(mode.omit_bodies(full_url), content_type, raw_body);
             tracing::debug!(
                 status = status_code,
                 url = %crate::url_resolver::diagnostic_url(full_url),
@@ -1082,11 +1106,11 @@ fn log_stream_response(config: &Config, full_url: &str, status_code: u16) {
 }
 
 fn response_body_for_debug<'a>(
-    raw_url: &str,
+    sensitive: bool,
     content_type: &str,
     raw_body: &'a [u8],
 ) -> std::borrow::Cow<'a, str> {
-    if is_sensitive_log_endpoint(raw_url) {
+    if sensitive {
         return "<omitted sensitive token response>".into();
     }
 
@@ -1120,31 +1144,7 @@ fn is_sensitive_log_endpoint(raw_url: &str) -> bool {
             | crate::constants::TENANT_ACCESS_TOKEN_INTERNAL_URL_PATH
             | crate::constants::TENANT_ACCESS_TOKEN_URL_PATH
             | crate::constants::APPLY_APP_TICKET_PATH
-    ) || is_spark_openapi_key_path(&path)
-        || is_spark_collaborator_path(&path)
-        || is_spark_automation_path(&path)
-}
-
-fn spark_app_subpath(path: &str) -> Option<&str> {
-    path.rsplit_once("/open-apis/spark/v1/apps/")
-        .and_then(|(_, app_path)| app_path.split_once('/'))
-        .map(|(_, subpath)| subpath)
-}
-
-fn is_spark_openapi_key_path(path: &str) -> bool {
-    spark_app_subpath(path)
-        .is_some_and(|path| path == "oapi_apikeys" || path.starts_with("oapi_apikeys/"))
-}
-
-fn is_spark_automation_path(path: &str) -> bool {
-    spark_app_subpath(path).is_some_and(|path| path == "triggers" || path.starts_with("triggers/"))
-}
-
-fn is_spark_collaborator_path(path: &str) -> bool {
-    matches!(
-        spark_app_subpath(path),
-        Some("members" | "members/remove" | "member-settings")
-    )
+    ) || SensitiveResource::from_path(&path).is_some()
 }
 
 fn redact_json_for_logging(value: &Value) -> Value {
@@ -1322,7 +1322,12 @@ mod tests {
             .into_bytes(),
         };
         assert!(matches!(
-            token_rejection(&config, &token_error, SendMode::Standard).await,
+            token_rejection(
+                &config,
+                &token_error,
+                SendMode::Resource(RequestPolicy::default())
+            )
+            .await,
             Some(CodeError {
                 code: ERR_CODE_TENANT_ACCESS_TOKEN_INVALID,
                 ..
@@ -1335,9 +1340,13 @@ mod tests {
             raw_body: Vec::new(),
         };
         assert!(
-            token_rejection(&config, &empty_body, SendMode::Standard)
-                .await
-                .is_none()
+            token_rejection(
+                &config,
+                &empty_body,
+                SendMode::Resource(RequestPolicy::default())
+            )
+            .await
+            .is_none()
         );
     }
 
@@ -1395,8 +1404,7 @@ mod tests {
     #[test]
     fn malformed_json_response_debug_body_is_omitted() {
         let body = br#"{"access_token":"leaked-token""#;
-        let rendered =
-            response_body_for_debug("/open-apis/im/v1/messages", "application/json", body);
+        let rendered = response_body_for_debug(false, "application/json", body);
 
         assert_eq!(rendered, "<unparseable json> len 30");
         assert!(!rendered.contains("leaked-token"));

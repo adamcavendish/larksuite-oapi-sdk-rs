@@ -9,8 +9,9 @@ use crate::constants::AccessTokenType;
 use crate::error::LarkError;
 use crate::req::RequestOption;
 use crate::service::common::{PageQuery, RestRequest};
+use crate::transport::SensitiveResource;
 
-const RESOURCE: &str = "Spark automation trigger";
+const RESOURCE: SensitiveResource = SensitiveResource::AutomationTrigger;
 
 /// Trigger kinds accepted by the list filter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -173,6 +174,7 @@ impl AutomationResource<'_> {
             vec![AccessTokenType::User],
             option,
         )
+        .sensitive(RESOURCE)
         .path_param("app_id", required_segment("app_id", query.app_id)?)
         .query(
             "trigger_type",
@@ -210,6 +212,7 @@ impl AutomationResource<'_> {
             vec![AccessTokenType::User],
             option,
         )
+        .sensitive(RESOURCE)
         .path_param("app_id", required_segment("app_id", app_id)?)
         .path_param("name", required_segment("name", name)?)
         .send_raw()
