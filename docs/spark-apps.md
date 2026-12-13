@@ -312,3 +312,34 @@ refresh separately when needed, since a successful write or a matching
 readback confirms configuration state only.
 
 [Official CLI binding contract](https://github.com/larksuite/cli/pull/2943)
+
+## Execute SQL in a database environment
+
+`execute_sql` requires a user access token with `spark:app:write`.
+Set `env` to `dev` or `online` to select the target database. Omitted
+environment and transaction options use the server defaults.
+
+```rust,no_run
+# use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+use larksuite_oapi_sdk_rs::service::spark::v1::{SparkSqlRequest, SparkSqlStatements};
+# async fn run(client: &LarkClient, option: &RequestOption) -> Result<(), LarkError> {
+let request = SparkSqlRequest::new("app_id", "SELECT 1")
+    .env("dev")
+    .transactional(true);
+let response = client.spark().app.execute_sql(&request, option).await?;
+if let Some(data) = response.data {
+    if let Some(SparkSqlStatements::Structured(statements)) = data.statements()? {
+        for statement in statements {
+            println!("{}", statement.sql_type);
+        }
+    }
+}
+# Ok(())
+# }
+```
+
+The SDK sends SQL once. A connection failure can leave the outcome unknown.
+Verify the database state before submitting the same SQL again. The raw result
+string is available in `data.result`. In a structured result, check for
+`ERROR` entries even when the API accepted the request. With
+`transactional(false)`, earlier statements may already have changed the database.
