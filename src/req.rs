@@ -186,6 +186,10 @@ impl FormDataBuilder {
 }
 
 /// Per-request options that override client-level defaults.
+///
+/// Explicit tokens bypass automatic token acquisition even with caching enabled.
+/// When several supported tokens are provided, user takes precedence over
+/// tenant, then app. Unauthenticated endpoints ignore these options.
 #[derive(Debug, Clone, Default)]
 pub struct RequestOption {
     /// Tenant key for marketplace multi-tenant requests.

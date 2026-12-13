@@ -33,9 +33,9 @@ pub(crate) fn request<'a>(
     Box::pin(async move {
         let span = request_span(api_req);
 
-        let token_type = span.in_scope(|| prepare_request(config, api_req, option))?;
+        let source = span.in_scope(|| prepare_request(config, api_req, option))?;
 
-        do_request(config, api_req, option, token_type)
+        do_request(config, api_req, option, source)
             .instrument(span)
             .await
     })
@@ -58,9 +58,9 @@ pub(crate) fn request_stream_with_error_limit<'a>(
     Box::pin(async move {
         let span = request_span(api_req);
 
-        let token_type = span.in_scope(|| prepare_request(config, api_req, option))?;
+        let source = span.in_scope(|| prepare_request(config, api_req, option))?;
 
-        do_request_stream(config, api_req, option, token_type, error_limit)
+        do_request_stream(config, api_req, option, source, error_limit)
             .instrument(span)
             .await
     })
@@ -105,9 +105,9 @@ pub(crate) async fn request_once(
     mode: SendMode,
 ) -> Result<ApiResp, LarkError> {
     let span = request_span(api_req);
-    let token_type = span.in_scope(|| prepare_request(config, api_req, option))?;
+    let source = span.in_scope(|| prepare_request(config, api_req, option))?;
     async {
-        let credentials = resolve_credentials(config, option, token_type).await?;
+        let credentials = resolve_credentials(config, option, source).await?;
         let mut attempt = option.clone();
         if attempt.dpop_binding.is_none() {
             attempt.dpop_binding = credentials.binding.clone();
@@ -180,13 +180,50 @@ fn request_span(api_req: &ApiReq) -> tracing::Span {
     )
 }
 
-fn prepare_request(
+#[derive(Clone, Copy)]
+enum CredentialSource<'a> {
+    Anonymous,
+    Explicit(&'a str),
+    Tenant,
+    App,
+}
+
+fn prepare_request<'a>(
     config: &Config,
     api_req: &ApiReq,
-    option: &RequestOption,
-) -> Result<AccessTokenType, LarkError> {
+    option: &'a RequestOption,
+) -> Result<CredentialSource<'a>, LarkError> {
     validate(config, api_req, option)?;
-    Ok(determine_token_type(config, api_req, option))
+    let supported = &api_req.supported_access_token_types;
+    if supported.is_empty() || supported.contains(&AccessTokenType::None) {
+        return Ok(CredentialSource::Anonymous);
+    }
+
+    if let Some(token) = option
+        .user_access_token
+        .as_deref()
+        .or(option.tenant_access_token.as_deref())
+    {
+        return Ok(CredentialSource::Explicit(token));
+    }
+    if let Some(token) = option.app_access_token.as_deref() {
+        if config.client_assertion_provider.is_some() {
+            return Err(LarkError::ClientAssertion(
+                "AppAccessToken APIs are not available in ClientAssertion mode".into(),
+            ));
+        }
+        return Ok(CredentialSource::Explicit(token));
+    }
+    if !config.enable_token_cache && config.client_assertion_provider.is_none() {
+        return Ok(CredentialSource::Anonymous);
+    }
+    if supported.contains(&AccessTokenType::Tenant) {
+        return Ok(CredentialSource::Tenant);
+    }
+    if supported.contains(&AccessTokenType::App) {
+        return Ok(CredentialSource::App);
+    }
+    Ok(CredentialSource::Anonymous)
 }
 
 fn validate(config: &Config, api_req: &ApiReq, option: &RequestOption) -> Result<(), LarkError> {
@@ -304,94 +341,18 @@ fn validate_token_type(
     Ok(())
 }
 
-fn determine_token_type(
-    config: &Config,
-    api_req: &ApiReq,
-    option: &RequestOption,
-) -> AccessTokenType {
-    if api_req.supported_access_token_types.is_empty()
-        || api_req
-            .supported_access_token_types
-            .contains(&AccessTokenType::None)
-    {
-        return AccessTokenType::None;
-    }
-
-    if config.client_assertion_provider.is_some() {
-        if option.user_access_token.is_some()
-            && api_req
-                .supported_access_token_types
-                .contains(&AccessTokenType::User)
-        {
-            return AccessTokenType::User;
-        }
-        if api_req
-            .supported_access_token_types
-            .contains(&AccessTokenType::Tenant)
-        {
-            return AccessTokenType::Tenant;
-        }
-        if api_req
-            .supported_access_token_types
-            .contains(&AccessTokenType::App)
-        {
-            return AccessTokenType::App;
-        }
-        return AccessTokenType::None;
-    }
-
-    if !config.enable_token_cache {
-        if option.user_access_token.is_some() {
-            return AccessTokenType::User;
-        }
-        if option.tenant_access_token.is_some() {
-            return AccessTokenType::Tenant;
-        }
-        if option.app_access_token.is_some() {
-            return AccessTokenType::App;
-        }
-        return AccessTokenType::None;
-    }
-
-    if option.user_access_token.is_some() {
-        return AccessTokenType::User;
-    }
-
-    if api_req
-        .supported_access_token_types
-        .contains(&AccessTokenType::Tenant)
-    {
-        return AccessTokenType::Tenant;
-    }
-    if api_req
-        .supported_access_token_types
-        .contains(&AccessTokenType::App)
-    {
-        return AccessTokenType::App;
-    }
-
-    AccessTokenType::None
-}
-
 async fn do_request(
     config: &Config,
     api_req: &ApiReq,
     option: &RequestOption,
-    token_type: AccessTokenType,
+    source: CredentialSource<'_>,
 ) -> Result<ApiResp, LarkError> {
-    retry_request(config, option, token_type, |credentials| async move {
+    retry_request(config, option, source, |credentials| async move {
         let mut attempt = option.clone();
         if attempt.dpop_binding.is_none() {
             attempt.dpop_binding = credentials.binding.clone();
         }
-        let resp = raw_send(
-            config,
-            api_req,
-            &attempt,
-            token_type,
-            credentials.token.as_deref(),
-        )
-        .await?;
+        let resp = raw_send(config, api_req, &attempt, credentials.token.as_deref()).await?;
         classify_buffered_response(config, api_req, resp).await
     })
     .await
@@ -479,33 +440,22 @@ async fn do_request_stream(
     config: &Config,
     api_req: &ApiReq,
     option: &RequestOption,
-    token_type: AccessTokenType,
+    source: CredentialSource<'_>,
     error_limit: Option<usize>,
 ) -> Result<StreamResp, LarkError> {
-    retry_request(config, option, token_type, |credentials| async move {
+    retry_request(config, option, source, |credentials| async move {
         let mut attempt = option.clone();
         if attempt.dpop_binding.is_none() {
             attempt.dpop_binding = credentials.binding.clone();
         }
-        let resp = if error_limit.is_some() {
-            raw_send_stream_inner(
-                config,
-                api_req,
-                &attempt,
-                credentials.token.as_deref(),
-                error_limit,
-            )
-            .await?
-        } else {
-            raw_send_stream(
-                config,
-                api_req,
-                &attempt,
-                token_type,
-                credentials.token.as_deref(),
-            )
-            .await?
-        };
+        let resp = raw_send_stream_inner(
+            config,
+            api_req,
+            &attempt,
+            credentials.token.as_deref(),
+            error_limit,
+        )
+        .await?;
         classify_stream_response(config, resp).await
     })
     .await
@@ -529,7 +479,7 @@ enum RequestAttempt<T> {
 async fn retry_request<T, F, Fut>(
     config: &Config,
     option: &RequestOption,
-    token_type: AccessTokenType,
+    source: CredentialSource<'_>,
     mut send: F,
 ) -> Result<T, LarkError>
 where
@@ -540,7 +490,7 @@ where
     let mut last_err = None;
 
     for _ in 0..max_retries {
-        let credentials = resolve_credentials(config, option, token_type).await?;
+        let credentials = resolve_credentials(config, option, source).await?;
         match send(credentials).await {
             Ok(RequestAttempt::Done(value)) => return Ok(value),
             Ok(RequestAttempt::Retry(err)) => {
@@ -568,17 +518,6 @@ fn handle_request_error(err: LarkError, last_err: &mut Option<LarkError>) -> Res
     }
 }
 
-async fn resolve_bearer_token(
-    config: &Config,
-    option: &RequestOption,
-    token_type: AccessTokenType,
-) -> Result<Option<String>, LarkError> {
-    token_resolver(config)
-        .resolve(config, option, token_type)
-        .await
-}
-
-#[derive(Clone)]
 struct ResolvedCredentials {
     token: Option<String>,
     binding: Option<crate::dpop::DPoPBinding>,
@@ -587,127 +526,40 @@ struct ResolvedCredentials {
 async fn resolve_credentials(
     config: &Config,
     option: &RequestOption,
-    token_type: AccessTokenType,
+    source: CredentialSource<'_>,
 ) -> Result<ResolvedCredentials, LarkError> {
-    if token_type == AccessTokenType::Tenant
-        && config.client_assertion_provider.is_some()
-        && option.tenant_access_token.is_none()
-    {
-        let issued = TokenManager::new(config.token_cache.clone())
-            .get_client_assertion_tenant_token(config, option.tenant_key.as_deref())
-            .await?;
-        return Ok(ResolvedCredentials {
-            token: Some(issued.access_token),
-            binding: if config.dpop_mode == crate::dpop::DPoPMode::Disabled {
-                None
-            } else {
-                issued.dpop_binding
-            },
-        });
-    }
-    let token = resolve_bearer_token(config, option, token_type).await?;
-    Ok(ResolvedCredentials {
-        token,
-        binding: None,
-    })
-}
-
-enum TokenResolver {
-    ClientAssertion,
-    Direct,
-    Cached,
-}
-
-fn token_resolver(config: &Config) -> TokenResolver {
-    if config.client_assertion_provider.is_some() {
-        TokenResolver::ClientAssertion
-    } else if !config.enable_token_cache {
-        TokenResolver::Direct
-    } else {
-        TokenResolver::Cached
-    }
-}
-
-impl TokenResolver {
-    async fn resolve(
-        self,
-        config: &Config,
-        option: &RequestOption,
-        token_type: AccessTokenType,
-    ) -> Result<Option<String>, LarkError> {
-        match self {
-            Self::ClientAssertion => {
-                resolve_client_assertion_token(config, option, token_type).await
-            }
-            Self::Direct => resolve_direct_token(option, token_type),
-            Self::Cached => resolve_cached_token(config, option, token_type).await,
-        }
-    }
-}
-
-async fn resolve_client_assertion_token(
-    config: &Config,
-    option: &RequestOption,
-    token_type: AccessTokenType,
-) -> Result<Option<String>, LarkError> {
-    match token_type {
-        AccessTokenType::User => Ok(option.user_access_token.clone()),
-        AccessTokenType::Tenant => {
-            if option.tenant_access_token.is_some() {
-                return Ok(option.tenant_access_token.clone());
-            }
-            let tm = TokenManager::new(config.token_cache.clone());
-            let token = tm
-                .get_tenant_access_token(config, option.tenant_key.as_deref(), None)
-                .await?;
-            Ok(Some(token))
-        }
-        AccessTokenType::None => Ok(None),
-        AccessTokenType::App => Err(LarkError::ClientAssertion(
-            "AppAccessToken APIs are not available in ClientAssertion mode".to_string(),
-        )),
-    }
-}
-
-fn resolve_direct_token(
-    option: &RequestOption,
-    token_type: AccessTokenType,
-) -> Result<Option<String>, LarkError> {
-    match token_type {
-        AccessTokenType::User => Ok(option.user_access_token.clone()),
-        AccessTokenType::Tenant => Ok(option.tenant_access_token.clone()),
-        AccessTokenType::App => Ok(option.app_access_token.clone()),
-        AccessTokenType::None => Ok(None),
-    }
-}
-
-async fn resolve_cached_token(
-    config: &Config,
-    option: &RequestOption,
-    token_type: AccessTokenType,
-) -> Result<Option<String>, LarkError> {
-    match token_type {
-        AccessTokenType::User => Ok(option.user_access_token.clone()),
-        AccessTokenType::App => {
-            let tm = TokenManager::new(config.token_cache.clone());
-            let token = tm
+    let manager = || TokenManager::new(config.token_cache.clone());
+    let token = match source {
+        CredentialSource::Anonymous => None,
+        CredentialSource::Explicit(token) => Some(token.to_owned()),
+        CredentialSource::App => Some(
+            manager()
                 .get_app_access_token(config, option.app_ticket.as_deref())
+                .await?,
+        ),
+        CredentialSource::Tenant if config.client_assertion_provider.is_some() => {
+            let issued = manager()
+                .get_client_assertion_tenant_token(config, option.tenant_key.as_deref())
                 .await?;
-            Ok(Some(token))
+            return Ok(ResolvedCredentials {
+                token: Some(issued.access_token),
+                binding: issued.dpop_binding,
+            });
         }
-        AccessTokenType::Tenant => {
-            let tm = TokenManager::new(config.token_cache.clone());
-            let token = tm
+        CredentialSource::Tenant => Some(
+            manager()
                 .get_tenant_access_token(
                     config,
                     option.tenant_key.as_deref(),
                     option.app_ticket.as_deref(),
                 )
-                .await?;
-            Ok(Some(token))
-        }
-        AccessTokenType::None => Ok(None),
-    }
+                .await?,
+        ),
+    };
+    Ok(ResolvedCredentials {
+        token,
+        binding: None,
+    })
 }
 
 pub(crate) async fn raw_send_absolute_url(
@@ -746,20 +598,9 @@ pub(crate) async fn raw_send(
     config: &Config,
     api_req: &ApiReq,
     option: &RequestOption,
-    _token_type: AccessTokenType,
     bearer_token: Option<&str>,
 ) -> Result<ApiResp, LarkError> {
     raw_send_inner(config, api_req, option, bearer_token, SendMode::Standard).await
-}
-
-pub(crate) async fn raw_send_stream(
-    config: &Config,
-    api_req: &ApiReq,
-    option: &RequestOption,
-    _token_type: AccessTokenType,
-    bearer_token: Option<&str>,
-) -> Result<StreamResp, LarkError> {
-    raw_send_stream_inner(config, api_req, option, bearer_token, None).await
 }
 
 struct ReceivedResponse {
