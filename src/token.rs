@@ -341,8 +341,7 @@ impl TokenManager {
         // Legacy app/tenant token endpoints issue Bearer tokens and do not
         // advertise DPoP token binding. Keep their wire contract unchanged.
         let option = RequestOption::default();
-        let api_resp =
-            transport::raw_send(config, &api_req, &option, AccessTokenType::None, None).await?;
+        let api_resp = transport::raw_send(config, &api_req, &option, None).await?;
 
         if api_resp.status_code != 200 {
             return Err(LarkError::Token(format!(
@@ -755,7 +754,7 @@ impl AppTicketManager {
         api_req.supported_access_token_types = vec![AccessTokenType::None];
 
         let option = RequestOption::default();
-        transport::raw_send(config, &api_req, &option, AccessTokenType::None, None).await?;
+        transport::raw_send(config, &api_req, &option, None).await?;
 
         Ok(())
     }
@@ -984,8 +983,7 @@ pub(crate) async fn token_endpoint<Req: Serialize, Resp: for<'de> Deserialize<'d
     api_req.supported_access_token_types = vec![AccessTokenType::None];
 
     let option = RequestOption::default();
-    let api_resp =
-        transport::raw_send(config, &api_req, &option, AccessTokenType::None, None).await?;
+    let api_resp = transport::raw_send(config, &api_req, &option, None).await?;
 
     let resp: Resp = serde_json::from_slice(&api_resp.raw_body)?;
     Ok((api_resp, resp))

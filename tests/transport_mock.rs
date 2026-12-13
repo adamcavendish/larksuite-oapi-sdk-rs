@@ -4,7 +4,6 @@ use common::{http_response, http_response_with_headers, mock_server, mock_server
 use std::sync::Arc;
 
 use larksuite_oapi_sdk_rs::LarkClient;
-use larksuite_oapi_sdk_rs::cache::{Cache, LocalCache};
 use larksuite_oapi_sdk_rs::constants::AccessTokenType;
 use larksuite_oapi_sdk_rs::error::LarkError;
 use larksuite_oapi_sdk_rs::req::{ApiReq, FormDataField, FormDataValue, ReqBody, RequestOption};
@@ -696,72 +695,6 @@ async fn transport_bearer_token_app() {
     assert_eq!(resp.status_code, 200);
 }
 
-// ── Tenant access token with cache: pre-populate cache, verify it's used ──
-
-#[tokio::test]
-async fn transport_tenant_token_from_cache() {
-    let body = r#"{"code":0,"msg":"ok"}"#;
-    let (addr, _h) = mock_server(vec![http_response(200, body)]).await;
-
-    let cache = Arc::new(LocalCache::new());
-    cache
-        .set(
-            "tenant_access_token:app_secret:test_app-",
-            "cached-tenant-token",
-            std::time::Duration::from_secs(3600),
-        )
-        .await
-        .unwrap();
-
-    let client = LarkClient::builder("test_app", "secret")
-        .base_url(format!("http://{addr}"))
-        .token_cache(cache)
-        .build()
-        .unwrap();
-
-    let mut api_req = ApiReq::new(http::Method::GET, "/open-apis/test");
-    api_req.supported_access_token_types = vec![AccessTokenType::Tenant];
-
-    let resp = client
-        .raw_request(&api_req, &RequestOption::default())
-        .await
-        .unwrap();
-    assert_eq!(resp.status_code, 200);
-}
-
-// ── App access token from cache ──
-
-#[tokio::test]
-async fn transport_app_token_from_cache() {
-    let body = r#"{"code":0,"msg":"ok"}"#;
-    let (addr, _h) = mock_server(vec![http_response(200, body)]).await;
-
-    let cache = Arc::new(LocalCache::new());
-    cache
-        .set(
-            "app_access_token-test_app",
-            "cached-app-token",
-            std::time::Duration::from_secs(3600),
-        )
-        .await
-        .unwrap();
-
-    let client = LarkClient::builder("test_app", "secret")
-        .base_url(format!("http://{addr}"))
-        .token_cache(cache)
-        .build()
-        .unwrap();
-
-    let mut api_req = ApiReq::new(http::Method::GET, "/open-apis/test");
-    api_req.supported_access_token_types = vec![AccessTokenType::App];
-
-    let resp = client
-        .raw_request(&api_req, &RequestOption::default())
-        .await
-        .unwrap();
-    assert_eq!(resp.status_code, 200);
-}
-
 // ── POST with JSON body ──
 
 #[tokio::test]
@@ -1165,7 +1098,7 @@ async fn transport_app_ticket_invalid_triggers_retry() {
     assert_eq!(resp.status_code, 200);
 }
 
-// ── determine_token_type with token cache enabled and app token supported ──
+// ── Requests with token cache enabled and app token supported ──
 
 #[tokio::test]
 async fn transport_cache_enabled_app_token_type() {
@@ -1192,7 +1125,7 @@ async fn transport_cache_enabled_app_token_type() {
     assert_eq!(resp.status_code, 200);
 }
 
-// ── determine_token_type with user token takes priority over tenant ──
+// ── Requests with user token takes priority over tenant ──
 
 #[tokio::test]
 async fn transport_user_token_priority_over_tenant() {
@@ -1258,4 +1191,119 @@ async fn transport_log_level_filters_debug() {
         .await
         .unwrap();
     assert_eq!(resp.status_code, 200);
+}
+
+#[tokio::test]
+async fn explicit_tokens_override_automatic_credentials_even_with_a_warm_cache() {
+    for kind in [AccessTokenType::App, AccessTokenType::Tenant] {
+        let issued = match kind {
+            AccessTokenType::App => r#"{"code":0,"app_access_token":"issued","expire":7200}"#,
+            _ => r#"{"code":0,"tenant_access_token":"issued","expire":7200}"#,
+        };
+        let ok = http_response(200, r#"{"code":0}"#);
+        let (addr, handle, requests) = mock_server_with_requests(vec![
+            ok.clone(),
+            http_response(200, issued),
+            ok.clone(),
+            ok.clone(),
+            ok,
+        ])
+        .await;
+        let client = LarkClient::builder("test_app", "secret")
+            .base_url(format!("http://{addr}"))
+            .build()
+            .unwrap();
+        let mut req = ApiReq::new(http::Method::GET, "/open-apis/resource");
+        req.supported_access_token_types = vec![kind];
+        let mut explicit = RequestOption::default();
+        if kind == AccessTokenType::App {
+            explicit.app_access_token = Some("manual".into());
+        } else {
+            explicit.tenant_access_token = Some("manual".into());
+        }
+        let automatic = RequestOption::default();
+        for option in [&explicit, &automatic, &explicit, &automatic] {
+            client.raw_request(&req, option).await.unwrap();
+        }
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 5);
+        assert!(requests[1].starts_with("POST /open-apis/auth/v3/"));
+        for (index, token) in [(0, "manual"), (2, "issued"), (3, "manual"), (4, "issued")] {
+            assert!(requests[index].starts_with("GET /open-apis/resource "));
+            assert!(
+                requests[index]
+                    .to_ascii_lowercase()
+                    .contains(&format!("authorization: bearer {token}\r\n"))
+            );
+        }
+        handle.abort();
+    }
+}
+
+#[tokio::test]
+async fn typed_streaming_and_single_send_use_the_selected_identity() {
+    use larksuite_oapi_sdk_rs::service::im::v1::{
+        CreateMessageReqBody, GetMessageResourceDownloadQuery,
+    };
+    for cache in [true, false] {
+        let (addr, handle, requests) =
+            mock_server_with_requests(vec![http_response(200, r#"{"code":0}"#)]).await;
+        let builder = LarkClient::builder("app", "secret").base_url(format!("http://{addr}"));
+        let client = if cache {
+            builder
+        } else {
+            builder.disable_token_cache()
+        }
+        .build()
+        .unwrap();
+        let mut option = RequestOption {
+            tenant_access_token: Some("tenant".into()),
+            ..Default::default()
+        };
+        client
+            .im()
+            .message
+            .create("chat_id", &CreateMessageReqBody::default(), &option)
+            .await
+            .unwrap();
+        client
+            .im()
+            .message_resource
+            .get_stream_by_query(
+                &GetMessageResourceDownloadQuery::new("m", "k", "image"),
+                &option,
+            )
+            .await
+            .unwrap();
+        option.user_access_token = Some("user".into());
+        client
+            .vc()
+            .bot
+            .countdown(serde_json::json!({"action":"close_window"}), &option)
+            .await
+            .unwrap();
+        let mut req = ApiReq::new(http::Method::GET, "/open-apis/resource");
+        req.supported_access_token_types = vec![AccessTokenType::Tenant, AccessTokenType::App];
+        option.user_access_token = None;
+        option.app_access_token = Some("app".into());
+        client.raw_request(&req, &option).await.unwrap();
+        option.tenant_access_token = None;
+        client.raw_request(&req, &option).await.unwrap();
+        req.supported_access_token_types = vec![AccessTokenType::None];
+        client.raw_request(&req, &option).await.unwrap();
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 6);
+        for (request, expected) in requests
+            .iter()
+            .zip(["tenant", "tenant", "user", "tenant", "app"])
+        {
+            assert!(
+                request
+                    .to_ascii_lowercase()
+                    .contains(&format!("authorization: bearer {expected}\r\n"))
+            );
+        }
+        assert!(!requests[5].to_ascii_lowercase().contains("authorization:"));
+        handle.abort();
+    }
 }
