@@ -128,14 +128,20 @@ pub(super) async fn emit_message_event(
     let option = bot_identity_option_for_message(&event);
     let _ = state.get_bot_identity(&client, &option).await;
 
-    match state.accept_message(event) {
+    let (decision, delivery) = state
+        .begin_delivery(event)
+        .map_err(|pending| LarkError::Event(pending.detail))?;
+    match decision {
         ChannelDecision::Accepted(message) => {
             for handler in &handlers.messages {
                 handler(message.clone()).await?;
             }
-            emit_observers(&handlers, ChannelEvent::Message(Box::new(message))).await
+            emit_observers(&handlers, ChannelEvent::Message(Box::new(message))).await?;
+            delivery.complete();
+            Ok(())
         }
         ChannelDecision::Rejected(reject) => {
+            delivery.complete();
             for handler in &handlers.rejected {
                 handler(reject.clone()).await?;
             }

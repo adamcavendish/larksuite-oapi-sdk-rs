@@ -143,6 +143,19 @@ without WebSocket dependencies. The optional `channel` feature adds inbound
 message normalization and runtime policy controls and enables both `messaging`
 and `ws`.
 
+## Inbound message delivery
+
+With duplicate rejection enabled, automatic channel dispatch remembers a
+nonempty message ID only after every message handler and observer succeeds.
+A concurrent copy returns a failure ACK without running handlers again.
+Failure or cancellation releases the ID for redelivery. A completed duplicate
+goes through the normal rejection callbacks. Policy rejections and manual
+`accept_message` calls still record IDs immediately.
+
+Make side effects idempotent. An earlier handler can run again if a later
+handler or observer fails. Deduplication is local to the channel and bounded
+by its cache capacity. A failure ACK does not guarantee platform redelivery.
+
 ## Replies
 
 `ChannelMessaging::send` preserves convenience behavior: a reply whose target has
