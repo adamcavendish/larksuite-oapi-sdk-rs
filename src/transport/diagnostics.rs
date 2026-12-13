@@ -1,4 +1,4 @@
-//! Response diagnostics for endpoints whose payloads may contain credentials.
+//! Response diagnostics for endpoints whose payloads may contain sensitive data.
 
 use crate::config::Config;
 use crate::error::LarkError;
@@ -10,6 +10,7 @@ pub(crate) enum SensitiveResource {
     Collaborator,
     AutomationTrigger,
     OpenApiKey,
+    SqlCommands,
 }
 
 impl SensitiveResource {
@@ -42,6 +43,7 @@ impl SensitiveResource {
             Self::Collaborator => "Spark collaborator",
             Self::AutomationTrigger => "Spark automation trigger",
             Self::OpenApiKey => "Spark OpenAPI key",
+            Self::SqlCommands => "Spark SQL",
         }
     }
 

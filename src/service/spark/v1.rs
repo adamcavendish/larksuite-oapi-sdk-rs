@@ -23,6 +23,7 @@ mod page_source;
 mod release;
 mod sensitive_response;
 mod session;
+mod sql;
 mod table;
 pub use automation::*;
 pub use collaborator::*;
@@ -32,6 +33,7 @@ pub use openapi_key::*;
 pub use page_source::*;
 pub use release::*;
 pub use session::*;
+pub use sql::*;
 pub use table::*;
 
 pub type CreateAppResp = JsonResp;
