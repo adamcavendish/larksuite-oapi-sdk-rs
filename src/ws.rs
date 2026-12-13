@@ -30,7 +30,7 @@ use futures_util::stream::FuturesUnordered;
 use futures_util::{SinkExt as _, StreamExt as _};
 use prost::Message as ProstMessage;
 use tokio::sync::{Mutex, watch};
-use tokio::time::{sleep, timeout};
+use tokio::time::{sleep, timeout_at};
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -1191,11 +1191,12 @@ impl<'a> WsSession<'a> {
         ));
         let mut event_tasks = FuturesUnordered::new();
         let mut ping_joined = false;
+        let mut last_received = tokio::time::Instant::now();
 
         let result = loop {
             let next_message = read.next();
             tokio::pin!(next_message);
-            let read_deadline = pong_wait(self.client.ping_interval.load(Ordering::Relaxed));
+            let idle_window = pong_wait(self.client.ping_interval.load(Ordering::Relaxed));
             tokio::select! {
                 _ = self.client.run_control.cancelled() => break Ok(()),
                 ping_result = &mut ping_handle => {
@@ -1214,13 +1215,17 @@ impl<'a> WsSession<'a> {
                         break Err(error);
                     }
                 }
-                next = timeout(read_deadline, &mut next_message) => match next {
-                    Err(_) => break Err(LarkError::Event(format!(
-                        "ws receive idle timeout after {read_deadline:?}"
-                    ))),
-                    Ok(None) => break Ok(()),
-                    Ok(Some(Err(error))) => break Err(LarkError::Event(format!("ws recv failed: {error}"))),
-                    Ok(Some(Ok(message))) => match message {
+                next = timeout_at(last_received + idle_window, &mut next_message) => {
+                    let message = match next {
+                        Err(_) => break Err(LarkError::Event(format!(
+                            "ws receive idle timeout after {idle_window:?}"
+                        ))),
+                        Ok(None) => break Ok(()),
+                        Ok(Some(Err(error))) => break Err(LarkError::Event(format!("ws recv failed: {error}"))),
+                        Ok(Some(Ok(message))) => message,
+                    };
+                    last_received = tokio::time::Instant::now();
+                    match message {
                         Message::Binary(data) => {
                             let frame = match proto::Frame::decode(data.as_ref()) {
                                 Ok(frame) => frame,
@@ -2232,6 +2237,52 @@ mod tests {
         assert!(start.await.unwrap().is_ok());
         ws_handle.await.unwrap();
         bootstrap_handle.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_inbound_frames_extend_the_receive_deadline() {
+        use tokio_tungstenite::{WebSocketStream, tungstenite::protocol::Role};
+
+        for (send_pong, expected_secs) in [(false, 7), (true, 11)] {
+            let (local, remote) = tokio::io::duplex(16 * 1024);
+            let stream = WebSocketStream::from_raw_socket(local, Role::Client, None).await;
+            let mut peer = WebSocketStream::from_raw_socket(remote, Role::Server, None).await;
+            peer.send(Message::Binary(
+                card_action_event_frame().encode_to_vec().into(),
+            ))
+            .await
+            .unwrap();
+
+            let completed = Arc::new(AtomicBool::new(false));
+            let observed = completed.clone();
+            let dispatcher =
+                EventDispatcher::new("", "").on_event("card.action.trigger", move |_| {
+                    let observed = observed.clone();
+                    async move {
+                        sleep(Duration::from_secs(4)).await;
+                        observed.store(true, Ordering::Relaxed);
+                        Ok(())
+                    }
+                });
+            let client = WsClient::new(Config::new("app_id", "app_secret"), dispatcher);
+            client.ping_interval.store(1, Ordering::Relaxed);
+            let mut session = WsSession::new(&client, 42);
+            let start = tokio::time::Instant::now();
+            let (result, ()) = tokio::join!(
+                tokio::time::timeout(Duration::from_secs(14), session.run(stream)),
+                async {
+                    if send_pong {
+                        sleep(Duration::from_secs(4)).await;
+                        peer.send(Message::Pong(Default::default())).await.unwrap();
+                    }
+                }
+            );
+            assert!(completed.load(Ordering::Relaxed));
+            assert!(
+                matches!(result.unwrap(), Err(LarkError::Event(message)) if message.contains("receive idle timeout"))
+            );
+            assert_eq!(start.elapsed(), Duration::from_secs(expected_secs));
+        }
     }
 
     #[tokio::test]
