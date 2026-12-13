@@ -3967,11 +3967,34 @@ impl BotResource<'_> {
     ///
     /// Actions are `set`, `prolong`, `end_in_advance`, and `close_window`.
     /// `duration` and `reminder_before_end` are minute values encoded as strings.
+    /// For non-idempotent actions, use [`Self::countdown_once`] to prevent replay.
     pub async fn countdown(
         &self,
         body: impl Serialize,
         option: &RequestOption,
     ) -> Result<crate::service::common::JsonResp, LarkError> {
+        self.countdown_request(body, option)?.send_json().await
+    }
+
+    /// Sends a countdown action once, without retries or redirects.
+    ///
+    /// Prefer this for `prolong`. A timeout can leave the outcome unknown,
+    /// so confirm the countdown state before sending another extension.
+    pub async fn countdown_once(
+        &self,
+        body: impl Serialize,
+        option: &RequestOption,
+    ) -> Result<crate::service::common::JsonResp, LarkError> {
+        self.countdown_request(body, option)?
+            .send_json_without_replay()
+            .await
+    }
+
+    fn countdown_request<'a>(
+        &'a self,
+        body: impl Serialize,
+        option: &'a RequestOption,
+    ) -> Result<RestRequest<'a>, LarkError> {
         RestRequest::new(
             self.config,
             http::Method::POST,
@@ -3979,9 +4002,7 @@ impl BotResource<'_> {
             vec![AccessTokenType::User, AccessTokenType::Tenant],
             option,
         )
-        .json_body(&body)?
-        .send_json()
-        .await
+        .json_body(&body)
     }
 
     pub async fn events(

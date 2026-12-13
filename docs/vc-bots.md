@@ -1,9 +1,9 @@
 # VC meeting bots
 
-`client.vc().bot` provides `events`, `join`, `leave`, `message`, and
-`user_active_meeting`, and `countdown`. These operations accept user or tenant tokens. Join,
-leave, and message bodies are `Serialize`-generic; retain the long `meeting_id`
-returned by join for subsequent leave and message requests.
+`client.vc().bot` provides `events`, `join`, `leave`, `message`,
+`user_active_meeting`, `countdown`, and `countdown_once`. These operations accept
+user or tenant tokens. Join, leave, and message accept any `Serialize` body.
+Keep the long `meeting_id` returned by join for leave and message requests.
 
 Typed Webhook event registration for VC bots already lives in the event
 dispatcher (`on_p2_vc_bot_meeting_*_v1`); this resource complements it with
@@ -39,14 +39,17 @@ Use the long meeting ID, not the nine-digit meeting number. Actions are `set`,
 number of minutes required for set/prolong. `reminder_before_end` is also a
 minute string; for set it must be positive and below duration. The audio flag
 only applies to set and may be omitted; explicit false is preserved. The server
-enforces the 24-hour limit (set rejects excess, prolong caps it). The SDK does
-not schedule meetings or add business-level retries. The configured transport
-retry policy still applies: by default it allows two attempts, including a
-retry after HTTP 504. A non-idempotent action such as `prolong` may therefore be
-resent even if the first attempt took effect. Use the client builder's
-`.max_retries(1)` for a single transport attempt, and let the caller decide how
-to reconcile an uncertain result before retrying.
-Platform refusals propagate as `LarkError::Api` through the standard transport.
+enforces the 24-hour limit (set rejects excess, prolong caps it).
+
+Use `client.vc().bot.countdown_once(body, option)` for `prolong`. It accepts the
+same body and credentials and sends the countdown POST once, without following
+redirects or retrying on a timeout or invalid token. A timeout can mean that the
+platform applied the extension but its reply was lost. Check the current
+countdown before deciding whether to send another extension.
+
+`countdown` keeps the configured retry policy, which by default allows a second
+attempt after HTTP 504. Both methods report platform refusals as
+`LarkError::Api`.
 
 Typed `vc.bot.meeting_activity_v1` payloads now preserve `countdown_items`
 (uppercase event actions, millisecond timestamp strings, second-valued reminder
