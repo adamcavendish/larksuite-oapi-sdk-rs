@@ -155,6 +155,52 @@ async fn exhausted_budget_unchanged_token_and_second_rejection_stop_replay() {
 }
 
 #[tokio::test]
+async fn im_create_can_refresh_a_managed_token_only_with_a_nonblank_uuid() {
+    use larksuite_oapi_sdk_rs::service::im::v1::CreateMessageReqBody;
+
+    for uuid in [None, Some(" "), Some("same-message")] {
+        let (addr, _server, requests) = mock_server_with_requests(vec![
+            tenant_token("old"),
+            rejected_token(99991663, "expired"),
+            tenant_token("new"),
+            http_response(200, r#"{"code":0,"data":{"message_id":"sent"}}"#),
+        ])
+        .await;
+        let client = LarkClient::builder("app", "secret")
+            .base_url(format!("http://{addr}"))
+            .build()
+            .unwrap();
+        let body = CreateMessageReqBody {
+            uuid: uuid.map(str::to_owned),
+            ..Default::default()
+        };
+        let result = client
+            .im()
+            .message
+            .create("chat_id", &body, &RequestOption::default())
+            .await;
+        let requests = requests.lock().unwrap();
+        assert!(requests[1].contains("authorization: Bearer old\r\n"));
+        if uuid == Some("same-message") {
+            assert_eq!(
+                result.unwrap().data.unwrap().message_id.as_deref(),
+                Some("sent")
+            );
+            assert_eq!(requests.len(), 4);
+            assert!(requests[2].starts_with("POST /open-apis/auth/v3/"));
+            assert!(requests[3].contains("authorization: Bearer new\r\n"));
+            assert_eq!(
+                requests[1].split_once("\r\n\r\n").unwrap().1,
+                requests[3].split_once("\r\n\r\n").unwrap().1
+            );
+        } else {
+            assert!(matches!(result, Err(LarkError::Api(error)) if error.code == 99991663));
+            assert_eq!(requests.len(), 2);
+        }
+    }
+}
+
+#[tokio::test]
 async fn single_attempt_write_does_not_refresh_a_managed_token() {
     let (addr, _server, requests) = mock_server_with_requests(vec![
         tenant_token("old"),

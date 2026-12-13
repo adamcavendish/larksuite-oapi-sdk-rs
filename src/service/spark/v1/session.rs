@@ -34,7 +34,8 @@ impl SessionResource<'_> {
             option,
         )
         .path_param("app_id", required("app_id", app_id)?)
-        .send_json_without_replay()
+        .without_replay()
+        .send_json()
         .await
     }
 
@@ -106,7 +107,8 @@ impl SessionResource<'_> {
         .path_param("app_id", required("app_id", app_id)?)
         .path_param("session_id", required("session_id", session_id)?)
         .json_body(&body)?
-        .send_json_without_replay()
+        .without_replay()
+        .send_json()
         .await
     }
 
@@ -131,7 +133,8 @@ impl SessionResource<'_> {
         .path_param("app_id", required("app_id", app_id)?)
         .path_param("session_id", required("session_id", session_id)?)
         .json_body(&body)?
-        .send_json_without_replay()
+        .without_replay()
+        .send_json()
         .await
     }
 

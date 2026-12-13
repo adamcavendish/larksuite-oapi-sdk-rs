@@ -7,7 +7,7 @@ pub use crate::constants::AccessTokenType;
 use crate::error::LarkError;
 pub use crate::req::{ApiReq, ReqBody, RequestOption};
 pub use crate::resp::{ApiResp, CodeError, RawResponse};
-use crate::transport;
+use crate::transport::{self, ReplayPolicy};
 
 type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -98,6 +98,7 @@ pub(crate) struct RestRequest<'a> {
     api_req: ApiReq,
     option: &'a RequestOption,
     file_upload: bool,
+    replay: ReplayPolicy,
 }
 
 impl<'a> RestRequest<'a> {
@@ -110,12 +111,7 @@ impl<'a> RestRequest<'a> {
     ) -> Self {
         let mut api_req = ApiReq::new(method, path);
         api_req.supported_access_token_types = supported_access_token_types;
-        Self {
-            config,
-            api_req,
-            option,
-            file_upload: false,
-        }
+        Self::from_api_req(config, api_req, option)
     }
 
     pub(crate) fn from_api_req(
@@ -128,7 +124,14 @@ impl<'a> RestRequest<'a> {
             api_req,
             option,
             file_upload: false,
+            replay: ReplayPolicy::Standard,
         }
+    }
+
+    /// Send the resource request once, without retries or redirects.
+    pub(crate) fn without_replay(mut self) -> Self {
+        self.replay = ReplayPolicy::Never;
+        self
     }
 
     pub(crate) fn file_upload(mut self) -> Self {
@@ -187,7 +190,8 @@ impl<'a> RestRequest<'a> {
             } else {
                 self.option
             };
-            transport::request_typed::<T>(self.config, &self.api_req, request_option).await
+            transport::request_typed::<T>(self.config, &self.api_req, request_option, self.replay)
+                .await
         })
     }
 
@@ -221,54 +225,17 @@ impl<'a> RestRequest<'a> {
     }
 
     pub(crate) async fn send_raw(self) -> Result<ApiResp, LarkError> {
-        transport::request(self.config, &self.api_req, self.option).await
-    }
-
-    pub(crate) async fn send_raw_without_replay(self) -> Result<ApiResp, LarkError> {
-        transport::request_once(
-            self.config,
-            &self.api_req,
-            self.option,
-            transport::SendMode::WithoutReplay,
-        )
-        .await
+        transport::request(self.config, &self.api_req, self.option, self.replay).await
     }
 
     pub(crate) async fn send_json(self) -> Result<JsonResp, LarkError> {
         self.send_v2_response::<crate::JsonValue, JsonResp>().await
     }
 
-    pub(crate) async fn send_json_without_replay(self) -> Result<JsonResp, LarkError> {
-        let (api_resp, raw) = self.send_without_replay::<crate::JsonValue>().await?;
-        let (api_resp, code_error, data) = parse_v2(api_resp, raw);
-        Ok(JsonResp::from_v2_response(api_resp, code_error, data))
-    }
-
-    pub(crate) async fn send_without_replay<T: serde::de::DeserializeOwned>(
-        self,
-    ) -> Result<(ApiResp, RawResponse<T>), LarkError> {
-        transport::request_typed_once::<T>(
-            self.config,
-            &self.api_req,
-            self.option,
-            transport::SendMode::WithoutReplay,
-        )
-        .await
-    }
-
-    pub(crate) async fn send_response_without_replay<T, R>(self) -> Result<R, LarkError>
-    where
-        T: serde::de::DeserializeOwned,
-        R: FromRawResponse<T>,
-    {
-        let (api_resp, raw) = self.send_without_replay::<T>().await?;
-        Ok(R::from_raw_response(api_resp, raw))
-    }
-
     pub(crate) async fn download(self) -> Result<DownloadResp, LarkError> {
         let mut option = self.option.clone();
         option.file_download = true;
-        let api_resp = transport::request(self.config, &self.api_req, &option).await?;
+        let api_resp = transport::request(self.config, &self.api_req, &option, self.replay).await?;
         let file_name = api_resp.file_name_by_header();
         let data = api_resp.raw_body.clone();
         Ok(DownloadResp {
@@ -288,17 +255,14 @@ impl<'a> RestRequest<'a> {
     ) -> Result<DownloadStreamResp, LarkError> {
         let mut option = self.option.clone();
         option.file_download = true;
-        let stream_resp = if error_limit.is_some() {
-            transport::request_stream_with_error_limit(
-                self.config,
-                &self.api_req,
-                &option,
-                error_limit,
-            )
-            .await?
-        } else {
-            transport::request_stream(self.config, &self.api_req, &option).await?
-        };
+        let stream_resp = transport::request_stream(
+            self.config,
+            &self.api_req,
+            &option,
+            self.replay,
+            error_limit,
+        )
+        .await?;
         let file_name = stream_resp.api_resp.file_name_by_header();
         let content_length = stream_resp.api_resp.content_length();
 

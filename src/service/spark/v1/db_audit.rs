@@ -384,7 +384,8 @@ impl DbAuditResource<'_> {
         .path_param("app_id", app_id)
         .query("env", request.env.map(DbAuditEnv::as_str))
         .json_body(&body)?
-        .send_without_replay()
+        .without_replay()
+        .send()
         .await?;
         Ok(DbAuditResp::from_raw_response(api_resp, raw))
     }

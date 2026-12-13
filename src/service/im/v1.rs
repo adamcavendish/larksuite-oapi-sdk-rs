@@ -1560,6 +1560,26 @@ impl<'a> ReadUsersMessageQuery<'a> {
 }
 
 impl<'a> MessageResource<'a> {
+    fn message_write<'b>(
+        &'b self,
+        path: impl Into<String>,
+        uuid: Option<&str>,
+        option: &'b RequestOption,
+    ) -> RestRequest<'b> {
+        let request = RestRequest::new(
+            self.config,
+            http::Method::POST,
+            path,
+            vec![AccessTokenType::Tenant, AccessTokenType::User],
+            option,
+        );
+        if uuid.is_some_and(|id| !id.trim().is_empty()) {
+            request
+        } else {
+            request.without_replay()
+        }
+    }
+
     /// Send a message. Automatic retries require a nonblank idempotency UUID.
     pub async fn create(
         &self,
@@ -1567,28 +1587,11 @@ impl<'a> MessageResource<'a> {
         body: &CreateMessageReqBody,
         option: &RequestOption,
     ) -> Result<CreateMessageResp, LarkError> {
-        let request = RestRequest::new(
-            self.config,
-            http::Method::POST,
-            "/open-apis/im/v1/messages",
-            vec![AccessTokenType::Tenant, AccessTokenType::User],
-            option,
-        )
-        .query("receive_id_type", receive_id_type)
-        .json_body(body)?;
-        if body
-            .uuid
-            .as_deref()
-            .is_some_and(|uuid| !uuid.trim().is_empty())
-        {
-            request
-                .send_response::<MessageRespData, CreateMessageResp>()
-                .await
-        } else {
-            request
-                .send_response_without_replay::<MessageRespData, CreateMessageResp>()
-                .await
-        }
+        self.message_write("/open-apis/im/v1/messages", body.uuid.as_deref(), option)
+            .query("receive_id_type", receive_id_type)
+            .json_body(body)?
+            .send_response::<MessageRespData, CreateMessageResp>()
+            .await
     }
 
     /// Reply to a message. Automatic retries require a nonblank idempotency UUID.
@@ -1599,27 +1602,10 @@ impl<'a> MessageResource<'a> {
         option: &RequestOption,
     ) -> Result<ReplyMessageResp, LarkError> {
         let path = format!("/open-apis/im/v1/messages/{message_id}/reply");
-        let request = RestRequest::new(
-            self.config,
-            http::Method::POST,
-            path,
-            vec![AccessTokenType::Tenant, AccessTokenType::User],
-            option,
-        )
-        .json_body(body)?;
-        if body
-            .uuid
-            .as_deref()
-            .is_some_and(|uuid| !uuid.trim().is_empty())
-        {
-            request
-                .send_response::<MessageRespData, ReplyMessageResp>()
-                .await
-        } else {
-            request
-                .send_response_without_replay::<MessageRespData, ReplyMessageResp>()
-                .await
-        }
+        self.message_write(path, body.uuid.as_deref(), option)
+            .json_body(body)?
+            .send_response::<MessageRespData, ReplyMessageResp>()
+            .await
     }
 
     pub async fn patch(

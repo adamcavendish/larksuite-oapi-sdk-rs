@@ -19,7 +19,13 @@ use crate::token::{AppTicketManager, TokenManager, usable_token};
 type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SendMode {
+pub(crate) enum ReplayPolicy {
+    Standard,
+    Never,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SendMode {
     Standard,
     ResolvedAbsolute,
     WithoutReplay,
@@ -29,13 +35,14 @@ pub(crate) fn request<'a>(
     config: &'a Config,
     api_req: &'a ApiReq,
     option: &'a RequestOption,
+    replay: ReplayPolicy,
 ) -> BoxFuture<'a, Result<ApiResp, LarkError>> {
     Box::pin(async move {
         let span = request_span(api_req);
 
         let source = span.in_scope(|| prepare_request(config, api_req, option))?;
 
-        do_request(config, api_req, option, source)
+        do_request(config, api_req, option, source, replay)
             .instrument(span)
             .await
     })
@@ -45,14 +52,7 @@ pub(crate) fn request_stream<'a>(
     config: &'a Config,
     api_req: &'a ApiReq,
     option: &'a RequestOption,
-) -> BoxFuture<'a, Result<StreamResp, LarkError>> {
-    request_stream_with_error_limit(config, api_req, option, None)
-}
-
-pub(crate) fn request_stream_with_error_limit<'a>(
-    config: &'a Config,
-    api_req: &'a ApiReq,
-    option: &'a RequestOption,
+    replay: ReplayPolicy,
     error_limit: Option<usize>,
 ) -> BoxFuture<'a, Result<StreamResp, LarkError>> {
     Box::pin(async move {
@@ -60,7 +60,7 @@ pub(crate) fn request_stream_with_error_limit<'a>(
 
         let source = span.in_scope(|| prepare_request(config, api_req, option))?;
 
-        do_request_stream(config, api_req, option, source, error_limit)
+        do_request_stream(config, api_req, option, source, replay, error_limit)
             .instrument(span)
             .await
     })
@@ -70,10 +70,12 @@ pub(crate) async fn request_typed<T: for<'de> serde::Deserialize<'de>>(
     config: &Config,
     api_req: &ApiReq,
     option: &RequestOption,
+    replay: ReplayPolicy,
 ) -> Result<(ApiResp, RawResponse<T>), LarkError> {
-    let resp = request(config, api_req, option).await?;
+    let resp = request(config, api_req, option, replay).await?;
 
-    if option.file_download {
+    // Single-attempt writes have always decoded the platform envelope.
+    if option.file_download && replay == ReplayPolicy::Standard {
         return Ok((
             resp,
             RawResponse {
@@ -85,44 +87,6 @@ pub(crate) async fn request_typed<T: for<'de> serde::Deserialize<'de>>(
 
     let raw = resp.decode_json()?;
     Ok((resp, raw))
-}
-
-pub(crate) async fn request_typed_once<T: for<'de> serde::Deserialize<'de>>(
-    config: &Config,
-    api_req: &ApiReq,
-    option: &RequestOption,
-    mode: SendMode,
-) -> Result<(ApiResp, RawResponse<T>), LarkError> {
-    let resp = request_once(config, api_req, option, mode).await?;
-    let raw = resp.decode_json()?;
-    Ok((resp, raw))
-}
-
-pub(crate) async fn request_once(
-    config: &Config,
-    api_req: &ApiReq,
-    option: &RequestOption,
-    mode: SendMode,
-) -> Result<ApiResp, LarkError> {
-    let span = request_span(api_req);
-    let source = span.in_scope(|| prepare_request(config, api_req, option))?;
-    async {
-        let credentials = resolve_credentials(config, option, source, None).await?;
-        let mut attempt = option.clone();
-        if attempt.dpop_binding.is_none() {
-            attempt.dpop_binding = credentials.binding;
-        }
-        raw_send_inner(
-            config,
-            api_req,
-            &attempt,
-            credentials.token.as_deref(),
-            mode,
-        )
-        .await
-    }
-    .instrument(span)
-    .await
 }
 
 #[derive(Debug)]
@@ -346,22 +310,36 @@ async fn do_request(
     api_req: &ApiReq,
     option: &RequestOption,
     source: CredentialSource<'_>,
+    replay: ReplayPolicy,
 ) -> Result<ApiResp, LarkError> {
-    retry_request(config, option, source, |credentials| async move {
-        let mut attempt = option.clone();
-        if attempt.dpop_binding.is_none() {
-            attempt.dpop_binding = credentials.binding;
-        }
-        let resp = raw_send(config, api_req, &attempt, credentials.token.as_deref()).await?;
-        let Some(error) = token_rejection(config, &resp).await else {
-            return Ok(RequestAttempt::Done(resp));
-        };
-        let error = redact_token_rejection(api_req, &resp, error);
-        Ok(RequestAttempt::TokenRejected(
-            error.into(),
-            credentials.token,
-        ))
-    })
+    send_request(
+        config,
+        option,
+        source,
+        replay,
+        |credentials, mode| async move {
+            let mut attempt = option.clone();
+            if attempt.dpop_binding.is_none() {
+                attempt.dpop_binding = credentials.binding;
+            }
+            let resp = raw_send_inner(
+                config,
+                api_req,
+                &attempt,
+                credentials.token.as_deref(),
+                mode,
+            )
+            .await?;
+            let Some(error) = token_rejection(config, &resp, mode).await else {
+                return Ok(RequestAttempt::Done(resp));
+            };
+            let error = redact_token_rejection(api_req, &resp, error);
+            Ok(RequestAttempt::TokenRejected(
+                error.into(),
+                credentials.token,
+            ))
+        },
+    )
     .await
 }
 
@@ -394,9 +372,17 @@ fn redact_token_rejection(api_req: &ApiReq, resp: &ApiResp, error: CodeError) ->
     }
 }
 
-fn token_rejection<'a>(config: &'a Config, resp: &'a ApiResp) -> BoxFuture<'a, Option<CodeError>> {
+fn token_rejection<'a>(
+    config: &'a Config,
+    resp: &'a ApiResp,
+    mode: SendMode,
+) -> BoxFuture<'a, Option<CodeError>> {
     Box::pin(async move {
-        if !is_json_content_type(resp) || resp.raw_body.is_empty() {
+        // Single-attempt responses belong to the resource decoder, including token errors.
+        if mode == SendMode::WithoutReplay
+            || !is_json_content_type(resp)
+            || resp.raw_body.is_empty()
+        {
             return None;
         }
 
@@ -435,26 +421,34 @@ async fn do_request_stream(
     api_req: &ApiReq,
     option: &RequestOption,
     source: CredentialSource<'_>,
+    replay: ReplayPolicy,
     error_limit: Option<usize>,
 ) -> Result<StreamResp, LarkError> {
-    retry_request(config, option, source, |credentials| async move {
-        let mut attempt = option.clone();
-        if attempt.dpop_binding.is_none() {
-            attempt.dpop_binding = credentials.binding;
-        }
-        let resp = raw_send_stream_inner(
-            config,
-            api_req,
-            &attempt,
-            credentials.token.as_deref(),
-            error_limit,
-        )
-        .await?;
-        Ok(match token_rejection(config, &resp.api_resp).await {
-            Some(error) => RequestAttempt::TokenRejected(error.into(), credentials.token),
-            None => RequestAttempt::Done(resp),
-        })
-    })
+    send_request(
+        config,
+        option,
+        source,
+        replay,
+        |credentials, mode| async move {
+            let mut attempt = option.clone();
+            if attempt.dpop_binding.is_none() {
+                attempt.dpop_binding = credentials.binding;
+            }
+            let resp = raw_send_stream_inner(
+                config,
+                api_req,
+                &attempt,
+                credentials.token.as_deref(),
+                mode,
+                error_limit,
+            )
+            .await?;
+            Ok(match token_rejection(config, &resp.api_resp, mode).await {
+                Some(error) => RequestAttempt::TokenRejected(error.into(), credentials.token),
+                None => RequestAttempt::Done(resp),
+            })
+        },
+    )
     .await
 }
 
@@ -463,28 +457,33 @@ enum RequestAttempt<T> {
     TokenRejected(LarkError, Option<String>),
 }
 
-async fn retry_request<T, F, Fut>(
+async fn send_request<T, F, Fut>(
     config: &Config,
     option: &RequestOption,
     source: CredentialSource<'_>,
+    replay: ReplayPolicy,
     mut send: F,
 ) -> Result<T, LarkError>
 where
-    F: FnMut(ResolvedCredentials) -> Fut,
+    F: FnMut(ResolvedCredentials, SendMode) -> Fut,
     Fut: Future<Output = Result<RequestAttempt<T>, LarkError>>,
 {
+    let (attempts, mode) = match replay {
+        ReplayPolicy::Standard => (config.max_retries, SendMode::Standard),
+        ReplayPolicy::Never => (1, SendMode::WithoutReplay),
+    };
     let mut refreshed: Option<ResolvedCredentials> = None;
-    for attempt in 1..=config.max_retries {
+    for attempt in 1..=attempts {
         let credentials = match &refreshed {
             // A failed cache write must not bring back a rejected token.
             Some(replacement) => replacement.clone(),
             None => resolve_credentials(config, option, source, None).await?,
         };
-        match send(credentials).await {
+        match send(credentials, mode).await {
             Ok(RequestAttempt::Done(value)) => return Ok(value),
             Ok(RequestAttempt::TokenRejected(error, rejected)) => {
                 if refreshed.is_some()
-                    || attempt == config.max_retries
+                    || attempt == attempts
                     || !matches!(source, CredentialSource::App | CredentialSource::Tenant)
                 {
                     return Err(error);
@@ -500,9 +499,7 @@ where
                 }
                 refreshed = Some(replacement);
             }
-            Err(LarkError::DialFailed(_) | LarkError::ServerTimeout(_))
-                if attempt < config.max_retries =>
-            {
+            Err(LarkError::DialFailed(_) | LarkError::ServerTimeout(_)) if attempt < attempts => {
                 continue;
             }
             Err(error) => return Err(error),
@@ -693,6 +690,7 @@ async fn raw_send_stream_inner(
     api_req: &ApiReq,
     option: &RequestOption,
     bearer_token: Option<&str>,
+    mode: SendMode,
     error_limit: Option<usize>,
 ) -> Result<StreamResp, LarkError> {
     let ReceivedResponse {
@@ -700,7 +698,7 @@ async fn raw_send_stream_inner(
         status_code,
         header,
         response,
-    } = receive_response(config, api_req, option, bearer_token, SendMode::Standard).await?;
+    } = receive_response(config, api_req, option, bearer_token, mode).await?;
 
     if !(200..300).contains(&status_code) && is_json_header(&header) {
         let raw_body = if let Some(limit) = error_limit {
@@ -1324,7 +1322,7 @@ mod tests {
             .into_bytes(),
         };
         assert!(matches!(
-            token_rejection(&config, &token_error).await,
+            token_rejection(&config, &token_error, SendMode::Standard).await,
             Some(CodeError {
                 code: ERR_CODE_TENANT_ACCESS_TOKEN_INVALID,
                 ..
@@ -1336,7 +1334,11 @@ mod tests {
             header,
             raw_body: Vec::new(),
         };
-        assert!(token_rejection(&config, &empty_body).await.is_none());
+        assert!(
+            token_rejection(&config, &empty_body, SendMode::Standard)
+                .await
+                .is_none()
+        );
     }
 
     #[test]

@@ -129,6 +129,32 @@ async fn im_writes_retry_after_504_only_with_a_nonblank_uuid() {
 }
 
 #[tokio::test]
+async fn single_attempt_writes_decode_api_errors_even_with_the_download_flag() {
+    let (addr, _server, requests) = mock_server_with_requests(vec![http_response(
+        200,
+        r#"{"code":230001,"msg":"invalid message"}"#,
+    )])
+    .await;
+    let client = LarkClient::builder("app", "secret")
+        .base_url(format!("http://{addr}"))
+        .max_retries(0)
+        .build()
+        .unwrap();
+    let option = RequestOption {
+        user_access_token: Some("test-user".into()),
+        file_download: true,
+        ..Default::default()
+    };
+    let result = client
+        .im()
+        .message
+        .reply("message", &ReplyMessageReqBody::default(), &option)
+        .await;
+    assert!(matches!(result, Err(LarkError::Api(error)) if error.code == 230001));
+    assert_eq!(requests.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn im_create_without_uuid_does_not_follow_a_write_redirect() {
     let (addr, handle, requests) = mock_server_with_requests(vec![
         http_response_with_headers(307, "Location: /unexpected-replay\r\n", ""),
