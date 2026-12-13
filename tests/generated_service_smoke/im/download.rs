@@ -319,3 +319,46 @@ async fn im_image_download_smoke() {
     let request = requests.lock().unwrap().join("\n");
     assert!(request.contains("GET /open-apis/im/v1/images/image-key-1"));
 }
+
+#[tokio::test]
+async fn im_download_ids_are_encoded_as_individual_raw_path_segments() {
+    let reply =
+        http_response_with_headers(200, "Content-Type: application/octet-stream\r\n", "data");
+    let (addr, _server, requests) = mock_server_with_requests(vec![reply; 4]).await;
+    let client = client_for(addr);
+    let option = RequestOption::default();
+    let im = client.im();
+    let key = "a/b %2F中?#";
+    let query = GetMessageResourceDownloadQuery::new("m/中 1%", key, "image");
+    im.message_resource
+        .get_by_query(&query, &option)
+        .await
+        .unwrap();
+    let mut streamed = im
+        .message_resource
+        .get_stream_by_query(&query, &option)
+        .await
+        .unwrap();
+    assert_eq!(collect_body(&mut streamed.body).await, b"data");
+    im.file.get(key, &option).await.unwrap();
+    im.image.get(key, &option).await.unwrap();
+
+    let encoded = "a%2Fb%20%252F%E4%B8%AD%3F%23";
+    let resource = format!(
+        "GET /open-apis/im/v1/messages/m%2F%E4%B8%AD%201%25/resources/{encoded}?type=image HTTP/1.1"
+    );
+    let requests = requests.lock().unwrap();
+    let lines: Vec<_> = requests
+        .iter()
+        .map(|request| request.lines().next().unwrap())
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            resource.clone(),
+            resource,
+            format!("GET /open-apis/im/v1/files/{encoded} HTTP/1.1"),
+            format!("GET /open-apis/im/v1/images/{encoded} HTTP/1.1"),
+        ]
+    );
+}
