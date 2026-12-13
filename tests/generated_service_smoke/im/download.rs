@@ -178,7 +178,9 @@ async fn im_message_resource_stream_retries_non_success_json_token_error() {
     let err_body = r#"{"code":99991663,"msg":"invalid tenant access token"}"#;
     let body = "resource-bytes";
     let (addr, _handle, requests) = mock_server_with_requests(vec![
+        http_response(200, r#"{"code":0,"tenant_access_token":"old","expire":7200}"#),
         http_response(401, err_body),
+        http_response(200, r#"{"code":0,"tenant_access_token":"new","expire":7200}"#),
         http_response_with_headers(
             200,
             "Content-Disposition: attachment; filename=\"resource-stream.bin\"\r\nContent-Type: application/octet-stream\r\n",
@@ -187,14 +189,49 @@ async fn im_message_resource_stream_retries_non_success_json_token_error() {
     ])
     .await;
 
-    let client = client_for(addr);
+    let client = LarkClient::builder("app", "secret")
+        .base_url(format!("http://{addr}"))
+        .build()
+        .unwrap();
     let mut resp = open_message_resource_stream(&client).await;
 
     assert_eq!(resp.file_name.as_deref(), Some("resource-stream.bin"));
     assert_eq!(resp.content_length, Some(body.len() as u64));
     assert_eq!(resp.api_resp.status_code, 200);
-    assert_eq!(requests.lock().unwrap().len(), 2);
+
     assert_eq!(collect_body(&mut resp.body).await, body.as_bytes());
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 4);
+    assert!(requests[0].starts_with("POST /open-apis/auth/v3/tenant_access_token/internal "));
+    assert!(requests[1].contains("authorization: Bearer old\r\n"));
+    assert!(requests[2].starts_with("POST /open-apis/auth/v3/tenant_access_token/internal "));
+    assert!(requests[3].contains("authorization: Bearer new\r\n"));
+}
+
+#[tokio::test]
+async fn im_message_resource_stream_returns_token_rejection_without_credentials() {
+    let (addr, _server, requests) = mock_server_with_requests(vec![
+        http_response(
+            401,
+            r#"{"code":99991663,"msg":"invalid tenant access token"}"#,
+        ),
+        http_response(200, "unexpected replay"),
+    ])
+    .await;
+    let client = client_for(addr);
+    let error = client
+        .im()
+        .message_resource
+        .get_stream_by_query(
+            &message_resource_download_query(),
+            &RequestOption::default(),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, larksuite_oapi_sdk_rs::LarkError::Api(error) if error.code == 99991663)
+    );
+    assert_eq!(requests.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]

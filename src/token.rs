@@ -111,6 +111,16 @@ impl TokenManager {
         config: &Config,
         app_ticket: Option<&str>,
     ) -> Result<String, LarkError> {
+        self.resolve_app_access_token(config, app_ticket, None)
+            .await
+    }
+
+    pub(crate) async fn resolve_app_access_token(
+        &self,
+        config: &Config,
+        app_ticket: Option<&str>,
+        rejected: Option<&str>,
+    ) -> Result<String, LarkError> {
         if config.client_assertion_provider.is_some() {
             return Err(LarkError::ClientAssertion(
                 "AppAccessToken is not available in ClientAssertion mode".to_string(),
@@ -118,11 +128,13 @@ impl TokenManager {
         }
 
         let cache_key = app_access_token_cache_key(&config.app_id, &config.app_secret);
-        if let Some(token) = self.cache.get(&cache_key).await? {
+        if let Some(token) = self.cache.get(&cache_key).await?
+            && usable_token(&token, rejected)
+        {
             return Ok(token);
         }
 
-        match config.app_type {
+        let resp = match config.app_type {
             AppType::SelfBuilt => self.fetch_self_built_app_token(config).await,
             AppType::Marketplace => {
                 let ticket = app_ticket.ok_or_else(|| {
@@ -130,7 +142,10 @@ impl TokenManager {
                 })?;
                 self.fetch_marketplace_app_token(config, ticket).await
             }
-        }
+        }?;
+        self.cache_bearer_token(&cache_key, &resp.app_access_token, resp.expire, rejected)
+            .await;
+        Ok(resp.app_access_token)
     }
 
     pub async fn get_tenant_access_token(
@@ -139,11 +154,27 @@ impl TokenManager {
         tenant_key: Option<&str>,
         app_ticket: Option<&str>,
     ) -> Result<String, LarkError> {
+        self.resolve_tenant_access_token(config, tenant_key, app_ticket, None)
+            .await
+            .map(|issued| issued.access_token)
+    }
+
+    pub(crate) async fn resolve_tenant_access_token(
+        &self,
+        config: &Config,
+        tenant_key: Option<&str>,
+        app_ticket: Option<&str>,
+        rejected: Option<&str>,
+    ) -> Result<IssuedToken, LarkError> {
         if config.client_assertion_provider.is_some() {
-            return self
-                .get_tenant_token_by_client_assertion(config, tenant_key)
-                .await
-                .map(|result| result.access_token);
+            let issued = self
+                .get_tenant_token_by_client_assertion(config, tenant_key, rejected)
+                .await?;
+            return Ok(IssuedToken {
+                access_token: issued.access_token,
+                token_type: issued.token_type,
+                dpop_binding: issued.dpop_binding,
+            });
         }
 
         let cache_key = tenant_access_token_cache_key(
@@ -151,12 +182,14 @@ impl TokenManager {
             &config.app_secret,
             tenant_key.unwrap_or_default(),
         );
-        if let Some(token) = self.cache.get(&cache_key).await? {
-            return Ok(token);
+        if let Some(token) = self.cache.get(&cache_key).await?
+            && usable_token(&token, rejected)
+        {
+            return Ok(IssuedToken::bearer(token));
         }
 
-        match config.app_type {
-            AppType::SelfBuilt => self.fetch_self_built_tenant_token(config, tenant_key).await,
+        let resp = match config.app_type {
+            AppType::SelfBuilt => self.fetch_self_built_tenant_token(config).await,
             AppType::Marketplace => {
                 let ticket = app_ticket.ok_or_else(|| {
                     LarkError::Token("app ticket is required for marketplace apps".to_string())
@@ -164,6 +197,25 @@ impl TokenManager {
                 self.fetch_marketplace_tenant_token(config, tenant_key, ticket)
                     .await
             }
+        }?;
+        self.cache_bearer_token(&cache_key, &resp.tenant_access_token, resp.expire, rejected)
+            .await;
+        Ok(IssuedToken::bearer(resp.tenant_access_token))
+    }
+
+    async fn cache_bearer_token(
+        &self,
+        key: &str,
+        token: &str,
+        expires_in: u64,
+        rejected: Option<&str>,
+    ) {
+        if !usable_token(token, rejected) {
+            return;
+        }
+        let ttl = Duration::from_secs(expires_in.saturating_sub(EXPIRY_DELTA_SECONDS));
+        if let Err(e) = self.cache.set(key, token, ttl).await {
+            tracing::warn!("access token save cache: {e}");
         }
     }
 
@@ -176,11 +228,14 @@ impl TokenManager {
         config: &Config,
         tenant_key: Option<&str>,
     ) -> Result<ClientAssertionTenantToken, LarkError> {
-        self.get_tenant_token_by_client_assertion(config, tenant_key)
+        self.get_tenant_token_by_client_assertion(config, tenant_key, None)
             .await
     }
 
-    async fn fetch_self_built_app_token(&self, config: &Config) -> Result<String, LarkError> {
+    async fn fetch_self_built_app_token(
+        &self,
+        config: &Config,
+    ) -> Result<AppAccessTokenResp, LarkError> {
         let body = SelfBuiltTokenReq {
             app_id: &config.app_id,
             app_secret: &config.app_secret,
@@ -197,24 +252,13 @@ impl TokenManager {
             )));
         }
 
-        let cache_key = app_access_token_cache_key(&config.app_id, &config.app_secret);
-        let ttl = Duration::from_secs(resp.expire.saturating_sub(EXPIRY_DELTA_SECONDS));
-        if let Err(e) = self
-            .cache
-            .set(&cache_key, &resp.app_access_token, ttl)
-            .await
-        {
-            tracing::warn!("app access token save cache: {e}");
-        }
-
-        Ok(resp.app_access_token)
+        Ok(resp)
     }
 
     async fn fetch_self_built_tenant_token(
         &self,
         config: &Config,
-        tenant_key: Option<&str>,
-    ) -> Result<String, LarkError> {
+    ) -> Result<TenantAccessTokenResp, LarkError> {
         let body = SelfBuiltTokenReq {
             app_id: &config.app_id,
             app_secret: &config.app_secret,
@@ -235,28 +279,14 @@ impl TokenManager {
             )));
         }
 
-        let cache_key = tenant_access_token_cache_key(
-            &config.app_id,
-            &config.app_secret,
-            tenant_key.unwrap_or_default(),
-        );
-        let ttl = Duration::from_secs(resp.expire.saturating_sub(EXPIRY_DELTA_SECONDS));
-        if let Err(e) = self
-            .cache
-            .set(&cache_key, &resp.tenant_access_token, ttl)
-            .await
-        {
-            tracing::warn!("tenant access token save cache: {e}");
-        }
-
-        Ok(resp.tenant_access_token)
+        Ok(resp)
     }
 
     async fn fetch_marketplace_app_token(
         &self,
         config: &Config,
         app_ticket: &str,
-    ) -> Result<String, LarkError> {
+    ) -> Result<AppAccessTokenResp, LarkError> {
         let body = MarketplaceAppAccessTokenReq {
             app_id: &config.app_id,
             app_secret: &config.app_secret,
@@ -274,17 +304,7 @@ impl TokenManager {
             )));
         }
 
-        let cache_key = app_access_token_cache_key(&config.app_id, &config.app_secret);
-        let ttl = Duration::from_secs(resp.expire.saturating_sub(EXPIRY_DELTA_SECONDS));
-        if let Err(e) = self
-            .cache
-            .set(&cache_key, &resp.app_access_token, ttl)
-            .await
-        {
-            tracing::warn!("marketplace app access token save cache: {e}");
-        }
-
-        Ok(resp.app_access_token)
+        Ok(resp)
     }
 
     async fn fetch_marketplace_tenant_token(
@@ -292,7 +312,7 @@ impl TokenManager {
         config: &Config,
         tenant_key: Option<&str>,
         app_ticket: &str,
-    ) -> Result<String, LarkError> {
+    ) -> Result<TenantAccessTokenResp, LarkError> {
         let app_access_token = self.get_app_access_token(config, Some(app_ticket)).await?;
 
         let body = MarketplaceTenantAccessTokenReq {
@@ -311,21 +331,7 @@ impl TokenManager {
             )));
         }
 
-        let cache_key = tenant_access_token_cache_key(
-            &config.app_id,
-            &config.app_secret,
-            tenant_key.unwrap_or_default(),
-        );
-        let ttl = Duration::from_secs(resp.expire.saturating_sub(EXPIRY_DELTA_SECONDS));
-        if let Err(e) = self
-            .cache
-            .set(&cache_key, &resp.tenant_access_token, ttl)
-            .await
-        {
-            tracing::warn!("marketplace tenant access token save cache: {e}");
-        }
-
-        Ok(resp.tenant_access_token)
+        Ok(resp)
     }
 
     async fn token_request<T: for<'de> Deserialize<'de>>(
@@ -441,6 +447,7 @@ impl TokenManager {
         &self,
         config: &Config,
         tenant_key: Option<&str>,
+        rejected: Option<&str>,
     ) -> Result<ClientAssertionTenantToken, LarkError> {
         let oauth_base_url = resolve_oauth_base_url(config);
         let aud = match &config.oauth_audience {
@@ -479,7 +486,8 @@ impl TokenManager {
                 };
                 let unusable_dpop = cached.token_type.eq_ignore_ascii_case("DPoP")
                     && (config.dpop_mode == crate::dpop::DPoPMode::Disabled || binding.is_none());
-                if !unusable_dpop
+                if usable_token(&cached.access_token, rejected)
+                    && !unusable_dpop
                     && (config.dpop_mode != crate::dpop::DPoPMode::Required || binding.is_some())
                 {
                     return Ok(ClientAssertionTenantToken {
@@ -491,6 +499,7 @@ impl TokenManager {
                 }
             } else if config.dpop_mode != crate::dpop::DPoPMode::Required
                 && !token.trim_start().starts_with('{')
+                && usable_token(&token, rejected)
             {
                 return Ok(ClientAssertionTenantToken {
                     access_token: token,
@@ -499,8 +508,7 @@ impl TokenManager {
                     dpop_binding: None,
                 });
             }
-            // Invalid structured records must be reissued, never used as plain tokens.
-            let _ = self.cache.set(&token_key, "", Duration::ZERO).await;
+            // Reissue without deleting a newer value another request may have stored.
         }
 
         let provider = config.client_assertion_provider.as_ref().ok_or_else(|| {
@@ -644,7 +652,7 @@ impl TokenManager {
                 .as_ref()
                 .map(|binding| binding.key_thumbprint()),
         };
-        if config.enable_token_cache {
+        if config.enable_token_cache && usable_token(&resp.access_token, rejected) {
             let cached = serde_json::to_string(&cached)?;
             if let Err(e) = self.cache.set(&token_key, &cached, ttl).await {
                 tracing::warn!("client assertion tenant access token save cache: {e}");
@@ -709,6 +717,10 @@ fn dpop_option(config: &Config, url: &str) -> Result<(RequestOption, Option<DPoP
     );
     option.headers = Some(headers);
     Ok((option, Some(key)))
+}
+
+pub(crate) fn usable_token(token: &str, rejected: Option<&str>) -> bool {
+    !token.trim().is_empty() && Some(token) != rejected
 }
 
 fn app_access_token_cache_key(app_id: &str, app_secret: &str) -> String {

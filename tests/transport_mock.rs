@@ -601,31 +601,65 @@ async fn transport_retry_succeeds_after_504() {
     assert_eq!(resp.status_code, 200);
 }
 
-// ── Token invalid error triggers retry ──
-
 #[tokio::test]
-async fn transport_token_invalid_retries() {
-    let err_body = r#"{"code":99991671,"msg":"invalid access token"}"#;
-    let (addr, _h) = mock_server(vec![http_response(200, err_body)]).await;
+async fn client_assertion_refresh_replaces_the_token_and_its_dpop_binding() {
+    use larksuite_oapi_sdk_rs::DPoPMode;
 
-    let client = LarkClient::builder("app", "secret")
-        .base_url(format!("http://{addr}"))
-        .disable_token_cache()
-        .max_retries(2)
-        .build()
-        .unwrap();
-
-    let mut api_req = ApiReq::new(http::Method::GET, "/open-apis/test");
-    api_req.supported_access_token_types = vec![AccessTokenType::None];
-
-    let err = client
-        .raw_request(&api_req, &RequestOption::default())
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(err, LarkError::Api(_)),
-        "expected Api error, got {err:?}"
-    );
+    for (mode, scheme) in [(DPoPMode::Disabled, "Bearer"), (DPoPMode::Required, "DPoP")] {
+        let issue = |token| {
+            http_response(
+                200,
+                &serde_json::json!({
+                    "code":0, "access_token":token, "token_type":scheme, "expires_in":7200
+                })
+                .to_string(),
+            )
+        };
+        let ok = http_response(200, r#"{"code":0}"#);
+        let (addr, _server, requests) = mock_server_with_requests(vec![
+            issue("old"),
+            http_response(401, r#"{"code":99991671,"msg":"invalid access token"}"#),
+            issue("new"),
+            ok.clone(),
+            ok,
+        ])
+        .await;
+        let client = LarkClient::builder("app", "secret")
+            .base_url(format!("http://{addr}"))
+            .oauth_base_url(format!("http://{addr}"))
+            .client_assertion_provider(Arc::new(DPoPAssertion))
+            .dpop_mode(mode)
+            .build()
+            .unwrap();
+        let mut req = ApiReq::new(http::Method::GET, "/open-apis/tenant");
+        req.supported_access_token_types = vec![AccessTokenType::Tenant];
+        for _ in 0..2 {
+            client
+                .raw_request(&req, &RequestOption::default())
+                .await
+                .unwrap();
+        }
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 5);
+        for index in [0, 2] {
+            assert!(requests[index].starts_with("POST /oauth/v3/token "));
+        }
+        for (index, token) in [(1, "old"), (3, "new"), (4, "new")] {
+            assert!(requests[index].contains(&format!("authorization: {scheme} {token}\r\n")));
+        }
+        if mode == DPoPMode::Required {
+            let proofs: std::collections::HashSet<_> = requests
+                .iter()
+                .map(|request| {
+                    request
+                        .lines()
+                        .find(|line| line.starts_with("dpop: "))
+                        .unwrap()
+                })
+                .collect();
+            assert_eq!(proofs.len(), 5);
+        }
+    }
 }
 
 // ── Custom request ID is sent ──

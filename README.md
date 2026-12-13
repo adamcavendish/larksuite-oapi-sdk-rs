@@ -109,6 +109,14 @@ custom headers, marketplace mode, helpdesk credentials, or a JWT client
 assertion provider. See [`examples/client_config.rs`](examples/client_config.rs)
 for the complete setup.
 
+For requests that allow retries, `max_retries` counts the initial resource
+request. If the platform rejects an SDK-managed app or tenant token and
+another attempt remains, the SDK checks for a newer cached token or requests
+a replacement once. An unchanged token or a second rejection stops the retry.
+If you provide a token in `RequestOption`, handle its rejection in your
+application. The SDK never switches identities or replays a request in
+response to rejection of a caller-supplied token.
+
 HTTP requests made by `LarkClient` (including authentication and DPoP) and
 standalone app registration honor `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY`.
 Lowercase variants are supported; uppercase values take precedence. Set these

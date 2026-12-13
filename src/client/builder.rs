@@ -135,6 +135,11 @@ impl LarkClientBuilder {
         self
     }
 
+    /// Set the total number of resource attempts for requests that allow retries.
+    ///
+    /// The initial attempt counts toward this limit. A rejected SDK-managed app
+    /// or tenant token can be replaced once if another attempt is available.
+    /// Token rejection never triggers a retry for caller-supplied credentials.
     pub fn max_retries(mut self, n: u32) -> Self {
         self.config.max_retries = n;
         self

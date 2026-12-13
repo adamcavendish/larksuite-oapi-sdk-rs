@@ -14,7 +14,7 @@ use crate::constants::{
 use crate::error::LarkError;
 use crate::req::{ApiReq, FormDataValue, ReqBody, RequestOption};
 use crate::resp::{ApiResp, CodeError, CodeErrorInfo, RawResponse};
-use crate::token::{AppTicketManager, TokenManager};
+use crate::token::{AppTicketManager, TokenManager, usable_token};
 
 type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -107,10 +107,10 @@ pub(crate) async fn request_once(
     let span = request_span(api_req);
     let source = span.in_scope(|| prepare_request(config, api_req, option))?;
     async {
-        let credentials = resolve_credentials(config, option, source).await?;
+        let credentials = resolve_credentials(config, option, source, None).await?;
         let mut attempt = option.clone();
         if attempt.dpop_binding.is_none() {
-            attempt.dpop_binding = credentials.binding.clone();
+            attempt.dpop_binding = credentials.binding;
         }
         raw_send_inner(
             config,
@@ -350,60 +350,51 @@ async fn do_request(
     retry_request(config, option, source, |credentials| async move {
         let mut attempt = option.clone();
         if attempt.dpop_binding.is_none() {
-            attempt.dpop_binding = credentials.binding.clone();
+            attempt.dpop_binding = credentials.binding;
         }
         let resp = raw_send(config, api_req, &attempt, credentials.token.as_deref()).await?;
-        classify_buffered_response(config, api_req, resp).await
+        let Some(error) = token_rejection(config, &resp).await else {
+            return Ok(RequestAttempt::Done(resp));
+        };
+        let error = redact_token_rejection(api_req, &resp, error);
+        Ok(RequestAttempt::TokenRejected(
+            error.into(),
+            credentials.token,
+        ))
     })
     .await
 }
 
-async fn classify_buffered_response(
-    config: &Config,
-    api_req: &ApiReq,
-    resp: ApiResp,
-) -> Result<RequestAttempt<ApiResp>, LarkError> {
-    Ok(match response_retry_error(config, &resp).await {
-        Some(LarkError::Api(error)) => {
-            let resource = if is_spark_collaborator_path(&api_req.api_path) {
-                "Spark collaborator"
-            } else if is_spark_automation_path(&api_req.api_path) {
-                "Spark automation trigger"
-            } else {
-                return Ok(RequestAttempt::Retry(LarkError::Api(error)));
-            };
-            // Retried token errors may bypass the resource's response decoder.
-            RequestAttempt::Retry(
-                CodeError {
-                    code: error.code,
-                    msg: format!("{resource} request rejected (HTTP {})", resp.status_code),
-                    error: resp
-                        .diagnostic_id()
-                        .or_else(|| {
-                            error
-                                .error
-                                .as_ref()?
-                                .log_id
-                                .as_deref()
-                                .filter(|id| !id.trim().is_empty())
-                        })
-                        .map(|id| CodeErrorInfo {
-                            log_id: Some(id.to_owned()),
-                            ..Default::default()
-                        }),
-                }
-                .into(),
-            )
-        }
-        Some(err) => RequestAttempt::Retry(err),
-        None => RequestAttempt::Done(resp),
-    })
+// Token errors may bypass the resource's response decoder.
+fn redact_token_rejection(api_req: &ApiReq, resp: &ApiResp, error: CodeError) -> CodeError {
+    let resource = if is_spark_collaborator_path(&api_req.api_path) {
+        "Spark collaborator"
+    } else if is_spark_automation_path(&api_req.api_path) {
+        "Spark automation trigger"
+    } else {
+        return error;
+    };
+    CodeError {
+        code: error.code,
+        msg: format!("{resource} request rejected (HTTP {})", resp.status_code),
+        error: resp
+            .diagnostic_id()
+            .or_else(|| {
+                error
+                    .error
+                    .as_ref()?
+                    .log_id
+                    .as_deref()
+                    .filter(|id| !id.trim().is_empty())
+            })
+            .map(|id| CodeErrorInfo {
+                log_id: Some(id.to_owned()),
+                ..Default::default()
+            }),
+    }
 }
 
-fn response_retry_error<'a>(
-    config: &'a Config,
-    resp: &'a ApiResp,
-) -> BoxFuture<'a, Option<LarkError>> {
+fn token_rejection<'a>(config: &'a Config, resp: &'a ApiResp) -> BoxFuture<'a, Option<CodeError>> {
     Box::pin(async move {
         if !is_json_content_type(resp) || resp.raw_body.is_empty() {
             return None;
@@ -422,14 +413,17 @@ fn response_retry_error<'a>(
             let _ = atm.apply_app_ticket(config).await;
         }
         if is_token_invalid_error(code_err.code) {
-            if let Some(id) = resp.log_id().or_else(|| resp.request_id()) {
-                code_err
-                    .error
-                    .get_or_insert_with(Default::default)
+            if let Some(id) = resp.diagnostic_id() {
+                let info = code_err.error.get_or_insert_with(Default::default);
+                if info
                     .log_id
-                    .get_or_insert_with(|| id.to_owned());
+                    .as_deref()
+                    .is_none_or(|value| value.trim().is_empty())
+                {
+                    info.log_id = Some(id.to_owned());
+                }
             }
-            return Some(LarkError::Api(Box::new(code_err)));
+            return Some(code_err);
         }
 
         None
@@ -446,7 +440,7 @@ async fn do_request_stream(
     retry_request(config, option, source, |credentials| async move {
         let mut attempt = option.clone();
         if attempt.dpop_binding.is_none() {
-            attempt.dpop_binding = credentials.binding.clone();
+            attempt.dpop_binding = credentials.binding;
         }
         let resp = raw_send_stream_inner(
             config,
@@ -456,24 +450,17 @@ async fn do_request_stream(
             error_limit,
         )
         .await?;
-        classify_stream_response(config, resp).await
+        Ok(match token_rejection(config, &resp.api_resp).await {
+            Some(error) => RequestAttempt::TokenRejected(error.into(), credentials.token),
+            None => RequestAttempt::Done(resp),
+        })
     })
     .await
 }
 
-async fn classify_stream_response(
-    config: &Config,
-    resp: StreamResp,
-) -> Result<RequestAttempt<StreamResp>, LarkError> {
-    Ok(match response_retry_error(config, &resp.api_resp).await {
-        Some(err) => RequestAttempt::Retry(err),
-        None => RequestAttempt::Done(resp),
-    })
-}
-
 enum RequestAttempt<T> {
     Done(T),
-    Retry(LarkError),
+    TokenRejected(LarkError, Option<String>),
 }
 
 async fn retry_request<T, F, Fut>(
@@ -486,38 +473,45 @@ where
     F: FnMut(ResolvedCredentials) -> Fut,
     Fut: Future<Output = Result<RequestAttempt<T>, LarkError>>,
 {
-    let max_retries = config.max_retries;
-    let mut last_err = None;
-
-    for _ in 0..max_retries {
-        let credentials = resolve_credentials(config, option, source).await?;
+    let mut refreshed: Option<ResolvedCredentials> = None;
+    for attempt in 1..=config.max_retries {
+        let credentials = match &refreshed {
+            // A failed cache write must not bring back a rejected token.
+            Some(replacement) => replacement.clone(),
+            None => resolve_credentials(config, option, source, None).await?,
+        };
         match send(credentials).await {
             Ok(RequestAttempt::Done(value)) => return Ok(value),
-            Ok(RequestAttempt::Retry(err)) => {
-                last_err = Some(err);
+            Ok(RequestAttempt::TokenRejected(error, rejected)) => {
+                if refreshed.is_some()
+                    || attempt == config.max_retries
+                    || !matches!(source, CredentialSource::App | CredentialSource::Tenant)
+                {
+                    return Err(error);
+                }
+                let replacement =
+                    resolve_credentials(config, option, source, rejected.as_deref()).await?;
+                if !replacement
+                    .token
+                    .as_deref()
+                    .is_some_and(|token| usable_token(token, rejected.as_deref()))
+                {
+                    return Err(error);
+                }
+                refreshed = Some(replacement);
+            }
+            Err(LarkError::DialFailed(_) | LarkError::ServerTimeout(_))
+                if attempt < config.max_retries =>
+            {
                 continue;
             }
-            Err(e) => handle_request_error(e, &mut last_err)?,
+            Err(error) => return Err(error),
         }
     }
-
-    Err(last_err.unwrap_or(LarkError::MaxRetries))
+    Err(LarkError::MaxRetries)
 }
 
-fn handle_request_error(err: LarkError, last_err: &mut Option<LarkError>) -> Result<(), LarkError> {
-    match err {
-        LarkError::DialFailed(msg) => {
-            *last_err = Some(LarkError::DialFailed(msg));
-            Ok(())
-        }
-        LarkError::ServerTimeout(msg) => {
-            *last_err = Some(LarkError::ServerTimeout(msg));
-            Ok(())
-        }
-        e => Err(e),
-    }
-}
-
+#[derive(Clone)]
 struct ResolvedCredentials {
     token: Option<String>,
     binding: Option<crate::dpop::DPoPBinding>,
@@ -527,6 +521,7 @@ async fn resolve_credentials(
     config: &Config,
     option: &RequestOption,
     source: CredentialSource<'_>,
+    rejected: Option<&str>,
 ) -> Result<ResolvedCredentials, LarkError> {
     let manager = || TokenManager::new(config.token_cache.clone());
     let token = match source {
@@ -534,27 +529,23 @@ async fn resolve_credentials(
         CredentialSource::Explicit(token) => Some(token.to_owned()),
         CredentialSource::App => Some(
             manager()
-                .get_app_access_token(config, option.app_ticket.as_deref())
+                .resolve_app_access_token(config, option.app_ticket.as_deref(), rejected)
                 .await?,
         ),
-        CredentialSource::Tenant if config.client_assertion_provider.is_some() => {
+        CredentialSource::Tenant => {
             let issued = manager()
-                .get_client_assertion_tenant_token(config, option.tenant_key.as_deref())
+                .resolve_tenant_access_token(
+                    config,
+                    option.tenant_key.as_deref(),
+                    option.app_ticket.as_deref(),
+                    rejected,
+                )
                 .await?;
             return Ok(ResolvedCredentials {
                 token: Some(issued.access_token),
                 binding: issued.dpop_binding,
             });
         }
-        CredentialSource::Tenant => Some(
-            manager()
-                .get_tenant_access_token(
-                    config,
-                    option.tenant_key.as_deref(),
-                    option.app_ticket.as_deref(),
-                )
-                .await?,
-        ),
     };
     Ok(ResolvedCredentials {
         token,
@@ -1319,7 +1310,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn response_retry_error_requires_buffered_json_token_error() {
+    async fn token_rejection_requires_buffered_json_token_error() {
         let config = test_config();
         let mut header = http::HeaderMap::new();
         header.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
@@ -1333,8 +1324,11 @@ mod tests {
             .into_bytes(),
         };
         assert!(matches!(
-            response_retry_error(&config, &token_error).await,
-            Some(LarkError::Api(_))
+            token_rejection(&config, &token_error).await,
+            Some(CodeError {
+                code: ERR_CODE_TENANT_ACCESS_TOKEN_INVALID,
+                ..
+            })
         ));
 
         let empty_body = ApiResp {
@@ -1342,7 +1336,7 @@ mod tests {
             header,
             raw_body: Vec::new(),
         };
-        assert!(response_retry_error(&config, &empty_body).await.is_none());
+        assert!(token_rejection(&config, &empty_body).await.is_none());
     }
 
     #[test]
