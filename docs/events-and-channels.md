@@ -45,10 +45,13 @@ lifecycle callbacks. `close_and_wait` is for external teardown and waits until
 the running client has stopped. The client honors a finite reconnect count from
 the gateway bootstrap configuration, treats an inbound-silent connection as
 failed after two ping intervals plus five seconds, and reconnects after either
-that liveness timeout or a timed-out connection write. It bounds each
-connection write to ten seconds by default and accepts `write_timeout` for a
-different bound. Event callbacks run independently of the receive loop, so a
-slow callback does not mask a silent gateway. Use
+that liveness timeout or a timed-out connection write. If the gateway URL is
+invalid, the client keeps its current reconnect settings. The URL must use
+`ws` or `wss` and include a host, with no user credentials or fragment.
+
+The client bounds each connection write to ten seconds by default and accepts
+`write_timeout` for a different bound. Event callbacks run independently of the
+receive loop, so a slow callback does not mask a silent gateway. Use
 `websocket_connector` when a custom proxy, TLS, or test dial transport is
 needed; it affects only the WebSocket gateway dial, not the bootstrap HTTP
 client.
@@ -116,6 +119,11 @@ deployment, read the current token from the credential service used by your
 application. The token value is the raw string without the `Bearer ` prefix.
 ClientAssertion and trusted-user channel tags require the legacy bootstrap
 mode.
+
+The client cancels a pending token request before `close_and_wait` returns.
+Provider error messages are redacted. The `on_error` callback can still
+receive HTTP status codes, platform error codes and diagnostic IDs. Keep
+credentials out of provider log IDs.
 
 [Go SDK WebSocket tenant token contract](https://github.com/larksuite/oapi-sdk-go/pull/256)
 

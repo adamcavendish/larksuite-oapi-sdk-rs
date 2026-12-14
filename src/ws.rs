@@ -40,7 +40,7 @@ use crate::config::Config;
 use crate::constants::HEADER_X_TARGET_SERVICE;
 use crate::error::LarkError;
 use crate::event::EventDispatcher;
-use crate::resp::ApiResp;
+use crate::resp::{ApiResp, CodeError, CodeErrorInfo};
 use crate::transport::SensitiveResource;
 
 // ── Protobuf wire types (matching proto/ws.proto) ──
@@ -162,76 +162,60 @@ struct ClientConfig {
 }
 
 struct WsRunControl {
-    shutdown: AtomicBool,
-    started: AtomicBool,
-    completed: AtomicBool,
     shutdown_tx: watch::Sender<bool>,
     completion_tx: watch::Sender<bool>,
 }
 
+// Dropping start() must also release waiters, including when its task is aborted.
+struct WsRunGuard<'a>(&'a WsRunControl);
+
+impl Drop for WsRunGuard<'_> {
+    fn drop(&mut self) {
+        self.0.shutdown_tx.send_replace(true);
+        self.0.completion_tx.send_replace(true);
+    }
+}
+
 impl WsRunControl {
     fn new() -> Self {
-        let (shutdown_tx, _) = watch::channel(false);
-        let (completion_tx, _) = watch::channel(true);
         Self {
-            shutdown: AtomicBool::new(false),
-            started: AtomicBool::new(false),
-            completed: AtomicBool::new(true),
-            shutdown_tx,
-            completion_tx,
+            shutdown_tx: watch::Sender::new(false),
+            completion_tx: watch::Sender::new(true),
         }
     }
 
-    fn begin(&self) -> bool {
-        if self.shutdown.load(Ordering::Acquire) {
-            return false;
-        }
-        self.completed.store(false, Ordering::Release);
-        let _ = self.completion_tx.send(false);
-        self.started.store(true, Ordering::Release);
-        true
-    }
-
-    fn finish(&self) {
-        self.completed.store(true, Ordering::Release);
-        let _ = self.completion_tx.send(true);
+    fn begin(&self) -> WsRunGuard<'_> {
+        // A control handle can subscribe after the run has already started.
+        self.completion_tx.send_replace(false);
+        WsRunGuard(self)
     }
 
     fn is_running(&self) -> bool {
-        self.started.load(Ordering::Acquire) && !self.completed.load(Ordering::Acquire)
+        !*self.completion_tx.borrow()
     }
 
     fn close(&self) -> bool {
         if !self.is_running() {
             return false;
         }
-        self.shutdown.store(true, Ordering::Release);
-        let _ = self.shutdown_tx.send(true);
+        self.shutdown_tx.send_replace(true);
         true
     }
 
     fn is_shutdown(&self) -> bool {
-        self.shutdown.load(Ordering::Acquire)
+        *self.shutdown_tx.borrow()
     }
 
     async fn cancelled(&self) {
-        if self.is_shutdown() {
-            return;
-        }
-        let mut shutdown = self.shutdown_tx.subscribe();
-        if *shutdown.borrow() {
-            return;
-        }
-        let _ = shutdown.changed().await;
+        let _ = self
+            .shutdown_tx
+            .subscribe()
+            .wait_for(|&closed| closed)
+            .await;
     }
 
     async fn wait_for_completion(&self) {
-        let mut completed = self.completion_tx.subscribe();
-        while !*completed.borrow() {
-            if completed.changed().await.is_err() {
-                return;
-            }
-        }
+        let _ = self.completion_tx.subscribe().wait_for(|&done| done).await;
     }
 }
 
@@ -333,14 +317,9 @@ fn new_ping_frame(service_id: i32, channel_tag: Option<&str>) -> proto::Frame {
     }
 }
 
-fn append_ws_query_params(
-    raw_url: &str,
-    params: &HashMap<String, String>,
-) -> Result<String, LarkError> {
-    let mut url = url::Url::parse(raw_url)
-        .map_err(|e| LarkError::Event(format!("invalid WebSocket endpoint URL: {e}")))?;
+fn append_ws_query_params(url: &mut url::Url, params: &HashMap<String, String>) {
     if params.is_empty() {
-        return Ok(url.into());
+        return;
     }
 
     let retained = url
@@ -348,21 +327,10 @@ fn append_ws_query_params(
         .filter(|(key, _)| !params.contains_key(key.as_ref()))
         .map(|(key, value)| (key.into_owned(), value.into_owned()))
         .collect::<Vec<_>>();
-    {
-        let mut query = url.query_pairs_mut();
-        query.clear();
-        query.extend_pairs(
-            retained
-                .iter()
-                .map(|(key, value)| (key.as_str(), value.as_str())),
-        );
-        query.extend_pairs(
-            params
-                .iter()
-                .map(|(key, value)| (key.as_str(), value.as_str())),
-        );
-    }
-    Ok(url.into())
+    url.query_pairs_mut()
+        .clear()
+        .extend_pairs(retained)
+        .extend_pairs(params);
 }
 
 fn validate_connection_host(host: &str) -> Result<(), LarkError> {
@@ -402,21 +370,28 @@ fn validate_connection_headers(headers: &HashMap<String, String>) -> Result<(), 
     Ok(())
 }
 
-fn replace_connection_host(raw_url: &str, host: Option<&str>) -> Result<String, LarkError> {
-    let Some(host) = host else {
-        return Ok(raw_url.to_string());
-    };
-    validate_connection_host(host)?;
-    let mut url = url::Url::parse(raw_url)
+fn parse_ws_endpoint_url(raw_url: &str) -> Result<url::Url, LarkError> {
+    let url = url::Url::parse(raw_url)
         .map_err(|e| LarkError::Event(format!("invalid WebSocket endpoint URL: {e}")))?;
     if !matches!(url.scheme(), "ws" | "wss")
+        || !url.has_host()
         || !url.username().is_empty()
         || url.password().is_some()
+        || url.fragment().is_some()
     {
         return Err(LarkError::Event(
             "invalid WebSocket endpoint URL".to_string(),
         ));
     }
+    Ok(url)
+}
+
+fn replace_connection_host(raw_url: &str, host: Option<&str>) -> Result<String, LarkError> {
+    let Some(host) = host else {
+        return Ok(raw_url.to_string());
+    };
+    validate_connection_host(host)?;
+    let mut url = parse_ws_endpoint_url(raw_url)?;
     let authority = url::Url::parse(&format!("{}://{host}", url.scheme()))
         .map_err(|_| LarkError::IllegalParam("invalid WebSocket connection host".to_string()))?;
     url.set_host(authority.host_str())
@@ -436,15 +411,9 @@ fn validate_connection_config(
     validate_connection_headers(connection_headers)
 }
 
-fn ws_query_param(raw_url: &str, key: &str) -> Option<String> {
-    url::Url::parse(raw_url)
-        .ok()?
-        .query_pairs()
+fn ws_query_param(url: &url::Url, key: &str) -> Option<String> {
+    url.query_pairs()
         .find_map(|(candidate, value)| (candidate == key).then(|| value.into_owned()))
-}
-
-fn connection_id_from_ws_url(raw_url: &str) -> Option<String> {
-    ws_query_param(raw_url, QUERY_DEVICE_ID)
 }
 
 fn sanitize_ws_url(raw_url: &str) -> String {
@@ -497,9 +466,45 @@ type WsConnector = Arc<dyn Fn(String, HashMap<String, String>) -> WsConnectFutur
 /// the connection is closed.
 pub trait TenantAccessTokenProvider: Send + Sync {
     /// Return the raw tenant access token without a `Bearer ` prefix.
+    /// Provider messages are redacted. API error codes and log IDs can reach
+    /// logs and error callbacks, so keep credentials out of diagnostic IDs.
     fn retrieve_token(
         &self,
     ) -> Pin<Box<dyn Future<Output = Result<String, LarkError>> + Send + '_>>;
+}
+
+fn redact_provider_error(error: LarkError) -> LarkError {
+    const MESSAGE: &str = "WebSocket tenant access token provider failed";
+    match error {
+        LarkError::Api(api) => CodeError {
+            code: api.code,
+            msg: MESSAGE.into(),
+            error: api
+                .error
+                .and_then(|info| info.log_id)
+                .filter(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_graphic()))
+                .map(|id| CodeErrorInfo {
+                    log_id: Some(id),
+                    ..Default::default()
+                }),
+        }
+        .into(),
+        LarkError::OAuthTokenRejected { code, .. } => LarkError::OAuthTokenRejected {
+            code,
+            message: MESSAGE.into(),
+            challenge_url: None,
+            hint: None,
+        },
+        LarkError::Http(aioduct::Error::Status(_)) | LarkError::MaxRetries => error,
+        LarkError::Http(_) => LarkError::Http(aioduct::Error::Other(MESSAGE.into())),
+        LarkError::ClientTimeout(_) => LarkError::ClientTimeout(MESSAGE.into()),
+        LarkError::ServerTimeout(_) => LarkError::ServerTimeout(MESSAGE.into()),
+        LarkError::RateLimited(_) => LarkError::RateLimited(MESSAGE.into()),
+        LarkError::DialFailed(_) => LarkError::DialFailed(MESSAGE.into()),
+        LarkError::IllegalParam(_) => LarkError::IllegalParam(MESSAGE.into()),
+        LarkError::ClientAssertion(_) => LarkError::ClientAssertion(MESSAGE.into()),
+        _ => LarkError::Token(MESSAGE.into()),
+    }
 }
 
 /// Controls a running trusted-user WebSocket channel.
@@ -656,6 +661,7 @@ pub struct WsClient {
 struct WsEndpoint {
     url: String,
     service_id: i32,
+    connection_id: Option<String>,
 }
 
 struct WsGateway<'a> {
@@ -915,12 +921,8 @@ impl WsClient {
     /// Run the WebSocket connection. If auto-reconnect is enabled (default),
     /// reconnects indefinitely on errors. Otherwise returns after one session.
     pub async fn start(self) -> Result<(), LarkError> {
-        if !self.run_control.begin() {
-            return Ok(());
-        }
-        let result = self.run().await;
-        self.run_control.finish();
-        result
+        let _run = self.run_control.begin();
+        self.run().await
     }
 
     async fn run(&self) -> Result<(), LarkError> {
@@ -1031,7 +1033,7 @@ impl WsClient {
             return Err(self.parse_handshake_error(&resp));
         }
 
-        self.set_connection_id(connection_id_from_ws_url(&endpoint.url));
+        self.set_connection_id(endpoint.connection_id);
 
         if self.log_enabled(tracing::Level::INFO) {
             tracing::info!("ws connected");
@@ -1112,9 +1114,10 @@ impl<'a> WsGateway<'a> {
         let (url, body, target_service_header, authorization) = if let Some(provider) =
             &self.client.tenant_access_token_provider
         {
-            let token = provider.retrieve_token().await.map_err(|_| {
-                LarkError::Token("WebSocket tenant access token provider failed".into())
-            })?;
+            let token = provider
+                .retrieve_token()
+                .await
+                .map_err(redact_provider_error)?;
             if token.is_empty() || token.bytes().any(|byte| byte.is_ascii_whitespace()) {
                 return Err(LarkError::Token(
                     "invalid WebSocket tenant access token".into(),
@@ -1168,7 +1171,7 @@ impl<'a> WsGateway<'a> {
             .map_err(|e| LarkError::Event(format!("failed to serialize endpoint body: {e}")))?
             .send()
             .await;
-        let data = if tenant_token {
+        let (mut url, config) = if tenant_token {
             let response = response.map_err(|_| {
                 LarkError::Event("WebSocket tenant token bootstrap request failed".into())
             })?;
@@ -1183,19 +1186,25 @@ impl<'a> WsGateway<'a> {
                     body.msg.unwrap_or_default()
                 )));
             }
-            body.data
-                .ok_or_else(|| LarkError::Event("ws endpoint returned no data".to_string()))?
+            let data = body
+                .data
+                .ok_or_else(|| LarkError::Event("ws endpoint returned no data".to_string()))?;
+            (parse_ws_endpoint_url(&data.url)?, data.client_config)
         };
-        if let Some(ref config) = data.client_config {
+        if let Some(ref config) = config {
             self.client.apply_config(config);
         }
 
-        let url = append_ws_query_params(&data.url, &self.client.websocket_query_params)?;
+        append_ws_query_params(&mut url, &self.client.websocket_query_params);
         let service_id = ws_query_param(&url, QUERY_SERVICE_ID)
             .and_then(|value| value.parse::<i32>().ok())
             .unwrap_or(0);
 
-        Ok(WsEndpoint { url, service_id })
+        Ok(WsEndpoint {
+            connection_id: ws_query_param(&url, QUERY_DEVICE_ID),
+            url: url.into(),
+            service_id,
+        })
     }
 
     async fn legacy_bootstrap(
@@ -1248,7 +1257,7 @@ impl<'a> WsGateway<'a> {
 
     async fn decode_tenant_token_endpoint(
         response: aioduct::Response,
-    ) -> Result<WsEndpointData, LarkError> {
+    ) -> Result<(url::Url, Option<ClientConfig>), LarkError> {
         let resource = SensitiveResource::WsTenantToken;
         let mut api_resp = ApiResp {
             status_code: response.status().as_u16(),
@@ -1268,9 +1277,13 @@ impl<'a> WsGateway<'a> {
                 api_resp.invalid_sensitive_response(resource.name(), "unexpected HTTP status")
             );
         }
-        raw.data.ok_or_else(|| {
+        let data = raw.data.ok_or_else(|| {
             api_resp.invalid_sensitive_response(resource.name(), "missing endpoint data")
-        })
+        })?;
+        let url = parse_ws_endpoint_url(&data.url).map_err(|_| {
+            api_resp.invalid_sensitive_response(resource.name(), "invalid WebSocket endpoint URL")
+        })?;
+        Ok((url, data.client_config))
     }
 }
 
@@ -2037,6 +2050,29 @@ mod tests {
             (client.websocket_connector)("wss://example.test".into(), HashMap::new()).await,
             Err(tokio_tungstenite::tungstenite::Error::ConnectionClosed)
         ));
+    }
+
+    #[test]
+    fn token_provider_redaction_retains_status_and_error_categories() {
+        let status = http::StatusCode::SERVICE_UNAVAILABLE;
+        assert!(matches!(
+            redact_provider_error(LarkError::Http(aioduct::Error::Status(status))),
+            LarkError::Http(aioduct::Error::Status(code)) if code == status
+        ));
+        let limited = redact_provider_error(LarkError::RateLimited("secret".into()));
+        assert!(matches!(limited, LarkError::RateLimited(_)));
+        assert!(!format!("{limited:?}").contains("secret"));
+        let rejected = redact_provider_error(LarkError::OAuthTokenRejected {
+            code: 123,
+            message: "secret".into(),
+            challenge_url: Some("secret".into()),
+            hint: Some("secret".into()),
+        });
+        assert!(matches!(
+            rejected,
+            LarkError::OAuthTokenRejected { code: 123, .. }
+        ));
+        assert!(!format!("{rejected:?}").contains("secret"));
     }
 
     #[test]
