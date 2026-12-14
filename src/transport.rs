@@ -198,6 +198,17 @@ enum CredentialSource<'a> {
     App,
 }
 
+pub(crate) fn explicit_user_or_tenant_token(option: &RequestOption) -> Option<&str> {
+    option
+        .user_access_token
+        .as_deref()
+        .or(option.tenant_access_token.as_deref())
+}
+
+pub(crate) fn uses_managed_tokens(config: &Config) -> bool {
+    config.enable_token_cache || config.client_assertion_provider.is_some()
+}
+
 fn prepare_request<'a>(
     config: &Config,
     api_req: &ApiReq,
@@ -209,11 +220,7 @@ fn prepare_request<'a>(
         return Ok(CredentialSource::Anonymous);
     }
 
-    if let Some(token) = option
-        .user_access_token
-        .as_deref()
-        .or(option.tenant_access_token.as_deref())
-    {
+    if let Some(token) = explicit_user_or_tenant_token(option) {
         return Ok(CredentialSource::Explicit(token));
     }
     if let Some(token) = option.app_access_token.as_deref() {
@@ -224,7 +231,7 @@ fn prepare_request<'a>(
         }
         return Ok(CredentialSource::Explicit(token));
     }
-    if !config.enable_token_cache && config.client_assertion_provider.is_none() {
+    if !uses_managed_tokens(config) {
         return Ok(CredentialSource::Anonymous);
     }
     if supported.contains(&AccessTokenType::Tenant) {
@@ -270,7 +277,7 @@ fn validate(config: &Config, api_req: &ApiReq, option: &RequestOption) -> Result
             .supported_access_token_types
             .contains(&AccessTokenType::Tenant);
         if needs_tenant_token
-            && (config.enable_token_cache || config.client_assertion_provider.is_some())
+            && uses_managed_tokens(config)
             && option
                 .tenant_key
                 .as_deref()

@@ -17,6 +17,8 @@ examples, features, and coverage.
   verification workflow for Card JSON, card callbacks, and CardKit mutations.
 - [Events, WebSockets, and channels](events-and-channels.md) covers webhook
   dispatch, long connections, trusted user channels, replies, and updates.
+- [IM chats and feed groups](im-chat-and-feed-groups.md) covers bot and folder
+  lookups, personal chat preferences, group rules, and membership changes.
 - [OAuth SSO](oauth-sso.md) covers Feishu and Lark browser authorization,
   DPoP-bound device authorization and token refresh, and user identity lookup.
 - [Marketplace ClientAssertion authentication](marketplace-client-assertion.md)
