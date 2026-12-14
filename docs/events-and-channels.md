@@ -75,6 +75,50 @@ protocol-owned headers such as `Host`, `Upgrade`, and `Sec-WebSocket-*` are
 rejected. These settings are for trusted application configuration and should
 not be populated directly from end-user input.
 
+## Connect with a tenant access token
+
+Use an external token provider when the configured domain supports
+`POST /callback/ws/v2/endpoint`. The provider supplies a current tenant access
+token before each endpoint request, including reconnects. It owns caching and
+refresh. The token authenticates the HTTP endpoint request, and the returned
+gateway URL is used for the WebSocket handshake.
+
+```rust,no_run
+use std::{future::Future, pin::Pin, sync::Arc};
+
+use larksuite_oapi_sdk_rs::ws::TenantAccessTokenProvider;
+use larksuite_oapi_sdk_rs::{EventDispatcher, LarkClient, LarkError};
+
+struct EnvTokenProvider;
+
+impl TenantAccessTokenProvider for EnvTokenProvider {
+    fn retrieve_token(&self) -> Pin<Box<dyn Future<Output = Result<String, LarkError>> + Send + '_>> {
+        Box::pin(async {
+            std::env::var("LARK_TENANT_ACCESS_TOKEN")
+                .map_err(|_| LarkError::Token("tenant access token is unavailable".into()))
+        })
+    }
+}
+
+# async fn run(dispatcher: EventDispatcher) -> Result<(), LarkError> {
+let client = LarkClient::builder("APP_ID", "").build()?;
+client
+    .ws_client(dispatcher)
+    .tenant_access_token_provider(Arc::new(EnvTokenProvider))
+    .start()
+    .await?;
+# Ok(())
+# }
+```
+
+The environment variable illustrates the provider API. In a long-running
+deployment, read the current token from the credential service used by your
+application. The token value is the raw string without the `Bearer ` prefix.
+ClientAssertion and trusted-user channel tags require the legacy bootstrap
+mode.
+
+[Go SDK WebSocket tenant token contract](https://github.com/larksuite/oapi-sdk-go/pull/256)
+
 ## HTTP webhook authentication and credential rotation
 
 When `EventDispatcher` has a nonempty verification token and no encrypt key,
