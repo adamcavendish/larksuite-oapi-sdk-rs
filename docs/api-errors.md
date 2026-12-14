@@ -33,7 +33,9 @@ use the error handling described below.
 HTTP debug logs omit request and response bodies for user approval submissions,
 calendar event card searches and share links, personal profile queries, Drive
 quota details, file title updates, new comments, Mindnote node reads and edits,
-Task agent writes, and [Base v3 schema reads](base-v3-schema.md). SDK logs use
+Task agent writes, [Base v3 schema reads](base-v3-schema.md) and the
+[Base v3 record](base-v3-records.md) methods `batch_get`, `list_history`,
+`create`, `update`, `batch_create`, `batch_update` and `batch_delete`. SDK logs use
 path templates for the Calendar, Profile, Drive, Mindnote and Base routes listed
 here to protect path IDs, names and document tokens.
 These protections also apply to raw requests, including paths with literal
