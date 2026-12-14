@@ -13,7 +13,8 @@ use std::time::Duration;
 use common::{http_response, http_response_with_headers, mock_server_with_requests};
 use larksuite_oapi_sdk_rs::ws::TenantAccessTokenProvider;
 use larksuite_oapi_sdk_rs::{
-    ClientAssertionProvider, EventDispatcher, LarkClient, LarkError, Token,
+    ClientAssertionProvider, CodeError, CodeErrorInfo, EventDispatcher, LarkClient, LarkError,
+    Token,
 };
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot};
@@ -91,7 +92,7 @@ async fn tenant_token_bootstrap_rotates_on_reconnect_and_keeps_headers_separate(
         .ws_client(EventDispatcher::new("", ""))
         .tenant_access_token_provider(Arc::new(Provider(move || {
             let call = provider_calls.fetch_add(1, Ordering::Relaxed) + 1;
-            ready(Ok(format!("tenant-token-{call}")))
+            ready(Ok(format!("Tenant-Token-{call}")))
         })))
         .headers(HashMap::from([
             ("Authorization".into(), "caller-value".into()),
@@ -133,16 +134,17 @@ async fn tenant_token_bootstrap_rotates_on_reconnect_and_keeps_headers_separate(
             "POST /mapped/callback/ws/v2/endpoint HTTP/1.1"
         );
         assert_eq!(body, "{}");
-        let headers = headers.to_ascii_lowercase();
         let authorization: Vec<_> = headers
             .lines()
-            .filter_map(|line| line.strip_prefix("authorization:"))
-            .map(str::trim)
+            .filter_map(|line| line.split_once(':'))
+            .filter(|(name, _)| name.eq_ignore_ascii_case("authorization"))
+            .map(|(_, value)| value.trim())
             .collect();
         assert_eq!(
             authorization,
-            [format!("bearer tenant-token-{}", index + 1)]
+            [format!("Bearer Tenant-Token-{}", index + 1)]
         );
+        let headers = headers.to_ascii_lowercase();
         assert!(headers.lines().any(|line| line == "x-bootstrap: bootstrap"));
         assert!(!headers.contains("x-handshake:"));
     }
@@ -224,8 +226,105 @@ async fn closing_websocket_cancels_pending_tenant_token_retrieval() {
     timeout(Duration::from_secs(2), control.close_and_wait())
         .await
         .unwrap();
+    assert_eq!(
+        entered.try_recv(),
+        Err(mpsc::error::TryRecvError::Disconnected)
+    );
     running.await.unwrap().unwrap();
-    assert_eq!(entered.recv().await, None);
+    assert!(requests.lock().unwrap().is_empty());
+    server.abort();
+}
+
+#[tokio::test]
+async fn dropping_start_releases_shutdown_waiters() {
+    let ws = LarkClient::builder("app-id", "")
+        .build()
+        .unwrap()
+        .ws_client(EventDispatcher::new("", ""))
+        .tenant_access_token_provider(Arc::new(Provider(pending)));
+    let control = ws.control();
+    let mut running = Box::pin(ws.start());
+    assert!(futures_util::poll!(&mut running).is_pending());
+    let mut closing = Box::pin(control.close_and_wait());
+    assert!(futures_util::poll!(&mut closing).is_pending());
+    drop(running);
+    timeout(Duration::from_secs(2), closing).await.unwrap();
+}
+
+#[tokio::test]
+async fn invalid_gateway_does_not_replace_the_reconnect_policy() {
+    for url in [
+        "",
+        "relative?ticket=secret",
+        "https://example.com/ws",
+        "wss://user:secret@example.com/",
+        "wss://example.com/#secret",
+    ] {
+        let body = serde_json::json!({
+            "code": 0,
+            "data": { "URL": url, "ClientConfig": {} },
+        });
+        let (addr, server, _) = mock_server_with_requests(vec![http_response_with_headers(
+            200,
+            "X-Request-Id: bad-gateway\r\n",
+            &body.to_string(),
+        )])
+        .await;
+        let (error_tx, mut errors) = mpsc::unbounded_channel();
+        let ws = client(addr)
+            .ws_client(EventDispatcher::new("", ""))
+            .tenant_access_token_provider(Arc::new(Provider(|| ready(Ok("token".into())))))
+            .websocket_connector(|_| async { panic!("invalid gateway must not be dialed") })
+            .on_error(move |error| error_tx.send(error.to_string()).unwrap());
+        let control = ws.control();
+        // Only the retry callback can end this run successfully.
+        let ws = ws.on_reconnecting(move || control.close());
+        timeout(Duration::from_secs(2), ws.start())
+            .await
+            .unwrap()
+            .unwrap();
+        let error = errors.try_recv().unwrap();
+        assert!(error.contains("HTTP 200") && error.contains("bad-gateway"));
+        assert!(!error.contains("secret"));
+        server.abort();
+    }
+}
+
+#[tokio::test]
+async fn provider_api_errors_keep_only_the_code_and_diagnostic_id() {
+    let (addr, server, requests) = mock_server_with_requests(vec![http_response(200, "{}")]).await;
+    let (tx, mut errors) = mpsc::unbounded_channel();
+    client(addr)
+        .ws_client(EventDispatcher::new("", ""))
+        .tenant_access_token_provider(Arc::new(Provider(|| {
+            ready(Err(CodeError {
+                code: 123,
+                msg: "provider-secret".into(),
+                error: Some(CodeErrorInfo {
+                    log_id: Some("provider-request".into()),
+                    message: Some("rendered-secret".into()),
+                    troubleshooter: Some("url-secret".into()),
+                    ..Default::default()
+                }),
+            }
+            .into()))
+        })))
+        .on_error(move |error| {
+            let LarkError::Api(api) = error else {
+                panic!("expected an API error")
+            };
+            assert_eq!(api.code, 123);
+            assert_eq!(
+                api.error.as_ref().unwrap().log_id.as_deref(),
+                Some("provider-request")
+            );
+            tx.send(format!("{error} {error:?}")).unwrap();
+        })
+        .auto_reconnect(false)
+        .start()
+        .await
+        .unwrap();
+    assert!(!errors.try_recv().unwrap().contains("secret"));
     assert!(requests.lock().unwrap().is_empty());
     server.abort();
 }
