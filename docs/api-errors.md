@@ -30,12 +30,13 @@ use the error handling described below.
 
 ## Sensitive requests
 
-Calendar event card searches and share links, personal profile queries,
-Drive quota details, file title updates and new comments use the same
-diagnostic protections as user approval submissions. HTTP debug logs omit
-both bodies. For these six Calendar, Profile and Drive routes, SDK logs use
-path templates to keep user, calendar, event and file IDs out of the logs.
-This applies to raw requests as well.
+HTTP debug logs omit request and response bodies for user approval submissions,
+calendar event card searches and share links, personal profile queries, Drive
+quota details, file title updates, new comments, Mindnote node reads and edits,
+and Task agent writes. SDK logs use path templates for the Calendar, Profile,
+Drive and Mindnote routes listed here to protect path IDs and document tokens.
+These protections also apply to raw requests, including paths with literal
+or percent-encoded dot segments.
 
 For sensitive requests, a typed response that fails JSON decoding returns
 `LarkError::Http` with a sanitized description, even on HTTP 2xx. When a

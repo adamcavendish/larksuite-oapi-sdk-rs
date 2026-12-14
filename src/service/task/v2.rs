@@ -6,6 +6,9 @@ use crate::error::LarkError;
 use crate::req::{FormDataField, RequestOption};
 use crate::service::common::{PageQuery, RestRequest};
 
+mod agent;
+pub use agent::*;
+
 // ── Domain types ──────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

@@ -74,6 +74,10 @@ examples, features, and coverage.
   resolution without implicit download or export.
 - [Drive files and storage](drive-files.md) covers renaming files, posting
   comments and reading the current user's storage limits.
+- [Mindnote nodes](mindnote-nodes.md) covers listing nodes, creating children
+  and editing selected fields in an existing Mindnote.
+- [Task agents](task-agents.md) covers registration, profile updates and
+  appending task execution records with tenant credentials.
 - [Docs AI document content](docs-ai.md) covers modern Docx content fetches,
   updates, and version-history operations with user or bot credentials.
 - [Slides AI presentation content](slides-ai.md) covers XML presentation,
