@@ -14,6 +14,8 @@ pub(crate) enum SensitiveResource {
     DriveTitle,
     DriveComment,
     DriveQuota,
+    MindnoteNodes,
+    TaskAgent,
     Collaborator,
     AutomationTrigger,
     OpenApiKey,
@@ -26,17 +28,25 @@ pub(crate) enum SensitiveResource {
 impl SensitiveResource {
     /// Raw and compatibility calls can reach the same routes as typed resources.
     pub(super) fn for_request(config: &Config, req: &ApiReq) -> Option<Self> {
-        // Keep the logical resource identity even when a resolver replaces the entire path.
         let classify = |path: &str| Self::from_path(path, &req.http_method);
-        classify(&req.api_path).or_else(|| {
-            // Raw callers may divide "/open-apis/" between the base URL and path.
-            // Ordinary SDK paths already contain the complete route.
-            if !req.api_path.starts_with("/open-apis/") || !req.path_params.0.is_empty() {
-                classify(&super::build_url(config, req))
-            } else {
-                None
-            }
-        })
+        // Ordinary SDK route templates need neither substitution nor URL normalization.
+        if req.api_path.starts_with("/open-apis/")
+            && req.path_params.0.is_empty()
+            && req
+                .api_path
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b':' | b'_' | b'-'))
+        {
+            return classify(&req.api_path);
+        }
+
+        // Classify the complete logical URL before tracing or gateway rewrites.
+        // URL parsing resolves dot segments, including percent-encoded ones.
+        let logical = super::build_url(config, req);
+        crate::url_resolver::sanitized_url(&logical)
+            .and_then(|url| classify(url.path()))
+            .or_else(|| classify(&req.api_path))
+            .or_else(|| classify(&logical))
     }
 
     pub(super) fn from_path(path: &str, method: &http::Method) -> Option<Self> {
@@ -46,7 +56,21 @@ impl SensitiveResource {
         match route {
             "approval/v4/instances/initiate" => return Some(Self::ApprovalInitiation),
             "profile/v2/user_profiles/batch_query" => return Some(Self::UserProfiles),
+            "task/v2/agent/register_agent"
+            | "task/v2/agent/update_agent_profile"
+            | "task/v2/agent_task_step_info/append_task_steps"
+                if method == http::Method::POST =>
+            {
+                return Some(Self::TaskAgent);
+            }
             _ => {}
+        }
+        if let Some((_, "nodes")) = route
+            .strip_prefix("mindnote/v1/mindnotes/")
+            .and_then(|path| path.split_once('/'))
+            && matches!(*method, http::Method::GET | http::Method::POST)
+        {
+            return Some(Self::MindnoteNodes);
         }
         if let Some(calendar) = route.strip_prefix("calendar/v4/calendars/")
             && method == http::Method::POST
@@ -94,6 +118,7 @@ impl SensitiveResource {
             Self::DriveTitle => Some("/open-apis/drive/v1/files/:file_token"),
             Self::DriveComment => Some("/open-apis/drive/v1/files/:file_token/new_comments"),
             Self::DriveQuota => Some("/open-apis/drive/v2/quota_details/:quota_detail_id"),
+            Self::MindnoteNodes => Some("/open-apis/mindnote/v1/mindnotes/:mindnote_id/nodes"),
             _ => None,
         }
     }
@@ -106,6 +131,8 @@ impl SensitiveResource {
             Self::DriveTitle => "Drive file title",
             Self::DriveComment => "Drive comment",
             Self::DriveQuota => "Drive quota",
+            Self::MindnoteNodes => "Mindnote nodes",
+            Self::TaskAgent => "Task agent",
             Self::Collaborator => "Spark collaborator",
             Self::AutomationTrigger => "Spark automation trigger",
             Self::OpenApiKey => "Spark OpenAPI key",

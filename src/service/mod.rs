@@ -41,6 +41,7 @@ pub mod lingo;
 pub mod mail;
 pub mod mdm;
 pub mod meeting_room;
+pub mod mindnote;
 pub mod minutes;
 pub mod moments;
 pub mod okr;

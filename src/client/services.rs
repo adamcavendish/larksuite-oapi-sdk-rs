@@ -44,6 +44,7 @@ impl LarkClient {
     service_accessor!(baike, baike, v1, V1);
     service_accessor!(lingo, lingo, v1, V1);
     service_accessor!(mail, mail, v1, V1);
+    service_accessor!(mindnote, mindnote, v1, V1);
     service_accessor!(minutes, minutes, v1, V1);
     service_accessor!(okr, okr, v1, V1);
     service_accessor!(okr_v2, okr, v2, V2);
