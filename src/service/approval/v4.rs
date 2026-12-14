@@ -6,7 +6,9 @@ use crate::error::LarkError;
 use crate::req::RequestOption;
 use crate::service::common::{EmptyResp, PageQuery, RestRequest};
 
+mod initiate;
 mod launchable;
+pub use initiate::*;
 pub use launchable::*;
 
 // ── Domain types ──

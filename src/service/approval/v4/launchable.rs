@@ -1,11 +1,10 @@
-use http::header::AUTHORIZATION;
 use serde::{Deserialize, Serialize};
 
 use super::ApprovalDefinitionResource;
 use crate::constants::AccessTokenType;
 use crate::error::LarkError;
 use crate::req::RequestOption;
-use crate::service::common::{PageQuery, RestRequest};
+use crate::service::common::{PageQuery, RestRequest, validate_path_id, validate_user_json};
 
 /// Filters for the approval definitions the current user can initiate.
 #[derive(Debug, Clone, Copy, Default)]
@@ -160,7 +159,7 @@ impl ApprovalDefinitionResource<'_> {
         query: &SearchLaunchableApprovalsQuery<'_>,
         option: &RequestOption,
     ) -> Result<SearchLaunchableApprovalsResp, LarkError> {
-        self.validate_user_read(option)?;
+        validate_user_json(self.config, option)?;
         RestRequest::new(
             self.config,
             http::Method::POST,
@@ -207,10 +206,8 @@ impl ApprovalDefinitionResource<'_> {
         locale: Option<&str>,
         option: &RequestOption,
     ) -> Result<GetApprovalDetailResp, LarkError> {
-        self.validate_user_read(option)?;
-        if matches!(approval_code.trim(), "" | "." | "..") {
-            return Err(LarkError::IllegalParam("invalid approval_code".into()));
-        }
+        validate_user_json(self.config, option)?;
+        validate_path_id("approval_code", approval_code)?;
         RestRequest::new(
             self.config,
             http::Method::GET,
@@ -222,35 +219,5 @@ impl ApprovalDefinitionResource<'_> {
         .query("locale", locale)
         .send_response::<ApprovalDetail, GetApprovalDetailResp>()
         .await
-    }
-
-    fn validate_user_read(&self, option: &RequestOption) -> Result<(), LarkError> {
-        if option
-            .user_access_token
-            .as_deref()
-            .is_none_or(|token| token.trim().is_empty())
-        {
-            return Err(LarkError::IllegalParam(
-                "Launchable approvals require a user access token".into(),
-            ));
-        }
-        // The transport applies custom headers after the selected bearer token.
-        if self.config.default_headers().contains_key(AUTHORIZATION)
-            || option
-                .headers
-                .as_ref()
-                .is_some_and(|h| h.contains_key(AUTHORIZATION))
-        {
-            return Err(LarkError::IllegalParam(
-                "Authorization cannot override the approval user token".into(),
-            ));
-        }
-        // Download mode skips JSON decoding, including the platform error code.
-        if option.file_download {
-            return Err(LarkError::IllegalParam(
-                "Approval definitions do not support file_download".into(),
-            ));
-        }
-        Ok(())
     }
 }

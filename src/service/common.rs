@@ -11,6 +11,52 @@ use crate::transport::{self, ReplayPolicy, RequestPolicy, SensitiveResource};
 
 type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
+/// Custom authorization would override the selected token, and download mode
+/// would skip decoding the platform's JSON error envelope.
+pub(crate) fn validate_json_options(
+    config: &Config,
+    option: &RequestOption,
+) -> Result<(), LarkError> {
+    if config
+        .default_headers()
+        .contains_key(http::header::AUTHORIZATION)
+        || option
+            .headers
+            .as_ref()
+            .is_some_and(|h| h.contains_key(http::header::AUTHORIZATION))
+    {
+        return Err(LarkError::IllegalParam(
+            "Authorization cannot override the selected access token".into(),
+        ));
+    }
+    if option.file_download {
+        return Err(LarkError::IllegalParam(
+            "JSON responses do not support file_download".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_user_json(config: &Config, option: &RequestOption) -> Result<(), LarkError> {
+    if option
+        .user_access_token
+        .as_deref()
+        .is_none_or(|token| token.trim().is_empty())
+    {
+        return Err(LarkError::IllegalParam(
+            "a user access token is required".into(),
+        ));
+    }
+    validate_json_options(config, option)
+}
+
+pub(crate) fn validate_path_id(name: &str, value: &str) -> Result<(), LarkError> {
+    if matches!(value.trim(), "" | "." | "..") {
+        return Err(LarkError::IllegalParam(format!("invalid {name}")));
+    }
+    Ok(())
+}
+
 pub(crate) trait QueryValue {
     fn set_query(self, req: &mut ApiReq, key: &str);
 }

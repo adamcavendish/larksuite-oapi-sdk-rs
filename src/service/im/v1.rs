@@ -10,7 +10,13 @@ use crate::service::common::{
     impl_page_iterator_controls,
 };
 
+mod chat_preferences;
+mod discovery;
+mod feed_groups;
 mod join_requests;
+pub use chat_preferences::*;
+pub use discovery::*;
+pub use feed_groups::*;
 pub use join_requests::*;
 
 // ── Domain types ──

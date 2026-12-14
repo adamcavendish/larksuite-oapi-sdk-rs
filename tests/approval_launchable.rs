@@ -1,16 +1,24 @@
 mod common;
 
 use std::net::SocketAddr;
+use std::sync::Mutex;
 
-use common::{http_response, mock_server_with_requests};
-use larksuite_oapi_sdk_rs::service::approval::SearchLaunchableApprovalsQuery;
+use common::{http_response, http_response_with_headers, mock_server_with_requests};
+use larksuite_oapi_sdk_rs::service::approval::{
+    ApprovalNodeUsers, CreateInstanceReqBody, InitiateInstanceReqBody,
+    SearchLaunchableApprovalsQuery,
+};
 use larksuite_oapi_sdk_rs::service::common::PageQuery;
-use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+use larksuite_oapi_sdk_rs::{
+    AccessTokenType, ApiReq, LarkClient, LarkError, ReqBody, RequestOption,
+};
 use serde_json::{Value, json};
+use tracing_subscriber::fmt::MakeWriter;
 
 fn client_for(addr: SocketAddr) -> LarkClient {
     LarkClient::builder("app", "secret")
         .base_url(format!("http://{addr}"))
+        .max_retries(3)
         .build()
         .unwrap()
 }
@@ -208,7 +216,7 @@ async fn detail_preserves_the_form_snapshot_and_approver_constraints() {
 }
 
 #[tokio::test]
-async fn user_reads_reject_invalid_options_before_sending() {
+async fn user_approvals_reject_invalid_options_before_sending() {
     let (addr, server, requests) =
         mock_server_with_requests(vec![http_response(200, r#"{"code":0}"#)]).await;
     let client = client_for(addr);
@@ -249,6 +257,14 @@ async fn user_reads_reject_invalid_options_before_sending() {
         ));
         assert!(matches!(
             definitions.get_detail("abc", None, &option).await,
+            Err(LarkError::IllegalParam(_))
+        ));
+        assert!(matches!(
+            client
+                .approval()
+                .instance
+                .initiate(&InitiateInstanceReqBody::new("abc"), &option)
+                .await,
             Err(LarkError::IllegalParam(_))
         ));
     }
@@ -334,5 +350,228 @@ async fn tenant_get_keeps_its_original_route_and_structured_form() {
     assert_eq!(requests.len(), 1);
     assert!(requests[0].starts_with("GET /open-apis/approval/v4/approvals/a1 HTTP/1.1\r\n"));
     assert!(requests[0].contains("authorization: Bearer approval-tenant"));
+    server.abort();
+}
+
+#[tokio::test]
+async fn initiate_encodes_filled_controls_once_and_keeps_node_assignments() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        http_response(
+            200,
+            r#"{"code":0,"data":{"instance_code":"i1","instance_link":"https://example.org/i1"}}"#,
+        ),
+        http_response(200, r#"{"code":0,"data":{"instance_code":"i2"}}"#),
+    ])
+    .await;
+    let client = client_for(addr);
+    let instances = client.approval().instance;
+    let controls = [
+        json!({"id":"reason","type":"input","value":"出差\n\"上海\""}),
+        json!({"id":"cost","type":"amount","value":125.5,"currency":"CNY"}),
+        json!({"id":"rows","type":"fieldList","value":[[{"id":"c1","type":"number","value":2}]]}),
+    ];
+    let approvers = [ApprovalNodeUsers::new("manager", &["ou_a", "ou_b"])];
+    let cc = [ApprovalNodeUsers::new("n2", &["ou_c"])];
+    let body = InitiateInstanceReqBody::new("a1")
+        .form(&controls)
+        .unwrap()
+        .node_approver_list(&approvers)
+        .node_cc_list(&cc)
+        .uuid("Unique-1");
+    let data = instances
+        .initiate(&body, &user())
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    assert_eq!(data.instance_code.as_deref(), Some("i1"));
+    assert_eq!(
+        data.instance_link.as_deref(),
+        Some("https://example.org/i1")
+    );
+    let minimal = instances
+        .initiate(&InitiateInstanceReqBody::new("a2"), &user())
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    assert_eq!(minimal.instance_link, None);
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    let target = "POST /open-apis/approval/v4/instances/initiate";
+    let full = assert_user_request(&requests[0], target);
+    assert_eq!(
+        serde_json::from_str::<Value>(full).unwrap(),
+        json!({
+            "approval_code":"a1",
+            "form":serde_json::to_string(&controls).unwrap(),
+            "node_approver_list":[{"key":"manager","value":["ou_a","ou_b"]}],
+            "node_cc_list":[{"key":"n2","value":["ou_c"]}],
+            "uuid":"Unique-1"
+        })
+    );
+    let minimal = assert_user_request(&requests[1], target);
+    assert_eq!(
+        serde_json::from_str::<Value>(minimal).unwrap(),
+        json!({"approval_code":"a2"})
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn initiate_keeps_submissions_and_instance_links_out_of_diagnostics() {
+    static LOGS: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+    let _guard = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(|| LOGS.make_writer())
+            .finish(),
+    );
+    let link = "https://example.org/private-instance";
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        http_response(
+            200,
+            &json!({"code":0,"data":{"instance_link":link}}).to_string(),
+        ),
+        http_response_with_headers(
+            200,
+            "Content-Type: application/json\r\nX-Tt-Logid: submit-id\r\n",
+            r#"{"code":60012,"msg":"private-note","error":{"message":"private-attachment"}}"#,
+        ),
+        http_response(
+            200,
+            r#"{"code":0,"data":{"instance_link":{"private":"private-link"}}}"#,
+        ),
+        http_response(200, r#"{"code":0,"data":{"instance_code":"private-raw"}}"#),
+    ])
+    .await;
+    let client = LarkClient::builder("app", "secret")
+        .base_url(format!("http://{addr}"))
+        .log_req_at_debug()
+        .build()
+        .unwrap();
+    let body = InitiateInstanceReqBody::new("private-code")
+        .form(&[
+            json!({"id":"reason","type":"input","value":"private-note"}),
+            json!({"id":"file","type":"attachmentV2","value":["private-attachment"]}),
+        ])
+        .unwrap()
+        .uuid("private-uuid");
+    let instances = client.approval().instance;
+    let result = instances.initiate(&body, &user()).await.unwrap();
+    assert_eq!(result.data.unwrap().instance_link.as_deref(), Some(link));
+    let duplicate = instances.initiate(&body, &user()).await.unwrap_err();
+    let malformed = instances.initiate(&body, &user()).await.unwrap_err();
+
+    let mut req = ApiReq::new(
+        http::Method::POST,
+        "/open-apis/approval/v4/instances/initiate?locale=en-US",
+    );
+    req.body = Some(ReqBody::json(&body).unwrap());
+    let raw = client
+        .raw_request_with_token(req, AccessTokenType::User, &user())
+        .await
+        .unwrap();
+    assert!(String::from_utf8_lossy(&raw.raw_body).contains("private-raw"));
+
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 4);
+    assert!(
+        requests
+            .iter()
+            .all(|r| r.contains("private-note") && r.contains("private-attachment"))
+    );
+    let captured = LOGS.lock().unwrap();
+    let logs = String::from_utf8_lossy(&captured);
+    let url = format!("url=http://{addr}/open-apis/approval/v4/instances/initiate");
+    assert!(
+        logs.lines()
+            .any(|line| line.contains(&url) && line.contains("lark.request method="))
+    );
+    assert!(
+        logs.lines()
+            .any(|line| line.contains(&url) && line.contains("lark.response status="))
+    );
+    assert!(
+        !logs.contains("private-"),
+        "approval payload appeared in tracing output"
+    );
+    assert!(!format!("{duplicate:?} {malformed:?}").contains("private-"));
+    let LarkError::Api(error) = duplicate else {
+        panic!("expected a duplicate UUID error")
+    };
+    assert_eq!(error.code, 60012);
+    assert_eq!(error.error.unwrap().log_id.as_deref(), Some("submit-id"));
+    server.abort();
+}
+
+#[tokio::test]
+async fn initiate_preserves_uuid_conflict_and_never_replays_a_submission() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        http_response(504, ""),
+        http_response_with_headers(307, "Location: /unexpected-replay\r\n", ""),
+        http_response(200, r#"{"code":60012,"msg":"duplicate","data":"conflict"}"#),
+        http_response(200, r#"{"code":0}"#),
+    ])
+    .await;
+    let client = client_for(addr);
+    let instances = client.approval().instance;
+    let body = InitiateInstanceReqBody::new("a1");
+    assert!(matches!(
+        instances
+            .initiate(&InitiateInstanceReqBody::new(" "), &user())
+            .await,
+        Err(LarkError::IllegalParam(_))
+    ));
+    assert!(matches!(
+        instances.initiate(&body.clone().uuid("A"), &user()).await,
+        Err(LarkError::ServerTimeout(_))
+    ));
+    assert!(
+        matches!(instances.initiate(&body, &user()).await, Err(LarkError::Http(aioduct::Error::Status(code))) if code == 307)
+    );
+    assert!(
+        matches!(instances.initiate(&body.uuid("a"), &user()).await, Err(LarkError::Api(err)) if err.code == 60012)
+    );
+    assert_eq!(requests.lock().unwrap().len(), 3);
+    server.abort();
+}
+
+#[tokio::test]
+async fn tenant_instance_create_keeps_the_initiator_and_original_path() {
+    let (addr, server, requests) = mock_server_with_requests(vec![http_response(
+        200,
+        r#"{"code":0,"data":{"instance_code":"tenant-1"}}"#,
+    )])
+    .await;
+    let body = CreateInstanceReqBody {
+        approval_code: Some("a1".into()),
+        open_id: Some("ou_1".into()),
+        ..Default::default()
+    };
+    let option = RequestOption {
+        tenant_access_token: Some("tenant".into()),
+        ..Default::default()
+    };
+    let client = client_for(addr);
+    client
+        .approval()
+        .instance
+        .create(&body, Some("open_id"), &option)
+        .await
+        .unwrap();
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    let (headers, body) = requests[0].split_once("\r\n\r\n").unwrap();
+    assert!(
+        headers
+            .starts_with("POST /open-apis/approval/v4/instances?user_id_type=open_id HTTP/1.1\r\n")
+    );
+    assert!(headers.contains("authorization: Bearer tenant"));
+    assert_eq!(
+        serde_json::from_str::<Value>(body).unwrap(),
+        json!({"approval_code":"a1","open_id":"ou_1"})
+    );
     server.abort();
 }

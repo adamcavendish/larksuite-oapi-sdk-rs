@@ -7,6 +7,7 @@ use crate::resp::{ApiResp, CodeError, CodeErrorInfo};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SensitiveResource {
+    ApprovalInitiation,
     Collaborator,
     AutomationTrigger,
     OpenApiKey,
@@ -31,6 +32,13 @@ impl SensitiveResource {
 
     pub(super) fn from_path(path: &str) -> Option<Self> {
         let path = path.split(['?', '#']).next()?;
+        // The submitted form is JSON inside a string, opaque to key-based redaction.
+        if path
+            .trim_end_matches('/')
+            .ends_with("/open-apis/approval/v4/instances/initiate")
+        {
+            return Some(Self::ApprovalInitiation);
+        }
         let (_, app) = path.rsplit_once("/open-apis/spark/v1/apps/")?;
         let (_, route) = app.split_once('/')?;
         match route.split('/').next()? {
@@ -44,6 +52,7 @@ impl SensitiveResource {
 
     pub(crate) fn name(self) -> &'static str {
         match self {
+            Self::ApprovalInitiation => "Approval initiation",
             Self::Collaborator => "Spark collaborator",
             Self::AutomationTrigger => "Spark automation trigger",
             Self::OpenApiKey => "Spark OpenAPI key",
