@@ -343,3 +343,35 @@ Verify the database state before submitting the same SQL again. The raw result
 string is available in `data.result`. In a structured result, check for
 `ERROR` entries even when the API accepted the request. With
 `transactional(false)`, earlier statements may already have changed the database.
+
+## Read database schema changes
+
+Use `client.spark().app.list_ddl_changes` with a user access token that has
+`spark:app:read`. Set `env` to `dev` or `online` to select a database, or omit it
+to let Spark choose. The page size defaults to 20. Optional `since` and `until`
+filters use RFC 3339 timestamps. An exact `change_id` lookup returns an empty
+page when no change matches.
+
+```rust,no_run
+# use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+use larksuite_oapi_sdk_rs::service::spark::v1::SparkDdlChangeQuery;
+# async fn run(client: &LarkClient, option: &RequestOption) -> Result<(), LarkError> {
+let app = client.spark().app;
+let query = SparkDdlChangeQuery::new("app_id").env("dev").table("orders");
+if let Some(page) = app.list_ddl_changes(&query, option).await?.data {
+    for change in &page.items {
+        println!("{:?} {:?}", change.changed_at, change.change_type);
+    }
+    if let Some(cursor) = page.next_page_token() {
+        let next_query = query.page_token(cursor);
+        let _next_page = app.list_ddl_changes(&next_query, option).await?;
+    }
+}
+# Ok(())
+# }
+```
+
+The response preserves the original DDL statement and distinguishes operator
+identities from plain text. Transport debug logs omit the response body.
+
+[Official CLI DDL history contract](https://github.com/larksuite/cli/pull/1596)

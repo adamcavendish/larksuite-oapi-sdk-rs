@@ -11,6 +11,7 @@ pub(crate) enum SensitiveResource {
     AutomationTrigger,
     OpenApiKey,
     SqlCommands,
+    DdlChanges,
 }
 
 impl SensitiveResource {
@@ -34,6 +35,7 @@ impl SensitiveResource {
             "members" | "member-settings" => Some(Self::Collaborator),
             "triggers" => Some(Self::AutomationTrigger),
             "oapi_apikeys" => Some(Self::OpenApiKey),
+            "db" if route == "db/changelog_list" => Some(Self::DdlChanges),
             _ => None,
         }
     }
@@ -44,6 +46,7 @@ impl SensitiveResource {
             Self::AutomationTrigger => "Spark automation trigger",
             Self::OpenApiKey => "Spark OpenAPI key",
             Self::SqlCommands => "Spark SQL",
+            Self::DdlChanges => "Spark DDL history",
         }
     }
 
