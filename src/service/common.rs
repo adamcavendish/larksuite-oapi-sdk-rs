@@ -633,6 +633,8 @@ mod tests {
             ("member-settings", Some(SensitiveResource::Collaborator)),
             ("triggers/:name", Some(SensitiveResource::AutomationTrigger)),
             ("oapi_apikeys/:id", Some(SensitiveResource::OpenApiKey)),
+            ("db/changelog_list", Some(SensitiveResource::DdlChanges)),
+            ("db/audit_list", None),
             ("triggers-history", None),
             ("memberships", None),
             ("releases?next=/open-apis/spark/v1/apps/app/members", None),
