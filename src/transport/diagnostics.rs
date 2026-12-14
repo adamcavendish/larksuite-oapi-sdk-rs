@@ -17,6 +17,7 @@ pub(crate) enum SensitiveResource {
     MindnoteNodes,
     TaskAgent,
     BaseSchema(&'static str),
+    BaseRecords(&'static str),
     Collaborator,
     AutomationTrigger,
     OpenApiKey,
@@ -28,9 +29,54 @@ pub(crate) enum SensitiveResource {
 
 // A raw reference can itself be named "open-apis". Locate the entire Base
 // prefix before interpreting individual table, field or view names.
-fn base_schema_template(path: &str) -> Option<&'static str> {
+fn base_resource(path: &str, method: &http::Method) -> Option<SensitiveResource> {
     let (_, tail) = path.rsplit_once("/open-apis/base/v3/bases/")?;
-    let mut segments = tail.trim_end_matches('/').split('/');
+    let tail = tail.trim_end_matches('/');
+    if method == http::Method::GET {
+        if tail
+            .split_once('/')
+            .is_some_and(|(_, rest)| rest == "record_history")
+        {
+            return Some(SensitiveResource::BaseRecords(
+                "/open-apis/base/v3/bases/:base_token/record_history",
+            ));
+        }
+        return base_schema_template(tail).map(SensitiveResource::BaseSchema);
+    }
+
+    let mut segments = tail.split('/');
+    let _base = segments.next()?;
+    if segments.next()? != "tables" {
+        return None;
+    }
+    let _table = segments.next()?;
+    if segments.next()? != "records" {
+        return None;
+    }
+    // Only match the new record operations. Search and share links have
+    // their own error contracts, even though they also use POST.
+    macro_rules! record_path {
+        ($suffix:literal) => {
+            concat!(
+                "/open-apis/base/v3/bases/:base_token/tables/:table_id/records",
+                $suffix
+            )
+        };
+    }
+    let template = match (method, segments.next(), segments.next()) {
+        (&http::Method::POST, None, None) => record_path!(""),
+        (&http::Method::PATCH, Some(_), None) => record_path!("/:record_id"),
+        (&http::Method::POST, Some("batch_get"), None) => record_path!("/batch_get"),
+        (&http::Method::POST, Some("batch_create"), None) => record_path!("/batch_create"),
+        (&http::Method::POST, Some("batch_update"), None) => record_path!("/batch_update"),
+        (&http::Method::POST, Some("batch_delete"), None) => record_path!("/batch_delete"),
+        _ => return None,
+    };
+    Some(SensitiveResource::BaseRecords(template))
+}
+
+fn base_schema_template(tail: &str) -> Option<&'static str> {
+    let mut segments = tail.split('/');
     match (segments.next()?, segments.next()) {
         ("" | "templates", None) => return None,
         (_, None) => return Some("/open-apis/base/v3/bases/:base_token"),
@@ -111,10 +157,8 @@ impl SensitiveResource {
 
     pub(super) fn from_path(path: &str, method: &http::Method) -> Option<Self> {
         let path = path.split(['?', '#']).next()?;
-        if method == http::Method::GET
-            && let Some(template) = base_schema_template(path)
-        {
-            return Some(Self::BaseSchema(template));
+        if let Some(resource) = base_resource(path, method) {
+            return Some(resource);
         }
         let (_, raw_route) = path.rsplit_once("/open-apis/")?;
         let route = raw_route.trim_end_matches('/');
@@ -184,7 +228,7 @@ impl SensitiveResource {
             Self::DriveComment => Some("/open-apis/drive/v1/files/:file_token/new_comments"),
             Self::DriveQuota => Some("/open-apis/drive/v2/quota_details/:quota_detail_id"),
             Self::MindnoteNodes => Some("/open-apis/mindnote/v1/mindnotes/:mindnote_id/nodes"),
-            Self::BaseSchema(template) => Some(template),
+            Self::BaseSchema(template) | Self::BaseRecords(template) => Some(template),
             _ => None,
         }
     }
@@ -200,6 +244,7 @@ impl SensitiveResource {
             Self::MindnoteNodes => "Mindnote nodes",
             Self::TaskAgent => "Task agent",
             Self::BaseSchema(_) => "Base schema",
+            Self::BaseRecords(_) => "Base records",
             Self::Collaborator => "Spark collaborator",
             Self::AutomationTrigger => "Spark automation trigger",
             Self::OpenApiKey => "Spark OpenAPI key",
@@ -211,7 +256,7 @@ impl SensitiveResource {
     }
 
     pub(super) fn gateway_diagnostics(self, method: &http::Method) -> bool {
-        self == Self::Collaborator || method == http::Method::GET
+        matches!(self, Self::Collaborator | Self::BaseRecords(_)) || method == http::Method::GET
     }
 
     pub(super) fn decode_redirect(self) -> bool {

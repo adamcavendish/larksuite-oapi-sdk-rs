@@ -6,7 +6,9 @@ use crate::error::LarkError;
 use crate::req::RequestOption;
 use crate::service::common::{JsonResp, PageQuery, RestRequest};
 
+mod records;
 mod schema;
+pub use records::*;
 pub use schema::*;
 
 pub type ListRecordResp = JsonResp;

@@ -25,6 +25,9 @@ mod guide_doctests {
     #[doc = include_str!("../docs/api-errors.md")]
     mod api_errors {}
 
+    #[doc = include_str!("../docs/base-v3-records.md")]
+    mod base_v3_records {}
+
     #[doc = include_str!("../docs/spark-apps.md")]
     mod spark_apps {}
 
