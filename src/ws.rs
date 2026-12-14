@@ -28,6 +28,7 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use futures_util::stream::FuturesUnordered;
 use futures_util::{SinkExt as _, StreamExt as _};
+use http::header::{AUTHORIZATION, HeaderValue};
 use prost::Message as ProstMessage;
 use tokio::sync::{Mutex, watch};
 use tokio::time::{sleep, timeout_at};
@@ -39,6 +40,8 @@ use crate::config::Config;
 use crate::constants::HEADER_X_TARGET_SERVICE;
 use crate::error::LarkError;
 use crate::event::EventDispatcher;
+use crate::resp::ApiResp;
+use crate::transport::SensitiveResource;
 
 // ── Protobuf wire types (matching proto/ws.proto) ──
 
@@ -487,6 +490,18 @@ type WsConnectResult = Result<
 type WsConnectFuture = Pin<Box<dyn Future<Output = WsConnectResult> + Send>>;
 type WsConnector = Arc<dyn Fn(String, HashMap<String, String>) -> WsConnectFuture + Send + Sync>;
 
+/// Supplies a current tenant access token for WebSocket endpoint discovery.
+///
+/// The provider owns caching and refresh. The client requests a token before
+/// each bootstrap, including reconnects, and may drop the pending future when
+/// the connection is closed.
+pub trait TenantAccessTokenProvider: Send + Sync {
+    /// Return the raw tenant access token without a `Bearer ` prefix.
+    fn retrieve_token(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<String, LarkError>> + Send + '_>>;
+}
+
 /// Controls a running trusted-user WebSocket channel.
 ///
 /// Obtain this handle from [`WsClient::control`] before moving the client into
@@ -616,6 +631,7 @@ pub struct WsClient {
     dispatcher: Arc<EventDispatcher>,
     domain: String,
     headers: HashMap<String, String>,
+    tenant_access_token_provider: Option<Arc<dyn TenantAccessTokenProvider>>,
     connection_host: Option<String>,
     connection_headers: HashMap<String, String>,
     channel_tag: Option<String>,
@@ -670,6 +686,7 @@ impl WsClient {
             dispatcher: Arc::new(dispatcher),
             domain,
             headers: HashMap::new(),
+            tenant_access_token_provider: None,
             connection_host: None,
             connection_headers: HashMap::new(),
             channel_tag: None,
@@ -761,6 +778,22 @@ impl WsClient {
     /// Mirrors the Go SDK's `WithHeaders` option.
     pub fn headers(mut self, headers: HashMap<String, String>) -> Self {
         self.headers = headers;
+        self
+    }
+
+    /// Authenticate endpoint discovery with an externally supplied tenant token.
+    ///
+    /// This mode uses `/callback/ws/v2/endpoint`, which must be available on the
+    /// configured domain. The provider supplies the bootstrap Authorization
+    /// header. The token is used only for endpoint discovery.
+    ///
+    /// ClientAssertion and trusted-user channel tags are incompatible with this
+    /// mode. The configured AppSecret is unused.
+    pub fn tenant_access_token_provider(
+        mut self,
+        provider: Arc<dyn TenantAccessTokenProvider>,
+    ) -> Self {
+        self.tenant_access_token_provider = Some(provider);
         self
     }
 
@@ -891,6 +924,19 @@ impl WsClient {
     }
 
     async fn run(&self) -> Result<(), LarkError> {
+        if self.tenant_access_token_provider.is_some() {
+            if self.config.client_assertion_provider.is_some() {
+                return Err(LarkError::IllegalParam(
+                    "WebSocket tenant token and ClientAssertion providers cannot be combined"
+                        .into(),
+                ));
+            }
+            if self.channel_tag.is_some() {
+                return Err(LarkError::IllegalParam(
+                    "WebSocket tenant token bootstrap does not support a channel tag".into(),
+                ));
+            }
+        }
         let mut consecutive_failures: u32 = 0;
         loop {
             if self.run_control.is_shutdown() {
@@ -1063,8 +1109,100 @@ impl WsClient {
 impl<'a> WsGateway<'a> {
     async fn endpoint(&self) -> Result<WsEndpoint, LarkError> {
         let base = self.client.domain.trim_end_matches('/');
-        let mut url = format!("{base}/callback/ws/endpoint");
+        let (url, body, target_service_header, authorization) = if let Some(provider) =
+            &self.client.tenant_access_token_provider
+        {
+            let token = provider.retrieve_token().await.map_err(|_| {
+                LarkError::Token("WebSocket tenant access token provider failed".into())
+            })?;
+            if token.is_empty() || token.bytes().any(|byte| byte.is_ascii_whitespace()) {
+                return Err(LarkError::Token(
+                    "invalid WebSocket tenant access token".into(),
+                ));
+            }
+            let mut authorization = HeaderValue::from_str(&format!("Bearer {token}"))
+                .map_err(|_| LarkError::Token("invalid WebSocket tenant access token".into()))?;
+            authorization.set_sensitive(true);
+            (
+                format!("{base}/callback/ws/v2/endpoint"),
+                serde_json::json!({}),
+                None,
+                Some(authorization),
+            )
+        } else {
+            let (url, body, target_service_header) = self.legacy_bootstrap(base).await?;
+            (url, body, target_service_header, None)
+        };
 
+        let url =
+            crate::url_resolver::resolve(self.client.config.platform_url_resolver.as_ref(), &url)?;
+        let mut req = self
+            .client
+            .config
+            .http_client
+            .post(&url)?
+            .header_str("locale", "zh")
+            .map_err(|e| LarkError::Event(format!("invalid locale header: {e}")))?;
+
+        for (key, value) in &self.client.headers {
+            if authorization.is_some() && key.eq_ignore_ascii_case(AUTHORIZATION.as_str()) {
+                continue;
+            }
+            req = req
+                .header_str(key, value)
+                .map_err(|e| LarkError::Event(format!("invalid header {key}: {e}")))?;
+        }
+        if let Some(ref aud) = target_service_header {
+            req = req
+                .header_str(HEADER_X_TARGET_SERVICE, aud)
+                .map_err(|e| LarkError::Event(format!("invalid target service header: {e}")))?;
+        }
+
+        let tenant_token = authorization.is_some();
+        if let Some(authorization) = authorization {
+            req = req.header(AUTHORIZATION, authorization);
+        }
+
+        let response = req
+            .json(&body)
+            .map_err(|e| LarkError::Event(format!("failed to serialize endpoint body: {e}")))?
+            .send()
+            .await;
+        let data = if tenant_token {
+            let response = response.map_err(|_| {
+                LarkError::Event("WebSocket tenant token bootstrap request failed".into())
+            })?;
+            Self::decode_tenant_token_endpoint(response).await?
+        } else {
+            let response = response.map_err(|e| LarkError::Http(e.into_error()))?;
+            let body: WsEndpointResp = response.json().await?;
+            if body.code != 0 {
+                return Err(LarkError::Event(format!(
+                    "ws endpoint returned code {}: {}",
+                    body.code,
+                    body.msg.unwrap_or_default()
+                )));
+            }
+            body.data
+                .ok_or_else(|| LarkError::Event("ws endpoint returned no data".to_string()))?
+        };
+        if let Some(ref config) = data.client_config {
+            self.client.apply_config(config);
+        }
+
+        let url = append_ws_query_params(&data.url, &self.client.websocket_query_params)?;
+        let service_id = ws_query_param(&url, QUERY_SERVICE_ID)
+            .and_then(|value| value.parse::<i32>().ok())
+            .unwrap_or(0);
+
+        Ok(WsEndpoint { url, service_id })
+    }
+
+    async fn legacy_bootstrap(
+        &self,
+        base: &str,
+    ) -> Result<(String, serde_json::Value, Option<String>), LarkError> {
+        let mut url = format!("{base}/callback/ws/endpoint");
         let mut body = serde_json::json!({
             "AppID": self.client.config.app_id,
             "AppSecret": self.client.config.app_secret,
@@ -1105,56 +1243,34 @@ impl<'a> WsGateway<'a> {
             ));
         }
 
-        let url =
-            crate::url_resolver::resolve(self.client.config.platform_url_resolver.as_ref(), &url)?;
-        let mut req = self
-            .client
-            .config
-            .http_client
-            .post(&url)?
-            .header_str("locale", "zh")
-            .map_err(|e| LarkError::Event(format!("invalid locale header: {e}")))?;
+        Ok((url, body, target_service_header))
+    }
 
-        for (key, value) in &self.client.headers {
-            req = req
-                .header_str(key, value)
-                .map_err(|e| LarkError::Event(format!("invalid header {key}: {e}")))?;
-        }
-        if let Some(ref aud) = target_service_header {
-            req = req
-                .header_str(HEADER_X_TARGET_SERVICE, aud)
-                .map_err(|e| LarkError::Event(format!("invalid target service header: {e}")))?;
-        }
-
-        let response = req
-            .json(&body)
-            .map_err(|e| LarkError::Event(format!("failed to serialize endpoint body: {e}")))?
-            .send()
+    async fn decode_tenant_token_endpoint(
+        response: aioduct::Response,
+    ) -> Result<WsEndpointData, LarkError> {
+        let resource = SensitiveResource::WsTenantToken;
+        let mut api_resp = ApiResp {
+            status_code: response.status().as_u16(),
+            header: response.headers().clone(),
+            raw_body: Vec::new(),
+        };
+        api_resp.raw_body = response
+            .bytes()
             .await
-            .map_err(|e| LarkError::Http(e.into_error()))?;
-        let body: WsEndpointResp = response.json().await?;
-
-        if body.code != 0 {
-            return Err(LarkError::Event(format!(
-                "ws endpoint returned code {}: {}",
-                body.code,
-                body.msg.unwrap_or_default()
-            )));
+            .map_err(|_| resource.body_error(&api_resp))?
+            .to_vec();
+        let raw = api_resp
+            .decode_json::<WsEndpointData>()
+            .map_err(|error| resource.redact_error(&api_resp, error))?;
+        if api_resp.status_code != 200 {
+            return Err(
+                api_resp.invalid_sensitive_response(resource.name(), "unexpected HTTP status")
+            );
         }
-
-        let data = body
-            .data
-            .ok_or_else(|| LarkError::Event("ws endpoint returned no data".to_string()))?;
-        if let Some(ref config) = data.client_config {
-            self.client.apply_config(config);
-        }
-
-        let url = append_ws_query_params(&data.url, &self.client.websocket_query_params)?;
-        let service_id = ws_query_param(&url, QUERY_SERVICE_ID)
-            .and_then(|value| value.parse::<i32>().ok())
-            .unwrap_or(0);
-
-        Ok(WsEndpoint { url, service_id })
+        raw.data.ok_or_else(|| {
+            api_resp.invalid_sensitive_response(resource.name(), "missing endpoint data")
+        })
     }
 }
 

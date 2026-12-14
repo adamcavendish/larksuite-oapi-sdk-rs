@@ -12,6 +12,8 @@ pub(crate) enum SensitiveResource {
     OpenApiKey,
     SqlCommands,
     DdlChanges,
+    #[cfg(feature = "ws")]
+    WsTenantToken,
 }
 
 impl SensitiveResource {
@@ -47,6 +49,8 @@ impl SensitiveResource {
             Self::OpenApiKey => "Spark OpenAPI key",
             Self::SqlCommands => "Spark SQL",
             Self::DdlChanges => "Spark DDL history",
+            #[cfg(feature = "ws")]
+            Self::WsTenantToken => "WebSocket tenant token bootstrap",
         }
     }
 
@@ -58,7 +62,7 @@ impl SensitiveResource {
         self == Self::Collaborator
     }
 
-    pub(super) fn body_error(self, response: &ApiResp) -> LarkError {
+    pub(crate) fn body_error(self, response: &ApiResp) -> LarkError {
         response.invalid_sensitive_response(self.name(), "failed to read response body")
     }
 
@@ -94,7 +98,7 @@ impl SensitiveResource {
         }
     }
 
-    pub(super) fn redact_error(self, response: &ApiResp, error: LarkError) -> LarkError {
+    pub(crate) fn redact_error(self, response: &ApiResp, error: LarkError) -> LarkError {
         match error {
             LarkError::Api(error) => self
                 .rejection(
