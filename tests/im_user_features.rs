@@ -4,14 +4,16 @@ mod feed_groups;
 
 use std::net::SocketAddr;
 
-use common::{http_response, http_response_with_headers, mock_server_with_requests};
+use common::{
+    check, http_response, http_response_with_headers, mock_server_with_requests, success,
+};
 use larksuite_oapi_sdk_rs::service::common::PageQuery;
 use larksuite_oapi_sdk_rs::service::im::{
     ChatUserSettingUpdate, CreateFeedGroup, FeedGroupListQuery, MessageFolderSource,
     UpdateFeedGroup,
 };
 use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
-use serde_json::{Value, json};
+use serde_json::json;
 
 fn client_for(addr: SocketAddr) -> LarkClient {
     LarkClient::builder("app", "secret")
@@ -32,27 +34,6 @@ fn tenant() -> RequestOption {
     RequestOption {
         tenant_access_token: Some("im-tenant".into()),
         ..Default::default()
-    }
-}
-
-fn success(data: Value) -> String {
-    http_response(200, &json!({"code":0,"data":data}).to_string())
-}
-
-fn check(request: &str, target: &str, token: &str, expected: Option<Value>) {
-    let (headers, body) = request.split_once("\r\n\r\n").unwrap();
-    assert_eq!(
-        headers.lines().next().unwrap(),
-        format!("{target} HTTP/1.1")
-    );
-    assert!(
-        headers
-            .lines()
-            .any(|line| line == format!("authorization: Bearer {token}"))
-    );
-    match expected {
-        Some(value) => assert_eq!(serde_json::from_str::<Value>(body).unwrap(), value),
-        None => assert_eq!(body, ""),
     }
 }
 

@@ -1,0 +1,275 @@
+use super::*;
+
+#[tokio::test]
+async fn event_cards_preserve_highlights_times_filters_and_opaque_cursors() {
+    let start = "2026-04-23T15:00:00+08:00";
+    let end = "2026-04-23T16:00:00+08:00";
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({"has_more":true,"page_token":"a+/= #","items":[
+            {"display_info":"Q2 <h>周会</h>","meta_data":{
+                "calendar_id":"cal","event_id":"evt","summary":"Q2 周会","app_link":"https://example.org/event",
+                "start":{"date_time":start,"timezone":"Asia/Shanghai"},"end":{"date_time":end},"is_all_day":false
+            }},
+            {"meta_data":{"is_all_day":true,"start":{"date":"2026-05-01"}}},
+            {"display_info":"restricted"},
+            {"meta_data":{"start":{"timestamp":"1782910000"}}}
+        ]})),
+        success(json!({"has_more":false,"page_token":"stale","items":[]})),
+        success(json!({"has_more":true,"page_token":""})),
+        success(json!({"has_more":true})),
+    ]).await;
+    let client = client_for(addr);
+    let events = client.calendar().event;
+    let query = CalendarEventSearchQuery::new("cal /?#%", "周会")
+        .attendee_user_ids(&["u1", "u2"])
+        .user_id_type("user_id")
+        .calendar_ids(&["c1", "c2"])
+        .attendee_chat_ids(&["oc"])
+        .meeting_room_ids(&["omm"])
+        .time_range(Some(start), Some(end))
+        .page(PageQuery::new().page_size(30));
+    let data = events
+        .search_event(&query, &user())
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    let items = data.items.as_ref().unwrap();
+    assert_eq!(items[0].display_info.as_deref(), Some("Q2 <h>周会</h>"));
+    let hit = items[0].meta_data.as_ref().unwrap();
+    assert_eq!(hit.is_all_day, Some(false));
+    assert_eq!(hit.calendar_id.as_deref(), Some("cal"));
+    assert_eq!(hit.event_id.as_deref(), Some("evt"));
+    assert_eq!(hit.summary.as_deref(), Some("Q2 周会"));
+    assert_eq!(hit.app_link.as_deref(), Some("https://example.org/event"));
+    assert_eq!(
+        hit.start.as_ref().unwrap().date_time.as_deref(),
+        Some(start)
+    );
+    assert_eq!(
+        hit.start.as_ref().unwrap().timezone.as_deref(),
+        Some("Asia/Shanghai")
+    );
+    assert_eq!(hit.end.as_ref().unwrap().date_time.as_deref(), Some(end));
+    assert_eq!(
+        items[1]
+            .meta_data
+            .as_ref()
+            .unwrap()
+            .start
+            .as_ref()
+            .unwrap()
+            .date
+            .as_deref(),
+        Some("2026-05-01")
+    );
+    assert!(items[2].meta_data.is_none());
+    let timed = items[3].meta_data.as_ref().unwrap().start.as_ref().unwrap();
+    assert_eq!(timed.timestamp.as_deref(), Some("1782910000"));
+    let cursor = data.next_page_token().unwrap();
+    let next = query.page(query.page.page_token(cursor));
+    let last = events
+        .search_event(&next, &user())
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    assert_eq!(last.next_page_token(), None);
+    assert_eq!(last.page_token.as_deref(), Some("stale"));
+    assert!(last.items.unwrap().is_empty());
+    let minimal = CalendarEventSearchQuery::new("primary", "");
+    let bounded = minimal.time_range(None, Some(end));
+    for search in [bounded.time_range(None, None), bounded] {
+        let result = events
+            .search_event(&search, &tenant())
+            .await
+            .unwrap()
+            .data
+            .unwrap();
+        assert_eq!(result.next_page_token(), None);
+    }
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 4);
+    let target = "POST /open-apis/calendar/v4/calendars/cal%20%2F%3F%23%25/events/search_event";
+    let body = json!({"query":"周会","filter":{
+        "calendar_ids":["c1","c2"],"attendee_user_ids":["u1","u2"],
+        "attendee_chat_ids":["oc"],"meeting_room_ids":["omm"],
+        "time_range":{"start_time":start,"end_time":end}
+    }});
+    check(
+        &requests[0],
+        &format!("{target}?page_size=30&user_id_type=user_id"),
+        "user",
+        Some(body.clone()),
+    );
+    check(
+        &requests[1],
+        &format!("{target}?page_size=30&page_token=a%2B%2F%3D+%23&user_id_type=user_id"),
+        "user",
+        Some(body),
+    );
+    let primary = "POST /open-apis/calendar/v4/calendars/primary/events/search_event";
+    check(&requests[2], primary, "tenant", Some(json!({"query":""})));
+    check(
+        &requests[3],
+        primary,
+        "tenant",
+        Some(json!({"query":"","filter":{"time_range":{"end_time":end}}})),
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn share_info_has_no_body_and_uses_the_managed_tenant_token_for_reads() {
+    let link = "https://example.org/calendar/share?token=a%2Fb";
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        http_response(
+            200,
+            r#"{"code":0,"tenant_access_token":"managed","expire":7200}"#,
+        ),
+        http_response(504, ""),
+        success(json!({"share_link":link})),
+    ])
+    .await;
+    let client = client_for(addr);
+    let info = client
+        .calendar()
+        .event
+        .share_info("c/@", "ev ?#%", &RequestOption::default())
+        .await
+        .unwrap();
+    assert_eq!(info.data.unwrap().share_link.as_deref(), Some(link));
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    assert!(requests[0].starts_with("POST /open-apis/auth/v3/tenant_access_token/internal "));
+    for req in &requests[1..] {
+        check(
+            req,
+            "POST /open-apis/calendar/v4/calendars/c%2F@/events/ev%20%3F%23%25/share_info",
+            "managed",
+            None,
+        );
+    }
+    server.abort();
+}
+
+#[tokio::test]
+async fn profile_query_preserves_missing_fields_false_and_empty_signatures() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({"user_profiles":[{"user_id":"b","personal_status":{
+            "personal_status_id":"42","title":"会议中","i18n_title":{"en_us":"In a meeting"},
+            "icon_key":"GeneralInMeetingBusy","effective_interval":{"start":"123","extra":[1]},
+            "is_not_disturb_mode":false
+        },"description":{"default_value":"","i18n_value":{"en_us":"Hello"},"default_locale":"zh_cn"}},
+        {"user_id":"a"}]})),
+        success(json!({"user_profiles":[]})),
+        success(json!({})),
+    ]).await;
+    let client = client_for(addr);
+    let users = client.contact().user;
+    let query = UserProfilesQuery::new(&["a", "b"])
+        .user_id_type("union_id")
+        .include_personal_status(true)
+        .include_description(true);
+    let profiles = users
+        .batch_query_profiles(&query, &user())
+        .await
+        .unwrap()
+        .data
+        .unwrap()
+        .user_profiles
+        .unwrap();
+    assert_eq!(profiles[0].user_id.as_deref(), Some("b"));
+    let status = profiles[0].personal_status.as_ref().unwrap();
+    assert_eq!(status.personal_status_id.as_deref(), Some("42"));
+    assert_eq!(status.title.as_deref(), Some("会议中"));
+    assert_eq!(status.i18n_title.as_ref().unwrap()["en_us"], "In a meeting");
+    assert_eq!(
+        status.effective_interval.as_ref().unwrap()["extra"],
+        json!([1])
+    );
+    assert_eq!(status.is_not_disturb_mode, Some(false));
+    let signature = profiles[0].description.as_ref().unwrap();
+    assert_eq!(signature.default_value.as_deref(), Some(""));
+    assert_eq!(signature.default_locale.as_deref(), Some("zh_cn"));
+    assert_eq!(signature.i18n_value.as_ref().unwrap()["en_us"], "Hello");
+    assert!(profiles[1].description.is_none() && profiles[1].personal_status.is_none());
+    let minimal = UserProfilesQuery::new(&["ou"]);
+    users
+        .batch_query_profiles(&minimal.include_description(false), &user())
+        .await
+        .unwrap();
+    users.batch_query_profiles(&minimal, &user()).await.unwrap();
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    let route = "POST /open-apis/profile/v2/user_profiles/batch_query";
+    check(
+        &requests[0],
+        &format!("{route}?user_id_type=union_id"),
+        "user",
+        Some(json!({
+            "user_ids":["a","b"], "query_option":{"include_description":true,"include_personal_status":true}
+        })),
+    );
+    check(
+        &requests[1],
+        route,
+        "user",
+        Some(json!({"user_ids":["ou"],"query_option":{"include_description":false}})),
+    );
+    check(
+        &requests[2],
+        route,
+        "user",
+        Some(json!({"user_ids":["ou"]})),
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn personal_quota_preserves_decimal_strings_and_optional_limits() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({
+            "biz_infos":[{"name":"ccm","used":"9007199254740993","unlimited":false,"quota":"9223372036854775807"},
+                         {"name":"future","unlimited":true}],
+            "is_tenant_quota_exceeded":false,
+            "user_quota":{"id":"7000000000000000000","limit":"100","usage":"0","type":1},
+            "department_quota":{"id":"dep","type":2}
+        })),
+        success(json!({})),
+    ]).await;
+    let client = client_for(addr);
+    let quota = client.drive_v2().quota_details();
+    let data = quota.get("me/?#", &user()).await.unwrap().data.unwrap();
+    let items = data.biz_infos.unwrap();
+    assert_eq!(items[0].used.as_deref(), Some("9007199254740993"));
+    assert_eq!(items[0].quota.as_deref(), Some("9223372036854775807"));
+    assert_eq!(items[0].unlimited, Some(false));
+    assert_eq!(items[1].name.as_deref(), Some("future"));
+    assert!(items[1].quota.is_none());
+    assert_eq!(data.is_tenant_quota_exceeded, Some(false));
+    let personal = data.user_quota.unwrap();
+    assert_eq!(personal.id.as_deref(), Some("7000000000000000000"));
+    assert_eq!(personal.usage.as_deref(), Some("0"));
+    assert_eq!(personal.type_, Some(1));
+    assert_eq!(data.department_quota.unwrap().type_, Some(2));
+    assert!(
+        quota
+            .get("user_id", &user())
+            .await
+            .unwrap()
+            .data
+            .unwrap()
+            .department_quota
+            .is_none()
+    );
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    check(
+        &requests[0],
+        "GET /open-apis/drive/v2/quota_details/me%2F%3F%23",
+        "user",
+        None,
+    );
+    server.abort();
+}

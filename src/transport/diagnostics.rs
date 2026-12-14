@@ -8,6 +8,12 @@ use crate::resp::{ApiResp, CodeError, CodeErrorInfo};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SensitiveResource {
     ApprovalInitiation,
+    CalendarSearch,
+    CalendarShare,
+    UserProfiles,
+    DriveTitle,
+    DriveComment,
+    DriveQuota,
     Collaborator,
     AutomationTrigger,
     OpenApiKey,
@@ -21,25 +27,50 @@ impl SensitiveResource {
     /// Raw and compatibility calls can reach the same routes as typed resources.
     pub(super) fn for_request(config: &Config, req: &ApiReq) -> Option<Self> {
         // Keep the logical resource identity even when a resolver replaces the entire path.
-        Self::from_path(&req.api_path).or_else(|| {
-            if config.base_url.contains("/open-apis/") || !req.path_params.0.is_empty() {
-                Self::from_path(&super::build_url(config, req))
+        let classify = |path: &str| Self::from_path(path, &req.http_method);
+        classify(&req.api_path).or_else(|| {
+            // Raw callers may divide "/open-apis/" between the base URL and path.
+            // Ordinary SDK paths already contain the complete route.
+            if !req.api_path.starts_with("/open-apis/") || !req.path_params.0.is_empty() {
+                classify(&super::build_url(config, req))
             } else {
                 None
             }
         })
     }
 
-    pub(super) fn from_path(path: &str) -> Option<Self> {
+    pub(super) fn from_path(path: &str, method: &http::Method) -> Option<Self> {
         let path = path.split(['?', '#']).next()?;
-        // The submitted form is JSON inside a string, opaque to key-based redaction.
-        if path
-            .trim_end_matches('/')
-            .ends_with("/open-apis/approval/v4/instances/initiate")
-        {
-            return Some(Self::ApprovalInitiation);
+        let (_, raw_route) = path.rsplit_once("/open-apis/")?;
+        let route = raw_route.trim_end_matches('/');
+        match route {
+            "approval/v4/instances/initiate" => return Some(Self::ApprovalInitiation),
+            "profile/v2/user_profiles/batch_query" => return Some(Self::UserProfiles),
+            _ => {}
         }
-        let (_, app) = path.rsplit_once("/open-apis/spark/v1/apps/")?;
+        if let Some(calendar) = route.strip_prefix("calendar/v4/calendars/")
+            && method == http::Method::POST
+        {
+            let (_, event) = calendar.split_once("/events/")?;
+            if event == "search_event" {
+                return Some(Self::CalendarSearch);
+            }
+            if event.ends_with("/share_info") {
+                return Some(Self::CalendarShare);
+            }
+        }
+        if let Some(file) = route.strip_prefix("drive/v1/files/") {
+            // The legacy DELETE on the same file path keeps its own error behavior.
+            return match file.split_once('/') {
+                Some((_, "new_comments")) => Some(Self::DriveComment),
+                None if method == http::Method::PATCH => Some(Self::DriveTitle),
+                _ => None,
+            };
+        }
+        if route.starts_with("drive/v2/quota_details/") {
+            return Some(Self::DriveQuota);
+        }
+        let app = raw_route.strip_prefix("spark/v1/apps/")?;
         let (_, route) = app.split_once('/')?;
         match route.split('/').next()? {
             "members" | "member-settings" => Some(Self::Collaborator),
@@ -50,9 +81,31 @@ impl SensitiveResource {
         }
     }
 
+    /// Raw paths can contain literal IDs even when the typed route uses placeholders.
+    pub(super) fn path_template(self) -> Option<&'static str> {
+        match self {
+            Self::CalendarSearch => {
+                Some("/open-apis/calendar/v4/calendars/:calendar_id/events/search_event")
+            }
+            Self::CalendarShare => {
+                Some("/open-apis/calendar/v4/calendars/:calendar_id/events/:event_id/share_info")
+            }
+            Self::UserProfiles => Some("/open-apis/profile/v2/user_profiles/batch_query"),
+            Self::DriveTitle => Some("/open-apis/drive/v1/files/:file_token"),
+            Self::DriveComment => Some("/open-apis/drive/v1/files/:file_token/new_comments"),
+            Self::DriveQuota => Some("/open-apis/drive/v2/quota_details/:quota_detail_id"),
+            _ => None,
+        }
+    }
+
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::ApprovalInitiation => "Approval initiation",
+            Self::CalendarSearch | Self::CalendarShare => "Calendar event",
+            Self::UserProfiles => "User profiles",
+            Self::DriveTitle => "Drive file title",
+            Self::DriveComment => "Drive comment",
+            Self::DriveQuota => "Drive quota",
             Self::Collaborator => "Spark collaborator",
             Self::AutomationTrigger => "Spark automation trigger",
             Self::OpenApiKey => "Spark OpenAPI key",

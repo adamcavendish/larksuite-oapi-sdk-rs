@@ -1,3 +1,4 @@
+use serde_json::{Value, json};
 use std::io::{self, ErrorKind};
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -260,6 +261,30 @@ async fn write_chunk(stream: &mut tokio::net::TcpStream, chunk: &[u8]) -> std::i
     stream.write_all(size.as_bytes()).await?;
     stream.write_all(chunk).await?;
     stream.write_all(b"\r\n").await
+}
+
+#[allow(dead_code)]
+pub fn success(data: Value) -> String {
+    http_response(200, &json!({"code":0,"data":data}).to_string())
+}
+
+/// Check the request line, bearer token and optional JSON body.
+#[allow(dead_code)]
+pub fn check(request: &str, target: &str, token: &str, expected: Option<Value>) {
+    let (headers, body) = request.split_once("\r\n\r\n").unwrap();
+    assert_eq!(
+        headers.lines().next().unwrap(),
+        format!("{target} HTTP/1.1")
+    );
+    assert!(
+        headers
+            .lines()
+            .any(|line| line == format!("authorization: Bearer {token}"))
+    );
+    match expected {
+        Some(value) => assert_eq!(serde_json::from_str::<Value>(body).unwrap(), value),
+        None => assert!(body.is_empty()),
+    }
 }
 
 pub fn http_response(status: u16, body: &str) -> String {

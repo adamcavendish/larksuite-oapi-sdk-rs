@@ -6,6 +6,9 @@ use crate::error::LarkError;
 use crate::req::RequestOption;
 use crate::service::common::{PageQuery, RestRequest};
 
+mod quota;
+pub use quota::*;
+
 // ── Domain types ──
 
 /// The underlying object identified by a Drive or Wiki token.
