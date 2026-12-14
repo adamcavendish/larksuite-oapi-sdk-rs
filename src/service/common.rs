@@ -50,6 +50,23 @@ pub(crate) fn validate_user_json(config: &Config, option: &RequestOption) -> Res
     validate_json_options(config, option)
 }
 
+pub(crate) fn validate_user_or_tenant_json(
+    config: &Config,
+    option: &RequestOption,
+) -> Result<(), LarkError> {
+    validate_json_options(config, option)?;
+    if transport::explicit_user_or_tenant_token(option)
+        .map_or(!transport::uses_managed_tokens(config), |t| {
+            t.trim().is_empty()
+        })
+    {
+        return Err(LarkError::IllegalParam(
+            "a user or tenant access token is required".into(),
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn validate_path_id(name: &str, value: &str) -> Result<(), LarkError> {
     if matches!(value.trim(), "" | "." | "..") {
         return Err(LarkError::IllegalParam(format!("invalid {name}")));

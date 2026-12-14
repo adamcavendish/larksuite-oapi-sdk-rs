@@ -1,12 +1,10 @@
 use serde::Deserialize;
 
 use super::{ChatMembersResource, FileResource};
-use crate::config::Config;
 use crate::constants::AccessTokenType;
 use crate::error::LarkError;
 use crate::req::RequestOption;
-use crate::service::common::{RestRequest, validate_json_options, validate_path_id};
-use crate::transport::{explicit_user_or_tenant_token, uses_managed_tokens};
+use crate::service::common::{RestRequest, validate_path_id, validate_user_or_tenant_json};
 
 #[derive(Debug, Clone, Deserialize)]
 #[non_exhaustive]
@@ -57,18 +55,6 @@ pub struct GetMessageFolderRespData {
 
 impl_resp!(GetMessageFolderResp, GetMessageFolderRespData);
 
-fn validate_read(config: &Config, option: &RequestOption) -> Result<(), LarkError> {
-    validate_json_options(config, option)?;
-    if explicit_user_or_tenant_token(option)
-        .map_or(!uses_managed_tokens(config), |t| t.trim().is_empty())
-    {
-        return Err(LarkError::IllegalParam(
-            "a user or tenant access token is required".into(),
-        ));
-    }
-    Ok(())
-}
-
 impl ChatMembersResource<'_> {
     /// List the bots in a chat as a user or bot who belongs to that chat.
     /// A suitable scope is `im:chat.members:read`.
@@ -77,7 +63,7 @@ impl ChatMembersResource<'_> {
         chat_id: &str,
         option: &RequestOption,
     ) -> Result<ListChatBotsResp, LarkError> {
-        validate_read(self.config, option)?;
+        validate_user_or_tenant_json(self.config, option)?;
         validate_path_id("chat_id", chat_id)?;
         RestRequest::new(
             self.config,
@@ -102,7 +88,7 @@ impl FileResource<'_> {
         recursive: Option<bool>,
         option: &RequestOption,
     ) -> Result<GetMessageFolderResp, LarkError> {
-        validate_read(self.config, option)?;
+        validate_user_or_tenant_json(self.config, option)?;
         validate_path_id("file_key", file_key)?;
         let (source_type, source_id) = match source {
             MessageFolderSource::Message(id) => ("message", id),

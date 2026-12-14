@@ -1,0 +1,213 @@
+use std::sync::Mutex;
+
+use super::*;
+use larksuite_oapi_sdk_rs::service::drive::v2::QuotaDetails;
+use larksuite_oapi_sdk_rs::{AccessTokenType, ApiReq, ReqBody};
+use serde_json::Value;
+use tracing_subscriber::fmt::MakeWriter;
+
+fn capture_logs(logs: &'static Mutex<Vec<u8>>) -> tracing::subscriber::DefaultGuard {
+    tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(move || logs.make_writer())
+            .finish(),
+    )
+}
+
+#[tokio::test]
+async fn private_bodies_and_path_values_stay_out_of_diagnostics() {
+    static LOGS: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+    let _guard = capture_logs(&LOGS);
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({"items":[{"meta_data":{"app_link":"private-calendar"}}]})),
+        success(json!({"share_link":"https://example.org/?token=private-share"})),
+        success(json!({"user_profiles":[{"description":{"default_value":"private-description"}}]})),
+        success(json!({"user_quota":{"id":"private-quota"}})),
+        success(json!({})),
+        success(json!({"comment_id":"private-comment"})),
+        success(json!({"share_link":"private-raw"})),
+    ])
+    .await;
+    let client = LarkClient::builder("app", "secret")
+        .base_url(format!("http://{addr}"))
+        .log_req_at_debug()
+        .build()
+        .unwrap();
+    let option = user();
+    let events = client.calendar().event;
+    events
+        .search_event(
+            &CalendarEventSearchQuery::new("private-calendar-id", "private-search"),
+            &option,
+        )
+        .await
+        .unwrap();
+    events
+        .share_info("private-calendar-id", "private-event-id", &option)
+        .await
+        .unwrap();
+    client
+        .contact()
+        .user
+        .batch_query_profiles(&UserProfilesQuery::new(&["private-user"]), &option)
+        .await
+        .unwrap();
+    client
+        .drive_v2()
+        .quota_details()
+        .get("private-user-id", &option)
+        .await
+        .unwrap();
+    let drive = client.drive();
+    drive
+        .file
+        .update_title("private-file-id", "docx", "private-title", &option)
+        .await
+        .unwrap();
+    let elements = [CommentElement::Text {
+        text: "private-text",
+    }];
+    let body = CreateFileCommentV2ReqBody::new("docx", &elements);
+    drive
+        .file_comment
+        .create_v2("private-file-id", &body, &option)
+        .await
+        .unwrap();
+    let raw = ApiReq::new(
+        http::Method::POST,
+        "/open-apis/calendar/v4/calendars/private-cal/events/private-evt/share_info/",
+    );
+    let response = client
+        .raw_request_with_token(raw, AccessTokenType::User, &option)
+        .await
+        .unwrap();
+    assert!(String::from_utf8_lossy(&response.raw_body).contains("private-raw"));
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 7);
+    for (index, marker) in [
+        (0, "private-search"),
+        (2, "private-user"),
+        (4, "private-title"),
+        (5, "private-text"),
+        (6, "private-evt"),
+    ] {
+        assert!(requests[index].contains(marker));
+    }
+    let captured = LOGS.lock().unwrap();
+    let logs = String::from_utf8_lossy(&captured);
+    let url = format!("url=http://{addr}/open-apis/");
+    for label in ["lark.request method=", "lark.response status="] {
+        assert_eq!(
+            logs.lines()
+                .filter(|line| line.contains(label) && line.contains(&url))
+                .count(),
+            requests.len()
+        );
+    }
+    for path in [
+        "calendars/:calendar_id/events/search_event",
+        "calendars/:calendar_id/events/:event_id/share_info",
+        "files/:file_token",
+        "files/:file_token/new_comments",
+        "quota_details/:quota_detail_id",
+    ] {
+        assert!(logs.contains(path), "missing diagnostic template: {path}");
+    }
+    assert!(
+        !logs.contains("private-"),
+        "private data in HTTP debug logs"
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn raw_title_redaction_is_independent_of_the_base_url_boundary() {
+    static LOGS: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+    let _guard = capture_logs(&LOGS);
+    let rejected = http_response_with_headers(
+        200,
+        "Content-Type: application/json\r\nX-Request-Id: safe-id\r\n",
+        r#"{"code":123,"msg":"private-error"}"#,
+    );
+    let (addr, server, requests) = mock_server_with_requests(vec![rejected]).await;
+    for (base, path) in [
+        ("", "/open-apis/drive/v1/files/private-doc?type=docx"),
+        ("/open-apis", "/drive/v1/files/private-doc?type=docx"),
+        ("/", "open-apis/drive/v1/files/private-doc?type=docx"),
+    ] {
+        let client = LarkClient::builder("app", "secret")
+            .base_url(format!("http://{addr}{base}"))
+            .log_req_at_debug()
+            .build()
+            .unwrap();
+        let mut patch = ApiReq::new(http::Method::PATCH, path);
+        patch.body = Some(ReqBody::json(&json!({"new_title":"private-raw-title"})).unwrap());
+        let err = client
+            .raw_request_typed_with_token::<Value>(patch, AccessTokenType::User, &user())
+            .await
+            .unwrap_err();
+        assert!(!format!("{err:?}").contains("private-"), "base {base:?}");
+        let LarkError::Api(err) = err else {
+            panic!("expected an API error")
+        };
+        assert_eq!(err.code, 123);
+        assert_eq!(err.error.unwrap().log_id.as_deref(), Some("safe-id"));
+    }
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    for request in &*requests {
+        check(
+            request,
+            "PATCH /open-apis/drive/v1/files/private-doc?type=docx",
+            "user",
+            Some(json!({"new_title":"private-raw-title"})),
+        );
+    }
+    let captured = LOGS.lock().unwrap();
+    let logs = String::from_utf8_lossy(&captured);
+    assert_eq!(logs.matches("lark.request method=PATCH").count(), 3);
+    assert_eq!(logs.matches("lark.response status=200").count(), 3);
+    assert!(!logs.contains("private-"));
+    server.abort();
+}
+
+#[tokio::test]
+async fn response_and_gateway_logs_hide_ids_even_without_body_logging() {
+    static LOGS: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+    let _guard = capture_logs(&LOGS);
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({"biz_infos":"private-malformed"})),
+        http_response(429, ""),
+        http_response(504, ""),
+    ])
+    .await;
+    let client = LarkClient::builder("app", "secret")
+        .base_url(format!("http://{addr}/open-apis"))
+        .max_retries(1)
+        .build()
+        .unwrap();
+    for status in [200, 429, 504] {
+        let req = ApiReq::new(http::Method::GET, "/drive/v2/quota_details/private-id");
+        let err = client
+            .raw_request_typed_with_token::<QuotaDetails>(req, AccessTokenType::User, &user())
+            .await
+            .unwrap_err();
+        assert!(!format!("{err:?}").contains("private-"));
+        assert!(matches!(
+            (status, err),
+            (200, LarkError::Http(_))
+                | (429, LarkError::RateLimited(_))
+                | (504, LarkError::ServerTimeout(_))
+        ));
+    }
+    assert_eq!(requests.lock().unwrap().len(), 3);
+    let captured = LOGS.lock().unwrap();
+    let logs = String::from_utf8_lossy(&captured);
+    assert!(logs.contains("lark.response status=200"));
+    assert!(logs.contains("rate limited (429)"));
+    assert!(logs.contains("server timeout (504)"));
+    assert!(!logs.contains("private-"));
+    server.abort();
+}

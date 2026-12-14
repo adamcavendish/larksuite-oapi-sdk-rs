@@ -1,0 +1,235 @@
+use super::*;
+use larksuite_oapi_sdk_rs::service::drive::CommentCreationTime;
+
+#[tokio::test]
+async fn drive_writes_separate_title_query_from_comment_body_and_preserve_timestamps() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        http_response(200, r#"{"code":0}"#),
+        success(
+            json!({"comment_id":"comment","created_at":"2026-05-20T14:30:00.123Z",
+            "reply_id":"7620742045199518919","idempotency_key":"key"}),
+        ),
+        success(json!({"comment_id":"sheet","created_at":1700000000,"create_time":"other"})),
+        success(json!({"comment_id":"base","created_at":null,"create_time":"1710000000"})),
+    ])
+    .await;
+    let client = client_for(addr);
+    let drive = client.drive();
+    let token = "f /?#%";
+    assert!(
+        drive
+            .file
+            .update_title(token, "file", "新标题.txt", &user())
+            .await
+            .unwrap()
+            .success()
+    );
+    let elements = [
+        CommentElement::Text {
+            text: " 你好 <world> ",
+        },
+        CommentElement::MentionUser {
+            mention_user: "ou_a",
+        },
+        CommentElement::Link {
+            link: "https://example.org/?a=b&c=d",
+        },
+    ];
+    let extra = r#"{"refer_reply_id":17785864760900000}"#;
+    let whole = CreateFileCommentV2ReqBody::new("docx", &elements).extra(extra);
+    let created = drive
+        .file_comment
+        .create_v2(token, &whole, &tenant())
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    assert_eq!(created.comment_id.as_deref(), Some("comment"));
+    assert_eq!(created.reply_id.as_deref(), Some("7620742045199518919"));
+    assert_eq!(created.idempotency_key.as_deref(), Some("key"));
+    assert!(
+        matches!(created.creation_time(), Some(CommentCreationTime::String(s)) if s == "2026-05-20T14:30:00.123Z")
+    );
+    let sheet = CreateFileCommentV2ReqBody::new("sheet", TEXT)
+        .anchor(CommentAnchor::sheet_cell("sh", 0, 0));
+    let cell = drive
+        .file_comment
+        .create_v2("sheet", &sheet, &user())
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    assert!(matches!(
+        cell.creation_time(),
+        Some(CommentCreationTime::Integer(1700000000))
+    ));
+    let base = CreateFileCommentV2ReqBody::new("bitable", TEXT)
+        .anchor(CommentAnchor::base_record("tbl", "rec", "vew"));
+    let record = drive
+        .file_comment
+        .create_v2("base", &base, &user())
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    assert!(
+        matches!(record.creation_time(), Some(CommentCreationTime::String(s)) if s == "1710000000")
+    );
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 4);
+    check(
+        &requests[0],
+        "PATCH /open-apis/drive/v1/files/f%20%2F%3F%23%25?type=file",
+        "user",
+        Some(json!({"new_title":"新标题.txt"})),
+    );
+    check(
+        &requests[1],
+        "POST /open-apis/drive/v1/files/f%20%2F%3F%23%25/new_comments",
+        "tenant",
+        Some(json!({
+            "file_type":"docx","extra":extra,"reply_elements":[
+                {"type":"text","text":" 你好 <world> "},{"type":"mention_user","mention_user":"ou_a"},
+                {"type":"link","link":"https://example.org/?a=b&c=d"}]
+        })),
+    );
+    for (index, file, kind, anchor) in [
+        (
+            2,
+            "sheet",
+            "sheet",
+            json!({"block_id":"sh","sheet_row":0,"sheet_col":0}),
+        ),
+        (
+            3,
+            "base",
+            "bitable",
+            json!({"block_id":"tbl","base_record_id":"rec","base_view_id":"vew"}),
+        ),
+    ] {
+        check(
+            &requests[index],
+            &format!("POST /open-apis/drive/v1/files/{file}/new_comments"),
+            "user",
+            Some(json!({
+                "file_type":kind, "anchor":anchor, "reply_elements":[{"type":"text","text":"Review"}]
+            })),
+        );
+    }
+    server.abort();
+}
+
+#[tokio::test]
+async fn block_comments_count_unicode_characters_across_text_elements() {
+    let (addr, server, requests) =
+        mock_server_with_requests(vec![success(json!({"comment_id":"block"}))]).await;
+    let client = client_for(addr);
+    let half = "文".repeat(5_000);
+    let elements = [CommentElement::Text { text: &half }; 2];
+    let body = CreateFileCommentV2ReqBody::new("docx", &elements).anchor(CommentAnchor::new("blk"));
+    client
+        .drive()
+        .file_comment
+        .create_v2("doc", &body, &user())
+        .await
+        .unwrap();
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    check(
+        &requests[0],
+        "POST /open-apis/drive/v1/files/doc/new_comments",
+        "user",
+        Some(json!({
+            "file_type":"docx", "anchor":{"block_id":"blk"},
+            "reply_elements":[{"type":"text","text":half},{"type":"text","text":half}]
+        })),
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn drive_writes_do_not_retry_redirect_or_refresh_a_rejected_credential() {
+    for (status, headers, body) in [
+        (504, "", ""),
+        (429, "", ""),
+        (307, "Location: /unexpected-replay\r\n", ""),
+        (
+            200,
+            "Content-Type: application/json\r\nX-Tt-Logid: safe-id\r\n",
+            r#"{"code":99991663,"msg":"private-echo","data":"invalid"}"#,
+        ),
+    ] {
+        let (addr, server, requests) = mock_server_with_requests(vec![
+            http_response(
+                200,
+                r#"{"code":0,"tenant_access_token":"managed","expire":7200}"#,
+            ),
+            http_response_with_headers(status, headers, body),
+        ])
+        .await;
+        let client = client_for(addr);
+        let drive = client.drive();
+        let option = RequestOption::default();
+        for error in [
+            drive
+                .file
+                .update_title("doc", "docx", "new", &option)
+                .await
+                .unwrap_err(),
+            drive
+                .file_comment
+                .create_v2(
+                    "doc",
+                    &CreateFileCommentV2ReqBody::new("docx", TEXT),
+                    &option,
+                )
+                .await
+                .unwrap_err(),
+        ] {
+            assert!(!format!("{error:?}").contains("private-echo"));
+            match status {
+                504 => assert!(matches!(error, LarkError::ServerTimeout(_))),
+                429 => assert!(matches!(error, LarkError::RateLimited(_))),
+                307 => assert!(
+                    matches!(error, LarkError::Http(aioduct::Error::Status(code)) if code == 307)
+                ),
+                _ => {
+                    let LarkError::Api(err) = error else {
+                        panic!("missing API error")
+                    };
+                    assert_eq!(err.code, 99991663);
+                    assert_eq!(err.error.unwrap().log_id.as_deref(), Some("safe-id"));
+                }
+            }
+        }
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 3);
+        assert!(requests[0].starts_with("POST /open-apis/auth/v3/tenant_access_token/internal "));
+        assert!(requests[1].starts_with("PATCH /open-apis/drive/v1/files/doc?type=docx "));
+        assert!(requests[2].starts_with("POST /open-apis/drive/v1/files/doc/new_comments "));
+        server.abort();
+    }
+}
+
+#[tokio::test]
+async fn comment_links_limit_unicode_characters_before_sending() {
+    let (addr, server, requests) = mock_server_with_requests(vec![success(json!({}))]).await;
+    let client = client_for(addr);
+    let comments = client.drive().file_comment;
+    let prefix = "https://example.org/";
+    let limit = format!("{prefix}{}", "文".repeat(2_000 - prefix.len()));
+    let elements = [CommentElement::Link { link: &limit }];
+    let body = CreateFileCommentV2ReqBody::new("docx", &elements);
+    comments.create_v2("doc", &body, &user()).await.unwrap();
+    let too_long = format!("{limit}a");
+    let elements = [CommentElement::Link { link: &too_long }];
+    let body = CreateFileCommentV2ReqBody::new("docx", &elements);
+    assert!(matches!(
+        comments.create_v2("doc", &body, &user()).await,
+        Err(LarkError::IllegalParam(_))
+    ));
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].contains(&limit));
+    server.abort();
+}

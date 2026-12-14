@@ -165,6 +165,20 @@ static-credential utilities; use `handle` for request-scoped dynamic credentials
 See [`examples/event_handler.rs`](../examples/event_handler.rs) for a local
 snapshot and complete-pair rotation example.
 
+## Finding and sharing events
+
+Use `client.calendar().event.search_event(&query, &option)` to find event
+cards by keyword, calendar, attendees, rooms or time range. Build the query
+with [`CalendarEventSearchQuery`](../src/service/calendar/v4/event_search.rs).
+Results retain the highlighted `display_info` and the event IDs in
+`meta_data`. Pass `next_page_token()` back with the same filters to continue.
+The existing `event.search` method still returns full event objects.
+
+Use `event.share_info(calendar_id, event_id, &option)` to retrieve a share
+link. Both calls accept user or tenant credentials with a scope such as
+`calendar:calendar.event:read`. Treat the returned link as private. The SDK
+leaves it up to the caller to share the link or join the event.
+
 ## Calendar share-token joins
 
 Calendar invitations provide an opaque share token through their link, QR

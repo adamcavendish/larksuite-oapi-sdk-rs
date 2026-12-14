@@ -51,14 +51,16 @@ pub(crate) fn resolve(
 }
 
 pub(crate) fn diagnostic_url(raw: &str) -> String {
-    let Ok(mut url) = url::Url::parse(raw) else {
-        return "<invalid destination>".into();
-    };
+    sanitized_url(raw).map_or_else(|| "<invalid destination>".into(), |url| url.into())
+}
+
+pub(crate) fn sanitized_url(raw: &str) -> Option<url::Url> {
+    let mut url = url::Url::parse(raw).ok()?;
     let _ = url.set_username("");
     let _ = url.set_password(None);
     url.set_query(None);
     url.set_fragment(None);
-    url.to_string()
+    Some(url)
 }
 
 // aioduct strips Authorization on cross-origin redirects. Reject downgrades

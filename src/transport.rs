@@ -54,10 +54,6 @@ impl SendMode {
         matches!(self, Self::Resource(policy) if policy.replay == ReplayPolicy::Never)
     }
 
-    fn omit_bodies(self, url: &str) -> bool {
-        self.sensitive().is_some() || is_sensitive_log_endpoint(url)
-    }
-
     fn sensitive(self) -> Option<SensitiveResource> {
         match self {
             Self::Resource(policy) => policy.sensitive,
@@ -73,7 +69,7 @@ pub(crate) fn request<'a>(
     policy: RequestPolicy,
 ) -> BoxFuture<'a, Result<ApiResp, LarkError>> {
     Box::pin(async move {
-        let span = request_span(api_req);
+        let span = request_span(api_req, policy);
 
         let source = span.in_scope(|| prepare_request(config, api_req, option))?;
 
@@ -91,7 +87,7 @@ pub(crate) fn request_stream<'a>(
     error_limit: Option<usize>,
 ) -> BoxFuture<'a, Result<StreamResp, LarkError>> {
     Box::pin(async move {
-        let span = request_span(api_req);
+        let span = request_span(api_req, policy);
 
         let source = span.in_scope(|| prepare_request(config, api_req, option))?;
 
@@ -174,7 +170,10 @@ impl StreamBody {
     }
 }
 
-fn diagnostic_path(api_req: &ApiReq) -> &str {
+fn diagnostic_path(api_req: &ApiReq, resource: Option<SensitiveResource>) -> &str {
+    if let Some(path) = resource.and_then(SensitiveResource::path_template) {
+        return path;
+    }
     api_req
         .api_path
         .split(['?', '#'])
@@ -182,11 +181,11 @@ fn diagnostic_path(api_req: &ApiReq) -> &str {
         .unwrap_or_default()
 }
 
-fn request_span(api_req: &ApiReq) -> tracing::Span {
+fn request_span(api_req: &ApiReq, policy: RequestPolicy) -> tracing::Span {
     tracing::info_span!(
         "lark.request",
         method = %api_req.http_method,
-        path = %diagnostic_path(api_req),
+        path = %diagnostic_path(api_req, policy.sensitive),
     )
 }
 
@@ -627,8 +626,35 @@ pub(crate) async fn raw_send(
     .await
 }
 
+struct HttpDiagnostics {
+    url: String,
+    omit_bodies: bool,
+}
+
+impl HttpDiagnostics {
+    fn new(raw_url: &str, method: &http::Method, mode: SendMode) -> Self {
+        let Some(mut url) = crate::url_resolver::sanitized_url(raw_url) else {
+            return Self {
+                url: "<invalid destination>".into(),
+                omit_bodies: true,
+            };
+        };
+        // A resolver can replace the entire path. Prefer the logical request's policy.
+        let resource = mode
+            .sensitive()
+            .or_else(|| SensitiveResource::from_path(url.path(), method));
+        if let Some(template) = resource.and_then(SensitiveResource::path_template) {
+            url.set_path(template);
+        }
+        Self {
+            omit_bodies: resource.is_some() || is_sensitive_token_path(url.path()),
+            url: url.into(),
+        }
+    }
+}
+
 struct ReceivedResponse {
-    full_url: String,
+    diagnostics: HttpDiagnostics,
     status_code: u16,
     header: http::HeaderMap,
     response: aioduct::Response,
@@ -642,7 +668,7 @@ fn receive_response<'a>(
     mode: SendMode,
 ) -> BoxFuture<'a, Result<ReceivedResponse, LarkError>> {
     Box::pin(async move {
-        let (full_url, response) =
+        let (diagnostics, response) =
             send_http_response(config, api_req, option, bearer_token, mode).await?;
         let status = response.status();
         // Some resources decode the redirect itself to preserve diagnostic IDs.
@@ -655,7 +681,11 @@ fn receive_response<'a>(
             return Err(LarkError::Http(aioduct::Error::Status(status)));
         }
         let status_code = status.as_u16();
-        if let Err(error) = check_status_errors(api_req, status_code, response.headers()) {
+        if let Err(error) = check_status_errors(
+            diagnostic_path(api_req, mode.sensitive()),
+            status_code,
+            response.headers(),
+        ) {
             if mode
                 .sensitive()
                 .is_some_and(|resource| resource.gateway_diagnostics(&api_req.http_method))
@@ -668,7 +698,7 @@ fn receive_response<'a>(
         }
 
         Ok(ReceivedResponse {
-            full_url,
+            diagnostics,
             status_code,
             header: response.headers().clone(),
             response,
@@ -684,7 +714,7 @@ async fn raw_send_inner(
     mode: SendMode,
 ) -> Result<ApiResp, LarkError> {
     let ReceivedResponse {
-        full_url,
+        diagnostics,
         status_code,
         header,
         response,
@@ -705,8 +735,7 @@ async fn raw_send_inner(
 
     log_buffered_response(
         config,
-        mode,
-        &full_url,
+        &diagnostics,
         status_code,
         &api_resp.header,
         &api_resp.raw_body,
@@ -723,7 +752,7 @@ async fn raw_send_stream_inner(
     error_limit: Option<usize>,
 ) -> Result<StreamResp, LarkError> {
     let ReceivedResponse {
-        full_url,
+        diagnostics,
         status_code,
         header,
         response,
@@ -743,7 +772,7 @@ async fn raw_send_stream_inner(
         } else {
             response.bytes().await.map_err(LarkError::Http)?.to_vec()
         };
-        log_buffered_response(config, mode, &full_url, status_code, &header, &raw_body);
+        log_buffered_response(config, &diagnostics, status_code, &header, &raw_body);
 
         return Ok(StreamResp {
             api_resp: ApiResp {
@@ -755,7 +784,7 @@ async fn raw_send_stream_inner(
         });
     }
 
-    log_stream_response(config, &full_url, status_code);
+    log_stream_response(config, &diagnostics.url, status_code);
 
     Ok(StreamResp {
         api_resp: ApiResp {
@@ -773,14 +802,14 @@ async fn send_http_response(
     option: &RequestOption,
     bearer_token: Option<&str>,
     mode: SendMode,
-) -> Result<(String, aioduct::Response), LarkError> {
+) -> Result<(HttpDiagnostics, aioduct::Response), LarkError> {
     let full_url = if mode == SendMode::ResolvedAbsolute {
         api_req.api_path.clone()
     } else {
         let full_url = build_url(config, api_req);
         crate::url_resolver::resolve(config.platform_url_resolver.as_ref(), &full_url)?
     };
-    let diagnostic_url = crate::url_resolver::diagnostic_url(&full_url);
+    let diagnostics = HttpDiagnostics::new(&full_url, &api_req.http_method, mode);
     let has_dpop = config.default_headers.contains_key("dpop")
         || option.dpop_binding.is_some()
         || option
@@ -893,8 +922,8 @@ async fn send_http_response(
     }
 
     if config.log_req_at_debug {
-        let sensitive_endpoint =
-            config.platform_url_resolver.is_some() || mode.omit_bodies(&full_url);
+        let diagnostic_url = &diagnostics.url;
+        let sensitive_endpoint = config.platform_url_resolver.is_some() || diagnostics.omit_bodies;
         match &api_req.body {
             Some(ReqBody::Json(_)) if sensitive_endpoint => {
                 tracing::debug!(
@@ -948,7 +977,7 @@ async fn send_http_response(
     }
 
     let response = builder.send().await.map_err(|e| {
-        let url = crate::url_resolver::diagnostic_url(&e.url().to_string());
+        let url = HttpDiagnostics::new(&e.url().to_string(), &api_req.http_method, mode).url;
         let err = e.into_error();
         match err {
             aioduct::Error::Timeout => {
@@ -969,11 +998,11 @@ async fn send_http_response(
         }
     })?;
 
-    Ok((full_url, response))
+    Ok((diagnostics, response))
 }
 
 fn check_status_errors(
-    api_req: &ApiReq,
+    path: &str,
     status_code: u16,
     headers: &http::HeaderMap,
 ) -> Result<(), LarkError> {
@@ -984,7 +1013,7 @@ fn check_status_errors(
             .and_then(|v| v.to_str().ok())
             .unwrap_or("");
         tracing::info!(
-            path = %diagnostic_path(api_req),
+            %path,
             log_id = %log_id,
             "server timeout (504)"
         );
@@ -1000,7 +1029,7 @@ fn check_status_errors(
             .and_then(|v| v.to_str().ok())
             .unwrap_or("");
         tracing::info!(
-            path = %diagnostic_path(api_req),
+            %path,
             log_id = %log_id,
             "rate limited (429)"
         );
@@ -1065,8 +1094,7 @@ async fn sensitive_gateway_diagnostics(
 
 fn log_buffered_response(
     config: &Config,
-    mode: SendMode,
-    full_url: &str,
+    diagnostics: &HttpDiagnostics,
     status_code: u16,
     header: &http::HeaderMap,
     raw_body: &[u8],
@@ -1080,21 +1108,20 @@ fn log_buffered_response(
                 .get(CONTENT_TYPE)
                 .and_then(|v| v.to_str().ok())
                 .unwrap_or("");
-            let body_str =
-                response_body_for_debug(mode.omit_bodies(full_url), content_type, raw_body);
+            let body_str = response_body_for_debug(diagnostics.omit_bodies, content_type, raw_body);
             tracing::debug!(
                 status = status_code,
-                url = %crate::url_resolver::diagnostic_url(full_url),
+                url = %diagnostics.url,
                 body = %body_str,
                 "lark.response"
             );
         } else {
-            tracing::debug!(status = status_code, url = %crate::url_resolver::diagnostic_url(full_url), "lark.response");
+            tracing::debug!(status = status_code, url = %diagnostics.url, "lark.response");
         }
     }
 }
 
-fn log_stream_response(config: &Config, full_url: &str, status_code: u16) {
+fn log_stream_response(config: &Config, diagnostic_url: &str, status_code: u16) {
     let enabled = config
         .log_level
         .is_none_or(|lvl| lvl <= tracing::Level::DEBUG);
@@ -1102,12 +1129,12 @@ fn log_stream_response(config: &Config, full_url: &str, status_code: u16) {
         if config.log_req_at_debug {
             tracing::debug!(
                 status = status_code,
-                url = %crate::url_resolver::diagnostic_url(full_url),
+                url = %diagnostic_url,
                 body = "<streaming body>",
                 "lark.response"
             );
         } else {
-            tracing::debug!(status = status_code, url = %crate::url_resolver::diagnostic_url(full_url), "lark.response");
+            tracing::debug!(status = status_code, url = %diagnostic_url, "lark.response");
         }
     }
 }
@@ -1134,14 +1161,9 @@ fn response_body_for_debug<'a>(
     }
 }
 
-fn is_sensitive_log_endpoint(raw_url: &str) -> bool {
-    let path = url::Url::parse(raw_url)
-        .ok()
-        .map(|url| url.path().to_string())
-        .unwrap_or_else(|| raw_url.split('?').next().unwrap_or(raw_url).to_string());
-
+fn is_sensitive_token_path(path: &str) -> bool {
     matches!(
-        path.as_str(),
+        path,
         crate::constants::OAUTH_TOKEN_URL_PATH
             | crate::constants::USER_OAUTH_TOKEN_URL_PATH
             | crate::constants::DEVICE_AUTHORIZATION_URL_PATH
@@ -1151,7 +1173,7 @@ fn is_sensitive_log_endpoint(raw_url: &str) -> bool {
             | crate::constants::TENANT_ACCESS_TOKEN_INTERNAL_URL_PATH
             | crate::constants::TENANT_ACCESS_TOKEN_URL_PATH
             | crate::constants::APPLY_APP_TICKET_PATH
-    ) || SensitiveResource::from_path(&path).is_some()
+    )
 }
 
 fn redact_json_for_logging(value: &Value) -> Value {
@@ -1358,7 +1380,33 @@ mod tests {
     }
 
     #[test]
+    fn drive_title_diagnostics_use_the_method_and_survive_gateway_rewrites() {
+        let url = "https://example.org/open-apis/drive/v1/files/private-id?type=docx";
+        let fallback = SendMode::Resource(RequestPolicy::default());
+        let patch = HttpDiagnostics::new(url, &http::Method::PATCH, fallback);
+        assert!(patch.omit_bodies);
+        assert_eq!(
+            patch.url,
+            "https://example.org/open-apis/drive/v1/files/:file_token"
+        );
+        assert!(!HttpDiagnostics::new(url, &http::Method::DELETE, fallback).omit_bodies);
+
+        let req = ApiReq::new(http::Method::PATCH, "/open-apis/drive/v1/files/private-id");
+        let mode = SendMode::Resource(RequestPolicy::for_request(&test_config(), &req));
+        let gateway = HttpDiagnostics::new(
+            "https://example.org/gateway/private-id?token=private-token",
+            &req.http_method,
+            mode,
+        );
+        assert!(gateway.omit_bodies);
+        assert_eq!(gateway.url, patch.url);
+    }
+
+    #[test]
     fn detects_sensitive_token_log_endpoints() {
+        let is_sensitive_log_endpoint = |url: &str| {
+            HttpDiagnostics::new(url, &http::Method::POST, SendMode::ResolvedAbsolute).omit_bodies
+        };
         assert!(is_sensitive_log_endpoint(
             "https://open.feishu.cn/oauth/v3/token"
         ));
@@ -1369,10 +1417,10 @@ mod tests {
             "https://open.feishu.cn/open-apis/auth/v3/app_access_token/internal?x=1"
         ));
         assert!(is_sensitive_log_endpoint(
-            "/open-apis/auth/v3/tenant_access_token"
+            "https://open.feishu.cn/open-apis/auth/v3/tenant_access_token"
         ));
         assert!(is_sensitive_log_endpoint(
-            "/open-apis/auth/v3/app_ticket/resend"
+            "https://open.feishu.cn/open-apis/auth/v3/app_ticket/resend"
         ));
         assert!(!is_sensitive_log_endpoint(
             "https://open.feishu.cn/open-apis/im/v1/messages"

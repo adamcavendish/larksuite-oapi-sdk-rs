@@ -1,8 +1,9 @@
 # API error diagnostics
 
-`CodeError::msg` retains the original top-level OpenAPI `msg`. The server may
-return a generic label there (such as `invalid param`) and put the actionable
-diagnostic in `error.message`, exposed as `CodeErrorInfo::message`.
+For ordinary endpoints, `CodeError::msg` retains the original top-level
+OpenAPI `msg`. The server may return a generic label there (such as
+`invalid param`) and put the actionable diagnostic in `error.message`,
+exposed as `CodeErrorInfo::message`.
 
 Use `CodeError::effective_message()` for a human-readable diagnostic. It prefers
 a nonempty nested message and otherwise returns `msg`. `CodeError` and
@@ -24,7 +25,24 @@ The typed REST request path classifies nonzero business codes as
 fills an absent or empty body log ID. If a non-success HTTP response carries
 no usable business error, the HTTP error is returned even if the response
 body is empty or non-JSON. On a successful HTTP response with no business error,
-invalid response data still returns a JSON error.
+invalid response data normally returns `LarkError::Json`. Sensitive requests
+use the error handling described below.
+
+## Sensitive requests
+
+Calendar event card searches and share links, personal profile queries,
+Drive quota details, file title updates and new comments use the same
+diagnostic protections as user approval submissions. HTTP debug logs omit
+both bodies. For these six Calendar, Profile and Drive routes, SDK logs use
+path templates to keep user, calendar, event and file IDs out of the logs.
+This applies to raw requests as well.
+
+For sensitive requests, a typed response that fails JSON decoding returns
+`LarkError::Http` with a sanitized description, even on HTTP 2xx. When a
+typed request returns a business error, use its numeric
+code and available diagnostic ID. The SDK replaces server messages that
+could echo private data. Treat successful responses and raw bytes as private
+when adding application logs.
 
 ## Source compatibility
 

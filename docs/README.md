@@ -17,6 +17,10 @@ examples, features, and coverage.
   verification workflow for Card JSON, card callbacks, and CardKit mutations.
 - [Events, WebSockets, and channels](events-and-channels.md) covers webhook
   dispatch, long connections, trusted user channels, replies, and updates.
+- [Calendar event search and sharing](events-and-channels.md#finding-and-sharing-events)
+  covers filtered searches and retrieving share links.
+- [Personal profiles](../src/service/contact/v3/profiles.rs) shows how to
+  request personal statuses and signatures with a user token.
 - [IM chats and feed groups](im-chat-and-feed-groups.md) covers bot and folder
   lookups, personal chat preferences, group rules, and membership changes.
 - [OAuth SSO](oauth-sso.md) covers Feishu and Lark browser authorization,
@@ -68,6 +72,8 @@ examples, features, and coverage.
   downloading a Drive preview artifact with user or tenant credentials.
 - [Drive token lookup](drive-token-lookup.md) covers underlying object metadata
   resolution without implicit download or export.
+- [Drive files and storage](drive-files.md) covers renaming files, posting
+  comments and reading the current user's storage limits.
 - [Docs AI document content](docs-ai.md) covers modern Docx content fetches,
   updates, and version-history operations with user or bot credentials.
 - [Slides AI presentation content](slides-ai.md) covers XML presentation,

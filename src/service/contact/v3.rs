@@ -8,6 +8,9 @@ use crate::service::common::{
     EmptyResp, PageIteratorState, PageQuery, RestRequest, impl_page_iterator_controls,
 };
 
+mod profiles;
+pub use profiles::*;
+
 // ── Domain types ──
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

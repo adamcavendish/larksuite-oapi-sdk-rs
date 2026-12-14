@@ -8,6 +8,9 @@ use crate::service::common::{
     DownloadResp, EmptyResp, PageIteratorState, PageQuery, RestRequest, impl_page_iterator_controls,
 };
 
+mod file_edits;
+pub use file_edits::*;
+
 // ── Domain types ──
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
