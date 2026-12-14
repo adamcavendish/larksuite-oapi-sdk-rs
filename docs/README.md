@@ -47,6 +47,8 @@ examples, features, and coverage.
   preview, irreversible apply, and caller-owned asynchronous status polling.
 - [Spark cloud sessions](spark-sessions.md) covers user-token session lifecycle,
   queue-aware status, chat cancellation, and paginated replies.
+- [Base v3 schema reads](base-v3-schema.md) covers Base metadata, tables,
+  fields, select options, button bindings and view settings.
 - [Base v3 record reads](base-v3-records.md) covers CLI-aligned Base record
   list/search operations and their read-only live verification.
 - [Base v3 application mode](base-v3-apps.md) covers CLI-proven workspace,

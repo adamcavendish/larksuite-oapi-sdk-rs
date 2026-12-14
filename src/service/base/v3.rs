@@ -6,6 +6,9 @@ use crate::error::LarkError;
 use crate::req::RequestOption;
 use crate::service::common::{JsonResp, PageQuery, RestRequest};
 
+mod schema;
+pub use schema::*;
+
 pub type ListRecordResp = JsonResp;
 pub type SearchRecordResp = JsonResp;
 pub type GetFieldExtensionResp = JsonResp;
@@ -833,7 +836,7 @@ impl SetViewVisibleFieldsReqBody {
     }
 }
 
-/// Visible-field configuration for Base v3 views.
+/// Base v3 view metadata, display settings and visible fields.
 pub struct ViewResource<'a> {
     config: &'a Config,
 }

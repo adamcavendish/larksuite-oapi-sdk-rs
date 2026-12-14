@@ -16,6 +16,7 @@ pub(crate) enum SensitiveResource {
     DriveQuota,
     MindnoteNodes,
     TaskAgent,
+    BaseSchema(&'static str),
     Collaborator,
     AutomationTrigger,
     OpenApiKey,
@@ -23,6 +24,65 @@ pub(crate) enum SensitiveResource {
     DdlChanges,
     #[cfg(feature = "ws")]
     WsTenantToken,
+}
+
+// A raw reference can itself be named "open-apis". Locate the entire Base
+// prefix before interpreting individual table, field or view names.
+fn base_schema_template(path: &str) -> Option<&'static str> {
+    let (_, tail) = path.rsplit_once("/open-apis/base/v3/bases/")?;
+    let mut segments = tail.trim_end_matches('/').split('/');
+    match (segments.next()?, segments.next()) {
+        ("" | "templates", None) => return None,
+        (_, None) => return Some("/open-apis/base/v3/bases/:base_token"),
+        (_, Some("tables")) => {}
+        _ => return None,
+    }
+    if segments.next().is_none() {
+        return Some("/open-apis/base/v3/bases/:base_token/tables");
+    }
+
+    macro_rules! table_path {
+        ($suffix:literal) => {
+            concat!(
+                "/open-apis/base/v3/bases/:base_token/tables/:table_id",
+                $suffix
+            )
+        };
+    }
+
+    let Some(collection) = segments.next() else {
+        return Some(table_path!(""));
+    };
+
+    // Each collection has a list, a single item and a fixed set of settings.
+    // Keep adjacent APIs such as visible_fields and field_extensions separate.
+    macro_rules! collection_paths {
+        ($list:literal, $item:literal, $($setting:literal),+) => {
+            match (segments.next(), segments.next(), segments.next()) {
+                (None, None, None) => Some(table_path!($list)),
+                (Some(_), None, None) => Some(concat!(table_path!($list), $item)),
+                $(
+                    (Some(_), Some($setting), None) => {
+                        Some(concat!(table_path!($list), $item, "/", $setting))
+                    }
+                )+
+                _ => None,
+            }
+        };
+    }
+    match collection {
+        "fields" => collection_paths!("/fields", "/:field_id", "options", "button_rule"),
+        "views" => collection_paths!(
+            "/views",
+            "/:view_id",
+            "filter",
+            "sort",
+            "group",
+            "timebar",
+            "card"
+        ),
+        _ => None,
+    }
 }
 
 impl SensitiveResource {
@@ -51,6 +111,11 @@ impl SensitiveResource {
 
     pub(super) fn from_path(path: &str, method: &http::Method) -> Option<Self> {
         let path = path.split(['?', '#']).next()?;
+        if method == http::Method::GET
+            && let Some(template) = base_schema_template(path)
+        {
+            return Some(Self::BaseSchema(template));
+        }
         let (_, raw_route) = path.rsplit_once("/open-apis/")?;
         let route = raw_route.trim_end_matches('/');
         match route {
@@ -119,6 +184,7 @@ impl SensitiveResource {
             Self::DriveComment => Some("/open-apis/drive/v1/files/:file_token/new_comments"),
             Self::DriveQuota => Some("/open-apis/drive/v2/quota_details/:quota_detail_id"),
             Self::MindnoteNodes => Some("/open-apis/mindnote/v1/mindnotes/:mindnote_id/nodes"),
+            Self::BaseSchema(template) => Some(template),
             _ => None,
         }
     }
@@ -133,6 +199,7 @@ impl SensitiveResource {
             Self::DriveQuota => "Drive quota",
             Self::MindnoteNodes => "Mindnote nodes",
             Self::TaskAgent => "Task agent",
+            Self::BaseSchema(_) => "Base schema",
             Self::Collaborator => "Spark collaborator",
             Self::AutomationTrigger => "Spark automation trigger",
             Self::OpenApiKey => "Spark OpenAPI key",
