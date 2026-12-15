@@ -10,7 +10,9 @@ use crate::req::RequestOption;
 use crate::service::common::{RestRequest, validate_path_id, validate_user_or_tenant_json};
 use crate::transport::SensitiveResource;
 
+mod sharing;
 mod types;
+pub use sharing::*;
 pub use types::*;
 
 const MAX_RECORDS: usize = 200;

@@ -95,3 +95,69 @@ uses `base:app:update`. Each write is sent once. The SDK checks the outer
 response and the [nested business result](https://github.com/larksuite/cli/blob/ed1250820a5838b150a94488a8ecde50a0bdf009/shortcuts/base/base_role_common.go)
 even on a successful HTTP response. A nonzero inner code returns
 `LarkError::Api` with a redacted message.
+
+## Record attachments
+
+Use `record.get_attachments` with 1–10 distinct record IDs. The result maps
+each record ID to its attachment fields. Each field contains an ordered list
+of files. To download a file, pass its token and optional `extra_info` to
+the Drive media download API. Treat both values as sensitive.
+
+Use a resolved attachment field ID (`fld…`) to change one cell. Each call
+accepts 1–50 distinct file tokens. Obtain tokens from Drive media uploads
+using `bitable_file` and the Base token as the parent node.
+
+```rust,no_run
+# use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+use larksuite_oapi_sdk_rs::service::base::v3::{AttachmentCell, AttachmentToAppend};
+
+# async fn attach(client: &LarkClient, token: &str, file_token: &str, option: &RequestOption) -> Result<(), LarkError> {
+let records = client.base_v3().record;
+let cell = AttachmentCell::new("rec_order", "fld_receipts");
+let receipt = AttachmentToAppend::new(file_token).image_size(640, 480);
+records.append_attachments(token, "tbl_orders", cell, &[receipt], option).await?;
+let updated = records.get_attachments(token, "tbl_orders", &["rec_order"], option).await?;
+# Ok(())
+# }
+```
+
+`remove_attachments` accepts a slice of file tokens and removes them from
+the selected cell. The SDK never transfers or deletes Drive files as part
+of these calls. The [CLI attachment workflow](https://github.com/larksuite/cli/blob/ed1250820a5838b150a94488a8ecde50a0bdf009/shortcuts/base/record_upload_attachment.go)
+also looks up field IDs and transfers media. These are separate SDK calls.
+
+## Record and form share tokens
+
+Pass the token from a record link to `record.get_share_meta`. This returns
+the Base, table and record identifiers without fetching the record itself.
+
+For a form link, use `form.get_by_share_token` to inspect the questions.
+Check each title, type, required flag and visibility filter. Submit answers
+only for visible questions. The caller evaluates filters and chooses answers.
+The example assumes a visible numeric question named `Rating`.
+
+```rust,no_run
+# use larksuite_oapi_sdk_rs::{JsonValue, LarkClient, LarkError, RequestOption};
+use larksuite_oapi_sdk_rs::service::base::v3::RecordFields;
+
+# async fn answer(client: &LarkClient, share_token: &str, option: &RequestOption) -> Result<(), LarkError> {
+let form = client.base_v3().form;
+let detail = form.get_by_share_token(share_token, option).await?;
+let answers = RecordFields::from([("Rating".into(), JsonValue::from_serializable(5)?)]);
+let submitted = form.submit(share_token, &answers, option).await?;
+let record_id = submitted.data.and_then(|data| data.record_id);
+# Ok(())
+# }
+```
+
+For a file answer, the [CLI form workflow](https://github.com/larksuite/cli/blob/ed1250820a5838b150a94488a8ecde50a0bdf009/shortcuts/base/base_form_submit.go)
+uploads media with parent type `bitable_tmp_point`, the form's `base_token`
+as parent node and `{"share_token":"…"}` as the JSON `extra` parameter.
+Include the uploaded file descriptors in the answer array for that title.
+The SDK sends the answer map as `content` and never opens local paths.
+
+Record attachment reads use `base:record:read` and writes use
+`base:record:update`. Form detail and submission use `base:form:read` and
+`base:form:update`. Media transfer requires separate Drive permissions.
+All six calls use user or tenant credentials. Metadata and detail reads
+can retry. Attachment writes and form submissions use one attempt.

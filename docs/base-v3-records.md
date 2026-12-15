@@ -4,6 +4,8 @@ Use `client.base_v3().record` with a Base document token and a table ID or name.
 Supply a user or tenant access token in `RequestOption`, or let the SDK obtain
 a tenant token. The SDK sets `X-App-Id` from the client configuration.
 Use [schema reads](base-v3-schema.md) to find field names and types.
+See [record attachments](base-v3-management.md#record-attachments) and
+[record share tokens](base-v3-management.md#record-and-form-share-tokens) for file and link operations.
 
 ## Finding records
 
