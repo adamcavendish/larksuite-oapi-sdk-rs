@@ -46,24 +46,39 @@ fn base_resource(path: &str, method: &http::Method) -> Option<SensitiveResource>
 
     let mut segments = tail.split('/');
     let _base = segments.next()?;
-    if segments.next()? != "tables" {
-        return None;
-    }
-    let _table = segments.next()?;
     match segments.next()? {
-        "views" => {
-            // Writes share the read templates. Only the collection accepts POST,
-            // the view accepts PATCH/DELETE and its known settings accept PUT.
-            return match (method, segments.next(), segments.next()) {
-                (&http::Method::POST, None, None)
-                | (&http::Method::PATCH | &http::Method::DELETE, Some(_), None)
-                | (&http::Method::PUT, Some(_), Some(_)) => {
-                    base_schema_template(tail).map(SensitiveResource::BaseSchema)
-                }
+        "copy_table_state" if method == http::Method::POST && segments.next().is_none() => {
+            return Some(SensitiveResource::BaseSchema(
+                "/open-apis/base/v3/bases/:base_token/copy_table_state",
+            ));
+        }
+        "tables" => {}
+        _ => return None,
+    }
+    // Writes share the read templates, but each resource accepts different
+    // methods. Keep adjacent routes such as field extensions separate.
+    let schema = || base_schema_template(tail).map(SensitiveResource::BaseSchema);
+    match (segments.next(), segments.next()) {
+        (None, None) if method == http::Method::POST => return schema(),
+        (Some(_), None) if matches!(*method, http::Method::PATCH | http::Method::DELETE) => {
+            return schema();
+        }
+        (Some(_), Some("copy")) if method == http::Method::POST && segments.next().is_none() => {
+            return Some(SensitiveResource::BaseSchema(
+                "/open-apis/base/v3/bases/:base_token/tables/:table_id/copy",
+            ));
+        }
+        (Some(_), Some(collection @ ("fields" | "views"))) => {
+            return match (collection, method, segments.next(), segments.next()) {
+                (_, &http::Method::POST, None, None)
+                | (_, &http::Method::DELETE, Some(_), None)
+                | ("fields", &http::Method::PUT, Some(_), None | Some("button_rule"))
+                | ("views", &http::Method::PATCH, Some(_), None)
+                | ("views", &http::Method::PUT, Some(_), Some(_)) => schema(),
                 _ => None,
             };
         }
-        "records" => {}
+        (Some(_), Some("records")) => {}
         _ => return None,
     }
     // Only match the new record operations. Search and share links have

@@ -1,4 +1,4 @@
-//! Read Base metadata and manage views without fetching records.
+//! Read Base metadata and manage tables, fields and views.
 
 use super::{V3, ViewResource, with_app_id};
 use crate::config::Config;
@@ -8,10 +8,21 @@ use crate::req::RequestOption;
 use crate::service::common::{RestRequest, validate_path_id, validate_user_or_tenant_json};
 use crate::transport::SensitiveResource;
 
+mod table_copy;
+mod table_writes;
 mod types;
 mod view_writes;
+pub use table_copy::*;
+pub use table_writes::*;
 pub use types::*;
 pub use view_writes::*;
+
+fn required(name: &str, value: &str) -> Result<(), LarkError> {
+    if value.trim().is_empty() {
+        return Err(LarkError::IllegalParam(format!("{name} must not be blank")));
+    }
+    Ok(())
+}
 
 /// A single offset-based page. Defaults depend on the collection:
 /// 300 tables or fields, 100 views, or 30 select options.
@@ -57,7 +68,6 @@ fn schema_request<'a>(
     option: &'a RequestOption,
 ) -> Result<RestRequest<'a>, LarkError> {
     validate_user_or_tenant_json(config, option)?;
-    let read = method == http::Method::GET;
     let mut request = RestRequest::new(
         config,
         method,
@@ -70,11 +80,8 @@ fn schema_request<'a>(
         validate_path_id(key, value)?;
         request = request.path_param(key, value);
     }
-    Ok(if read {
-        request
-    } else {
-        request.without_replay()
-    })
+    // A copy status read also uses POST. Writes opt out of replay at the call site.
+    Ok(request)
 }
 
 /// Data tables in a Base document.

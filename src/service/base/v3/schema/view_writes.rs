@@ -3,7 +3,7 @@
 use serde::Serialize;
 
 use super::{
-    BaseView, ViewCard, ViewFilter, ViewOrder, ViewResource, ViewTimebar, schema_request,
+    BaseView, ViewCard, ViewFilter, ViewOrder, ViewResource, ViewTimebar, required, schema_request,
     view_params, with_app_id,
 };
 use crate::service::common::EmptyResp;
@@ -199,13 +199,6 @@ impl_resp!(SetViewGroupResp, Vec<ViewOrder>);
 impl_resp!(SetViewTimebarResp, ViewTimebar);
 impl_resp!(SetViewCardResp, ViewCard);
 
-fn required(name: &str, value: &str) -> Result<(), LarkError> {
-    if value.trim().is_empty() {
-        return Err(LarkError::IllegalParam(format!("{name} must not be blank")));
-    }
-    Ok(())
-}
-
 fn validate_order(rules: &[ViewOrderRule], max: usize) -> Result<(), LarkError> {
     if rules.len() > max {
         return Err(LarkError::IllegalParam(format!(
@@ -247,6 +240,7 @@ impl ViewResource<'_> {
             &[("base_token", base_token), ("table_id", table_id)],
             &option,
         )?
+        .without_replay()
         .json_body(body)?
         .send_response::<BaseView, CreateViewResp>()
         .await
@@ -270,6 +264,7 @@ impl ViewResource<'_> {
             &view_params(base_token, table_id, view_id),
             &option,
         )?
+        .without_replay()
         .json_body(&serde_json::json!({"name": name}))?
         .send_response::<BaseView, RenameViewResp>()
         .await
@@ -291,6 +286,7 @@ impl ViewResource<'_> {
             &view_params(base_token, table_id, view_id),
             &option,
         )?
+        .without_replay()
         .send_empty()
         .await
     }
@@ -321,6 +317,7 @@ impl ViewResource<'_> {
             &view_params(base_token, table_id, view_id),
             &option,
         )?
+        .without_replay()
         .json_body(body)?
         .send_response::<ViewFilter, SetViewFilterResp>()
         .await
@@ -344,6 +341,7 @@ impl ViewResource<'_> {
             &view_params(base_token, table_id, view_id),
             &option,
         )?
+        .without_replay()
         .json_body(body)?
         .send_response::<Vec<ViewOrder>, SetViewSortResp>()
         .await
@@ -367,6 +365,7 @@ impl ViewResource<'_> {
             &view_params(base_token, table_id, view_id),
             &option,
         )?
+        .without_replay()
         .json_body(body)?
         .send_response::<Vec<ViewOrder>, SetViewGroupResp>()
         .await
@@ -392,6 +391,7 @@ impl ViewResource<'_> {
             &view_params(base_token, table_id, view_id),
             &option,
         )?
+        .without_replay()
         .json_body(body)?
         .send_response::<ViewTimebar, SetViewTimebarResp>()
         .await
@@ -417,6 +417,7 @@ impl ViewResource<'_> {
             &view_params(base_token, table_id, view_id),
             &option,
         )?
+        .without_replay()
         .json_body(body)?
         .send_response::<ViewCard, SetViewCardResp>()
         .await

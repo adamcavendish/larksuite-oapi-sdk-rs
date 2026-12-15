@@ -34,6 +34,7 @@ HTTP debug logs omit request and response bodies for user approval submissions,
 calendar event card searches and share links, personal profile queries, Drive
 quota details, file title updates, new comments, Mindnote node reads and edits,
 Task agent writes, [Base v3 schema reads](base-v3-schema.md),
+[table, field and button writes and copy status queries](base-v3-tables.md),
 [view lifecycle and configuration writes](base-v3-views.md) and the
 [Base v3 record](base-v3-records.md) methods `batch_get`, `list_history`,
 `create`, `update`, `batch_create`, `batch_update` and `batch_delete`. SDK logs use
