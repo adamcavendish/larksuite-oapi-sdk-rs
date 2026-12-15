@@ -1,4 +1,4 @@
-//! Read Base metadata and table structure without fetching records.
+//! Read Base metadata and manage views without fetching records.
 
 use super::{V3, ViewResource, with_app_id};
 use crate::config::Config;
@@ -9,7 +9,9 @@ use crate::service::common::{RestRequest, validate_path_id, validate_user_or_ten
 use crate::transport::SensitiveResource;
 
 mod types;
+mod view_writes;
 pub use types::*;
+pub use view_writes::*;
 
 /// A single offset-based page. Defaults depend on the collection:
 /// 300 tables or fields, 100 views, or 30 select options.
@@ -47,16 +49,18 @@ impl SchemaPage {
     }
 }
 
-fn schema_get<'a>(
+fn schema_request<'a>(
     config: &'a Config,
+    method: http::Method,
     path: &'static str,
     params: &[(&str, &str)],
     option: &'a RequestOption,
 ) -> Result<RestRequest<'a>, LarkError> {
     validate_user_or_tenant_json(config, option)?;
+    let read = method == http::Method::GET;
     let mut request = RestRequest::new(
         config,
-        http::Method::GET,
+        method,
         path,
         vec![AccessTokenType::User, AccessTokenType::Tenant],
         option,
@@ -66,7 +70,11 @@ fn schema_get<'a>(
         validate_path_id(key, value)?;
         request = request.path_param(key, value);
     }
-    Ok(request)
+    Ok(if read {
+        request
+    } else {
+        request.without_replay()
+    })
 }
 
 /// Data tables in a Base document.
@@ -120,8 +128,9 @@ impl<'a> V3<'a> {
             ));
         }
         let option = with_app_id(self.view.config, option)?;
-        schema_get(
+        schema_request(
             self.view.config,
+            http::Method::GET,
             "/open-apis/base/v3/bases/:base_token",
             &[("base_token", base_token)],
             &option,
@@ -140,8 +149,9 @@ impl TableResource<'_> {
         option: &RequestOption,
     ) -> Result<ListTablesResp, LarkError> {
         let option = with_app_id(self.config, option)?;
-        schema_get(
+        schema_request(
             self.config,
+            http::Method::GET,
             "/open-apis/base/v3/bases/:base_token/tables",
             &[("base_token", base_token)],
             &option,
@@ -160,8 +170,9 @@ impl TableResource<'_> {
         option: &RequestOption,
     ) -> Result<GetTableResp, LarkError> {
         let option = with_app_id(self.config, option)?;
-        schema_get(
+        schema_request(
             self.config,
+            http::Method::GET,
             "/open-apis/base/v3/bases/:base_token/tables/:table_id",
             &[("base_token", base_token), ("table_id", table_id)],
             &option,
@@ -193,8 +204,9 @@ impl FieldResource<'_> {
         option: &RequestOption,
     ) -> Result<ListFieldsResp, LarkError> {
         let option = with_app_id(self.config, option)?;
-        schema_get(
+        schema_request(
             self.config,
+            http::Method::GET,
             "/open-apis/base/v3/bases/:base_token/tables/:table_id/fields",
             &[("base_token", base_token), ("table_id", table_id)],
             &option,
@@ -214,8 +226,9 @@ impl FieldResource<'_> {
         option: &RequestOption,
     ) -> Result<GetFieldResp, LarkError> {
         let option = with_app_id(self.config, option)?;
-        schema_get(
+        schema_request(
             self.config,
+            http::Method::GET,
             "/open-apis/base/v3/bases/:base_token/tables/:table_id/fields/:field_id",
             &field_params(base_token, table_id, field_id),
             &option,
@@ -235,8 +248,9 @@ impl FieldResource<'_> {
         option: &RequestOption,
     ) -> Result<SearchFieldOptionsResp, LarkError> {
         let option = with_app_id(self.config, option)?;
-        schema_get(
+        schema_request(
             self.config,
+            http::Method::GET,
             "/open-apis/base/v3/bases/:base_token/tables/:table_id/fields/:field_id/options",
             &field_params(base_token, table_id, field_id),
             &option,
@@ -262,8 +276,9 @@ impl FieldResource<'_> {
             ));
         }
         let option = with_app_id(self.config, option)?;
-        schema_get(
+        schema_request(
             self.config,
+            http::Method::GET,
             "/open-apis/base/v3/bases/:base_token/tables/:table_id/fields/:field_id/button_rule",
             &field_params(base_token, table_id, field_id),
             &option,
@@ -295,8 +310,9 @@ impl ViewResource<'_> {
         option: &RequestOption,
     ) -> Result<ListViewsResp, LarkError> {
         let option = with_app_id(self.config, option)?;
-        schema_get(
+        schema_request(
             self.config,
+            http::Method::GET,
             "/open-apis/base/v3/bases/:base_token/tables/:table_id/views",
             &[("base_token", base_token), ("table_id", table_id)],
             &option,
@@ -316,8 +332,9 @@ impl ViewResource<'_> {
         option: &RequestOption,
     ) -> Result<GetViewResp, LarkError> {
         let option = with_app_id(self.config, option)?;
-        schema_get(
+        schema_request(
             self.config,
+            http::Method::GET,
             "/open-apis/base/v3/bases/:base_token/tables/:table_id/views/:view_id",
             &view_params(base_token, table_id, view_id),
             &option,
@@ -335,8 +352,9 @@ impl ViewResource<'_> {
         option: &RequestOption,
     ) -> Result<GetViewFilterResp, LarkError> {
         let option = with_app_id(self.config, option)?;
-        schema_get(
+        schema_request(
             self.config,
+            http::Method::GET,
             "/open-apis/base/v3/bases/:base_token/tables/:table_id/views/:view_id/filter",
             &view_params(base_token, table_id, view_id),
             &option,
@@ -354,8 +372,9 @@ impl ViewResource<'_> {
         option: &RequestOption,
     ) -> Result<GetViewSortResp, LarkError> {
         let option = with_app_id(self.config, option)?;
-        schema_get(
+        schema_request(
             self.config,
+            http::Method::GET,
             "/open-apis/base/v3/bases/:base_token/tables/:table_id/views/:view_id/sort",
             &view_params(base_token, table_id, view_id),
             &option,
@@ -373,8 +392,9 @@ impl ViewResource<'_> {
         option: &RequestOption,
     ) -> Result<GetViewGroupResp, LarkError> {
         let option = with_app_id(self.config, option)?;
-        schema_get(
+        schema_request(
             self.config,
+            http::Method::GET,
             "/open-apis/base/v3/bases/:base_token/tables/:table_id/views/:view_id/group",
             &view_params(base_token, table_id, view_id),
             &option,
@@ -392,8 +412,9 @@ impl ViewResource<'_> {
         option: &RequestOption,
     ) -> Result<GetViewTimebarResp, LarkError> {
         let option = with_app_id(self.config, option)?;
-        schema_get(
+        schema_request(
             self.config,
+            http::Method::GET,
             "/open-apis/base/v3/bases/:base_token/tables/:table_id/views/:view_id/timebar",
             &view_params(base_token, table_id, view_id),
             &option,
@@ -411,8 +432,9 @@ impl ViewResource<'_> {
         option: &RequestOption,
     ) -> Result<GetViewCardResp, LarkError> {
         let option = with_app_id(self.config, option)?;
-        schema_get(
+        schema_request(
             self.config,
+            http::Method::GET,
             "/open-apis/base/v3/bases/:base_token/tables/:table_id/views/:view_id/card",
             &view_params(base_token, table_id, view_id),
             &option,

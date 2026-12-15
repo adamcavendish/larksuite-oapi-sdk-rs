@@ -50,8 +50,21 @@ fn base_resource(path: &str, method: &http::Method) -> Option<SensitiveResource>
         return None;
     }
     let _table = segments.next()?;
-    if segments.next()? != "records" {
-        return None;
+    match segments.next()? {
+        "views" => {
+            // Writes share the read templates. Only the collection accepts POST,
+            // the view accepts PATCH/DELETE and its known settings accept PUT.
+            return match (method, segments.next(), segments.next()) {
+                (&http::Method::POST, None, None)
+                | (&http::Method::PATCH | &http::Method::DELETE, Some(_), None)
+                | (&http::Method::PUT, Some(_), Some(_)) => {
+                    base_schema_template(tail).map(SensitiveResource::BaseSchema)
+                }
+                _ => None,
+            };
+        }
+        "records" => {}
+        _ => return None,
     }
     // Only match the new record operations. Search and share links have
     // their own error contracts, even though they also use POST.
@@ -256,7 +269,10 @@ impl SensitiveResource {
     }
 
     pub(super) fn gateway_diagnostics(self, method: &http::Method) -> bool {
-        matches!(self, Self::Collaborator | Self::BaseRecords(_)) || method == http::Method::GET
+        matches!(
+            self,
+            Self::Collaborator | Self::BaseSchema(_) | Self::BaseRecords(_)
+        ) || method == http::Method::GET
     }
 
     pub(super) fn decode_redirect(self) -> bool {

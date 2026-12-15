@@ -49,6 +49,8 @@ examples, features, and coverage.
   queue-aware status, chat cancellation, and paginated replies.
 - [Base v3 schema reads](base-v3-schema.md) covers Base metadata, tables,
   fields, select options, button bindings and view settings.
+- [Base v3 views](base-v3-views.md) covers creating, renaming and deleting
+  views and replacing filters, sorting, groups, timelines and card covers.
 - [Base v3 records](base-v3-records.md) covers record selection, search,
   change history, single and batch writes, and read-only live verification.
 - [Base v3 application mode](base-v3-apps.md) covers CLI-proven workspace,
