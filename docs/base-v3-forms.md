@@ -3,6 +3,7 @@
 `client.base_v3()` provides form lifecycle operations through `form`, and
 form-question operations through `form_question`. Both resources accept user
 or tenant access tokens in `RequestOption`.
+For respondent access, see [shared forms](base-v3-management.md#record-and-form-share-tokens).
 
 ```rust,no_run
 use larksuite_oapi_sdk_rs::{LarkClient, RequestOption};

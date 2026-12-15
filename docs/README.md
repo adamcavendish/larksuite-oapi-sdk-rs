@@ -49,6 +49,7 @@ examples, features, and coverage.
   queue-aware status, chat cancellation, and paginated replies.
 - [Base v3 documents and sidebar blocks](base-v3-management.md) covers creating
   and copying a Base, organizing its sidebar and managing roles and permissions.
+  It also covers record attachments, shared records and form submissions.
 - [Base v3 schema reads](base-v3-schema.md) covers Base metadata, tables,
   fields, select options, button bindings and view settings.
 - [Base v3 tables and fields](base-v3-tables.md) covers table and field

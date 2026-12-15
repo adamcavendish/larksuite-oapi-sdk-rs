@@ -39,8 +39,33 @@ fn base_resource(path: &str, method: &http::Method) -> Option<SensitiveResource>
     {
         return Some(SensitiveResource::BaseSchema("/open-apis/base/v3/bases"));
     }
+    if method == http::Method::GET
+        && let Some((_, "meta")) = path
+            .trim_end_matches('/')
+            .rsplit_once("/open-apis/base/v3/record_share/")
+            .and_then(|(_, tail)| tail.split_once('/'))
+    {
+        return Some(SensitiveResource::BaseRecords(
+            "/open-apis/base/v3/record_share/:record_share_token/meta",
+        ));
+    }
     let (_, tail) = path.rsplit_once("/open-apis/base/v3/bases/")?;
     let tail = tail.trim_end_matches('/');
+    if method == http::Method::POST {
+        match tail {
+            "tables/forms/detail" => {
+                return Some(SensitiveResource::BaseRecords(
+                    "/open-apis/base/v3/bases/tables/forms/detail",
+                ));
+            }
+            "tables/forms/submit" => {
+                return Some(SensitiveResource::BaseRecords(
+                    "/open-apis/base/v3/bases/tables/forms/submit",
+                ));
+            }
+            _ => {}
+        }
+    }
     if let Some((_, action)) = tail.split_once('/') {
         let role = match (method, action) {
             (&http::Method::PUT, "advperm/enable") => {
@@ -135,6 +160,21 @@ fn base_resource(path: &str, method: &http::Method) -> Option<SensitiveResource>
             };
         }
         (Some(_), Some("records")) => {}
+        (Some(_), Some(action)) if method == http::Method::POST && segments.next().is_none() => {
+            let template = match action {
+                "get_attachments" => {
+                    "/open-apis/base/v3/bases/:base_token/tables/:table_id/get_attachments"
+                }
+                "append_attachments" => {
+                    "/open-apis/base/v3/bases/:base_token/tables/:table_id/append_attachments"
+                }
+                "remove_attachments" => {
+                    "/open-apis/base/v3/bases/:base_token/tables/:table_id/remove_attachments"
+                }
+                _ => return None,
+            };
+            return Some(SensitiveResource::BaseRecords(template));
+        }
         _ => return None,
     }
     // Only match the new record operations. Search and share links have

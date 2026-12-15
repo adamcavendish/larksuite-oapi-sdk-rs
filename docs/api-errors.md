@@ -37,6 +37,7 @@ quota details, file title updates, new comments, Mindnote node reads and edits,
 [whiteboard exports](whiteboard-export.md),
 Task agent writes, [Base v3 schema reads](base-v3-schema.md),
 [Base documents, sidebar blocks, roles and advanced permissions](base-v3-management.md),
+[attachments and shared records and forms](base-v3-management.md#record-attachments),
 [table, field and button writes and copy status queries](base-v3-tables.md),
 [view lifecycle and configuration writes](base-v3-views.md) and the
 [Base v3 record](base-v3-records.md) methods `batch_get`, `list_history`,
