@@ -32,6 +32,13 @@ pub(crate) enum SensitiveResource {
 // A raw reference can itself be named "open-apis". Locate the entire Base
 // prefix before interpreting individual table, field or view names.
 fn base_resource(path: &str, method: &http::Method) -> Option<SensitiveResource> {
+    if method == http::Method::POST
+        && path
+            .trim_end_matches('/')
+            .ends_with("/open-apis/base/v3/bases")
+    {
+        return Some(SensitiveResource::BaseSchema("/open-apis/base/v3/bases"));
+    }
     let (_, tail) = path.rsplit_once("/open-apis/base/v3/bases/")?;
     let tail = tail.trim_end_matches('/');
     if method == http::Method::GET {
@@ -49,6 +56,32 @@ fn base_resource(path: &str, method: &http::Method) -> Option<SensitiveResource>
     let mut segments = tail.split('/');
     let _base = segments.next()?;
     match segments.next()? {
+        "copy" if method == http::Method::POST && segments.next().is_none() => {
+            return Some(SensitiveResource::BaseSchema(
+                "/open-apis/base/v3/bases/:base_token/copy",
+            ));
+        }
+        "blocks" => {
+            let template = match (method, segments.next(), segments.next(), segments.next()) {
+                (&http::Method::POST, None, None, None) => {
+                    "/open-apis/base/v3/bases/:base_token/blocks"
+                }
+                (&http::Method::POST, Some("list"), None, None) => {
+                    "/open-apis/base/v3/bases/:base_token/blocks/list"
+                }
+                (&http::Method::POST, Some(_), Some("move"), None) => {
+                    "/open-apis/base/v3/bases/:base_token/blocks/:block_id/move"
+                }
+                (&http::Method::POST, Some(_), Some("rename"), None) => {
+                    "/open-apis/base/v3/bases/:base_token/blocks/:block_id/rename"
+                }
+                (&http::Method::DELETE, Some(_), None, None) => {
+                    "/open-apis/base/v3/bases/:base_token/blocks/:block_id"
+                }
+                _ => return None,
+            };
+            return Some(SensitiveResource::BaseSchema(template));
+        }
         "copy_table_state" if method == http::Method::POST && segments.next().is_none() => {
             return Some(SensitiveResource::BaseSchema(
                 "/open-apis/base/v3/bases/:base_token/copy_table_state",

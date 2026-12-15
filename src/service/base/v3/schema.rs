@@ -1,4 +1,4 @@
-//! Read Base metadata and manage tables, fields and views.
+//! Manage Base documents, sidebar blocks, tables, fields and views.
 
 use super::{V3, ViewResource, with_app_id};
 use crate::config::Config;
@@ -8,10 +8,12 @@ use crate::req::RequestOption;
 use crate::service::common::{RestRequest, validate_path_id, validate_user_or_tenant_json};
 use crate::transport::SensitiveResource;
 
+mod bases;
 mod table_copy;
 mod table_writes;
 mod types;
 mod view_writes;
+pub use bases::*;
 pub use table_copy::*;
 pub use table_writes::*;
 pub use types::*;
@@ -80,7 +82,7 @@ fn schema_request<'a>(
         validate_path_id(key, value)?;
         request = request.path_param(key, value);
     }
-    // A copy status read also uses POST. Writes opt out of replay at the call site.
+    // Some reads also use POST. Writes opt out of replay at the call site.
     Ok(request)
 }
 
