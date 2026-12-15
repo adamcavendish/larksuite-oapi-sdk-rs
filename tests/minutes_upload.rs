@@ -1,0 +1,321 @@
+mod common;
+
+use common::{
+    check, http_response, http_response_with_headers, mock_server_with_requests, success,
+};
+use larksuite_oapi_sdk_rs::service::minutes::UploadMinutesRespData;
+use larksuite_oapi_sdk_rs::{
+    AccessTokenType, ApiReq, LarkClient, LarkError, ReqBody, RequestOption,
+};
+use serde_json::{Value, json};
+
+fn client(addr: std::net::SocketAddr) -> LarkClient {
+    LarkClient::builder("app", "secret")
+        .base_url(format!("http://{addr}"))
+        .max_retries(3)
+        .build()
+        .unwrap()
+}
+
+fn user() -> RequestOption {
+    RequestOption {
+        user_access_token: Some("user".into()),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn upload_uses_only_the_drive_file_token_and_keeps_the_complete_link() {
+    let link = "https://sample.feishu.cn/minutes/obcn123/?from=upload#start";
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({"minute_url":link})),
+        success(json!({"minutes":{"minutes_token":"obcn123","topic":"Review"}})),
+    ])
+    .await;
+    let sdk = client(addr);
+    let minutes = sdk.minutes().minutes;
+    let data = minutes
+        .upload("boxcn123456", &user())
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    assert_eq!(data.minute_url.as_deref(), Some(link));
+    let token = data.minute_token().unwrap();
+    assert_eq!(token, "obcn123");
+    assert_eq!(requests.lock().unwrap().len(), 1);
+
+    let info = minutes
+        .get(&token, None, &user())
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    assert_eq!(info.minutes.unwrap().topic.as_deref(), Some("Review"));
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    check(
+        &requests[0],
+        "POST /open-apis/minutes/v1/minutes/upload",
+        "user",
+        Some(json!({"file_token":"boxcn123456"})),
+    );
+    assert!(requests[0].contains("content-type: application/json"));
+    check(
+        &requests[1],
+        "GET /open-apis/minutes/v1/minutes/obcn123",
+        "user",
+        None,
+    );
+    server.abort();
+}
+
+#[test]
+fn token_extraction_is_optional_and_uses_only_the_minutes_path_segment() {
+    for (link, expected) in [
+        (
+            "https://example.larksuite.com/minutes/obcn123",
+            Some("obcn123"),
+        ),
+        ("https://example.com/site/minutes/abc%31?x=1", Some("abc1")),
+        ("https://example.com/docx/abc?next=/minutes/obcn123", None),
+        ("https://example.com/minutes/", None),
+        ("https://example.com/minutes//abc", None),
+        ("https://example.com/minutes/a%2Fb", None),
+        ("https://example.com/minutes/a%3Fb", None),
+        ("ftp://example.com/minutes/obcn123", None),
+        ("://bad", None),
+    ] {
+        let data: UploadMinutesRespData =
+            serde_json::from_value(json!({"minute_url":link})).unwrap();
+        assert_eq!(data.minute_token().as_deref(), expected, "{link}");
+        assert_eq!(data.minute_url.as_deref(), Some(link));
+    }
+    assert_eq!(UploadMinutesRespData::default().minute_token(), None);
+}
+
+#[tokio::test]
+async fn upload_rejects_invalid_input_and_credential_overrides_before_any_request() {
+    let (addr, server, requests) = mock_server_with_requests(vec![success(json!({}))]).await;
+    let sdk = client(addr);
+    let minutes = sdk.minutes().minutes;
+    for file in [
+        "",
+        "  ",
+        "..",
+        "private/../file",
+        "private?file",
+        "private#file",
+        "private%2Ffile",
+        "private\nfile",
+    ] {
+        let err = minutes.upload(file, &user()).await.unwrap_err();
+        assert!(matches!(err, LarkError::IllegalParam(_)));
+        assert!(!format!("{err:?}").contains("private"));
+    }
+    let mut headers = http::HeaderMap::new();
+    headers.insert(
+        http::header::AUTHORIZATION,
+        "Bearer override".parse().unwrap(),
+    );
+    for option in [
+        RequestOption::default(),
+        RequestOption {
+            user_access_token: Some("  ".into()),
+            ..Default::default()
+        },
+        RequestOption {
+            tenant_access_token: Some("tenant".into()),
+            ..Default::default()
+        },
+        RequestOption {
+            app_access_token: Some("app".into()),
+            ..Default::default()
+        },
+        RequestOption {
+            tenant_access_token: Some("tenant".into()),
+            ..user()
+        },
+        RequestOption {
+            file_download: true,
+            ..user()
+        },
+        RequestOption {
+            headers: Some(headers.clone()),
+            ..user()
+        },
+    ] {
+        assert!(matches!(
+            minutes.upload("boxcn123456", &option).await,
+            Err(LarkError::IllegalParam(_))
+        ));
+    }
+    let override_client = LarkClient::builder("app", "secret")
+        .base_url(format!("http://{addr}"))
+        .default_headers(headers)
+        .build()
+        .unwrap();
+    assert!(matches!(
+        override_client
+            .minutes()
+            .minutes
+            .upload("boxcn123456", &user())
+            .await,
+        Err(LarkError::IllegalParam(_))
+    ));
+    assert!(requests.lock().unwrap().is_empty());
+    server.abort();
+}
+
+#[tokio::test]
+async fn upload_never_replays_a_transcription_and_preserves_gateway_diagnostics() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        http_response_with_headers(
+            429,
+            "X-Request-Id: safe-id\r\n",
+            r#"{"code":321,"msg":"private-limit"}"#,
+        ),
+        http_response(504, ""),
+        http_response_with_headers(307, "Location: /unexpected-replay\r\n", ""),
+        http_response(
+            200,
+            r#"{"code":99991663,"msg":"private-expired","data":"invalid"}"#,
+        ),
+    ])
+    .await;
+    let sdk = client(addr);
+    let minutes = sdk.minutes().minutes;
+    let option = user();
+    let upload = || minutes.upload("boxcn123456", &option);
+    let err = upload().await.unwrap_err();
+    assert!(!format!("{err:?}").contains("private-"));
+    assert!(
+        matches!(err, LarkError::RateLimited(msg) if msg.contains("safe-id") && msg.contains("321"))
+    );
+    assert!(matches!(upload().await, Err(LarkError::ServerTimeout(_))));
+    assert!(
+        matches!(upload().await, Err(LarkError::Http(aioduct::Error::Status(code))) if code == 307)
+    );
+    assert!(matches!(upload().await, Err(LarkError::Api(e)) if e.code == 99991663));
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 4);
+    for request in requests.iter() {
+        check(
+            request,
+            "POST /open-apis/minutes/v1/minutes/upload",
+            "user",
+            Some(json!({"file_token":"boxcn123456"})),
+        );
+    }
+    server.abort();
+}
+
+#[tokio::test]
+async fn reads_on_the_same_path_keep_existing_retries_and_error_messages() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        http_response(504, ""),
+        http_response(200, r#"{"code":123,"msg":"minute unavailable"}"#),
+    ])
+    .await;
+    let sdk = client(addr);
+    let tenant = RequestOption {
+        tenant_access_token: Some("tenant".into()),
+        ..Default::default()
+    };
+    let err = sdk
+        .minutes()
+        .minutes
+        .get("upload", None, &tenant)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, LarkError::Api(e) if e.code == 123 && e.msg == "minute unavailable"));
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    for request in requests.iter() {
+        check(
+            request,
+            "GET /open-apis/minutes/v1/minutes/upload",
+            "tenant",
+            None,
+        );
+    }
+    server.abort();
+}
+
+#[tokio::test]
+async fn upload_masks_typed_and_raw_payloads_and_retains_quota_code_and_log_id() {
+    use std::sync::Mutex;
+    use tracing_subscriber::fmt::MakeWriter;
+    static LOGS: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+    let _guard = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(|| LOGS.make_writer())
+            .finish(),
+    );
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({"minute_url":"https://example.com/private-link"})),
+        success(json!({"minute_url":{"private-value":true}})),
+        http_response_with_headers(
+            200,
+            "Content-Type: application/json\r\nX-Tt-Logid: quota-id\r\n",
+            r#"{"code":2091008,"msg":"private-file","error":{"message":"private-detail"},"data":"invalid"}"#,
+        ),
+    ])
+    .await;
+    let sdk = LarkClient::builder("app", "secret")
+        .base_url(format!("http://{addr}"))
+        .log_req_at_debug()
+        .build()
+        .unwrap();
+    let option = user();
+    let minutes = sdk.minutes().minutes;
+    let result = minutes
+        .upload("private-file", &option)
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    assert_eq!(
+        result.minute_url.as_deref(),
+        Some("https://example.com/private-link")
+    );
+    assert!(result.minute_token().is_none());
+    let malformed = minutes.upload("private-file", &option).await.unwrap_err();
+    assert!(matches!(malformed, LarkError::Http(_)));
+    assert!(!format!("{malformed:?}").contains("private-"));
+    let mut req = ApiReq::new(
+        http::Method::POST,
+        "/open-apis/minutes/v1/minutes/private-path/%2e%2e/upload/?x=private-query",
+    );
+    req.body = Some(ReqBody::json(&json!({"file_token":"private-file"})).unwrap());
+    for err in [
+        minutes.upload("private-file", &option).await.unwrap_err(),
+        sdk.raw_request_typed_with_token::<Value>(req, AccessTokenType::User, &option)
+            .await
+            .unwrap_err(),
+    ] {
+        assert!(!format!("{err:?}").contains("private-"));
+        let LarkError::Api(err) = err else {
+            panic!("expected quota error")
+        };
+        assert_eq!(err.code, 2091008);
+        assert_eq!(err.error.unwrap().log_id.as_deref(), Some("quota-id"));
+    }
+    {
+        let logs = LOGS.lock().unwrap();
+        let logs = String::from_utf8_lossy(&logs);
+        assert_eq!(logs.matches("lark.request method=").count(), 4);
+        assert!(logs.contains("/open-apis/minutes/v1/minutes/upload"));
+        assert!(!logs.contains("private-"));
+    }
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 4);
+    assert!(
+        requests
+            .iter()
+            .all(|request| request.contains("private-file"))
+    );
+    server.abort();
+}

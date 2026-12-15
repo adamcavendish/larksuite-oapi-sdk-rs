@@ -4,7 +4,7 @@ use crate::config::Config;
 use crate::constants::AccessTokenType;
 use crate::error::LarkError;
 use crate::req::RequestOption;
-use crate::service::common::{PageQuery, RestRequest};
+use crate::service::common::{PageQuery, RestRequest, validate_path_id, validate_user_json};
 
 // ── Domain types ──
 
@@ -58,6 +58,40 @@ pub struct TranscriptPhrase {
 
 // ── Response wrappers ──
 
+/// Result of submitting an existing Drive file for transcription.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct UploadMinutesRespData {
+    /// The original link, including any query string and fragment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minute_url: Option<String>,
+}
+
+impl UploadMinutesRespData {
+    /// Extract a token suitable for [MinutesResource::get] from a Minutes link.
+    /// An unrecognized link is still available in [Self::minute_url].
+    pub fn minute_token(&self) -> Option<String> {
+        let url = url::Url::parse(self.minute_url.as_deref()?).ok()?;
+        if !matches!(url.scheme(), "https" | "http") {
+            return None;
+        }
+        let mut segments = url.path_segments()?;
+        segments.find(|part| *part == "minutes")?;
+        let token = percent_encoding::percent_decode_str(segments.next()?)
+            .decode_utf8()
+            .ok()?;
+        // The detail and download APIs use lowercase alphanumeric minute tokens.
+        if token.is_empty()
+            || !token
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        {
+            return None;
+        }
+        Some(token.into_owned())
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MinutesInfoData {
@@ -83,6 +117,7 @@ pub struct TranscriptData {
     pub transcript: Option<MinutesTranscript>,
 }
 
+impl_resp!(UploadMinutesResp, UploadMinutesRespData);
 impl_resp!(GetMinutesResp, MinutesInfoData);
 impl_resp!(ListParticipantResp, ParticipantListData);
 impl_resp!(GetTranscriptResp, TranscriptData);
@@ -214,6 +249,54 @@ pub struct MinutesResource<'a> {
 }
 
 impl<'a> MinutesResource<'a> {
+    /// Generate Minutes from an audio or video file already stored in Drive.
+    /// Requires a user access token with `minutes:minutes.upload:write`.
+    ///
+    /// This call submits only the Drive file token and makes one attempt. Check
+    /// Minutes before resubmitting after a timeout to avoid duplicate transcription.
+    /// Platform error `2091008` indicates insufficient transcription quota.
+    ///
+    /// ```no_run
+    /// # use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+    /// # async fn example(client: &LarkClient, user_token: String, file_token: &str) -> Result<(), LarkError> {
+    /// let option = RequestOption { user_access_token: Some(user_token), ..Default::default() };
+    /// let minutes = client.minutes().minutes;
+    /// let result = minutes.upload(file_token, &option).await?;
+    /// if let Some(data) = result.data {
+    ///     let link = data.minute_url.as_deref();
+    ///     let token = data.minute_token();
+    ///     // Keep the link even if the token cannot be extracted.
+    /// #   let _ = (link, token);
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn upload(
+        &self,
+        file_token: &str,
+        option: &RequestOption,
+    ) -> Result<UploadMinutesResp, LarkError> {
+        validate_user_json(self.config, option)?;
+        validate_path_id("file_token", file_token)?;
+        if file_token.split('/').any(|part| part == "..")
+            || file_token.contains(['?', '#', '%'])
+            || file_token.chars().any(char::is_control)
+        {
+            return Err(LarkError::IllegalParam("invalid file_token".into()));
+        }
+        RestRequest::new(
+            self.config,
+            http::Method::POST,
+            "/open-apis/minutes/v1/minutes/upload",
+            vec![AccessTokenType::User],
+            option,
+        )
+        .json_body(&serde_json::json!({"file_token": file_token}))?
+        .without_replay()
+        .send_response::<UploadMinutesRespData, UploadMinutesResp>()
+        .await
+    }
+
     pub async fn get(
         &self,
         minutes_token: &str,

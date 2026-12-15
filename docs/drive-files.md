@@ -42,6 +42,25 @@ Both writes send one request without automatic retries or redirects.
 After a timeout, check the current title or comments before resubmitting.
 A returned `idempotency_key` does not guarantee a retry will be safe.
 
+## Generate Minutes from a Drive file
+
+For audio or video already in Drive, pass the `file_token` returned by
+`client.drive().file.upload_all` or `upload_finish` to
+`client.minutes().minutes.upload(&file_token, &option)`. Supply a user
+access token with `minutes:minutes.upload:write`. The request sends only the
+file token as JSON. The original media can be up to 6 GB and six hours long.
+
+Keep the original `data.minute_url`. When the link contains a recognizable
+Minutes path, `data.minute_token()` extracts a token for a later
+`client.minutes().minutes.get(&token, None, &option)` call. The helper
+returns `None` for unrecognized links. The SDK never follows the link or
+polls for a transcript.
+
+The SDK submits the file once. If the outcome is unclear, check Minutes
+before trying again to avoid duplicate transcription. Platform error
+`2091008` means the user has insufficient transcription quota. See
+[API errors](api-errors.md) for diagnostic and privacy details.
+
 ## Reading personal storage usage
 
 Call `client.drive_v2().quota_details().get(user_id, &option)` with the
