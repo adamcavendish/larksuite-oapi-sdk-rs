@@ -9,11 +9,13 @@ use crate::service::common::{RestRequest, validate_path_id, validate_user_or_ten
 use crate::transport::SensitiveResource;
 
 mod bases;
+mod roles;
 mod table_copy;
 mod table_writes;
 mod types;
 mod view_writes;
 pub use bases::*;
+pub use roles::*;
 pub use table_copy::*;
 pub use table_writes::*;
 pub use types::*;

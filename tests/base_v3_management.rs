@@ -1,4 +1,6 @@
 mod common;
+#[path = "base_v3_management/roles.rs"]
+mod roles;
 
 use common::{
     check, http_response, http_response_with_headers, mock_server_with_requests, success,
