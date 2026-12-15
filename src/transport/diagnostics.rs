@@ -15,6 +15,7 @@ pub(crate) enum SensitiveResource {
     DriveComment,
     DriveQuota,
     MindnoteNodes,
+    MinutesUpload,
     TaskAgent,
     BaseSchema(&'static str),
     BaseRecords(&'static str),
@@ -193,6 +194,9 @@ impl SensitiveResource {
         match route {
             "approval/v4/instances/initiate" => return Some(Self::ApprovalInitiation),
             "profile/v2/user_profiles/batch_query" => return Some(Self::UserProfiles),
+            "minutes/v1/minutes/upload" if method == http::Method::POST => {
+                return Some(Self::MinutesUpload);
+            }
             "task/v2/agent/register_agent"
             | "task/v2/agent/update_agent_profile"
             | "task/v2/agent_task_step_info/append_task_steps"
@@ -256,6 +260,7 @@ impl SensitiveResource {
             Self::DriveComment => Some("/open-apis/drive/v1/files/:file_token/new_comments"),
             Self::DriveQuota => Some("/open-apis/drive/v2/quota_details/:quota_detail_id"),
             Self::MindnoteNodes => Some("/open-apis/mindnote/v1/mindnotes/:mindnote_id/nodes"),
+            Self::MinutesUpload => Some("/open-apis/minutes/v1/minutes/upload"),
             Self::BaseSchema(template) | Self::BaseRecords(template) => Some(template),
             _ => None,
         }
@@ -270,6 +275,7 @@ impl SensitiveResource {
             Self::DriveComment => "Drive comment",
             Self::DriveQuota => "Drive quota",
             Self::MindnoteNodes => "Mindnote nodes",
+            Self::MinutesUpload => "Minutes upload",
             Self::TaskAgent => "Task agent",
             Self::BaseSchema(_) => "Base schema",
             Self::BaseRecords(_) => "Base records",
@@ -286,7 +292,7 @@ impl SensitiveResource {
     pub(super) fn gateway_diagnostics(self, method: &http::Method) -> bool {
         matches!(
             self,
-            Self::Collaborator | Self::BaseSchema(_) | Self::BaseRecords(_)
+            Self::Collaborator | Self::MinutesUpload | Self::BaseSchema(_) | Self::BaseRecords(_)
         ) || method == http::Method::GET
     }
 
