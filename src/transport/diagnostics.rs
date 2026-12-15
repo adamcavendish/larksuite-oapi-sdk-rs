@@ -41,6 +41,27 @@ fn base_resource(path: &str, method: &http::Method) -> Option<SensitiveResource>
     }
     let (_, tail) = path.rsplit_once("/open-apis/base/v3/bases/")?;
     let tail = tail.trim_end_matches('/');
+    if let Some((_, action)) = tail.split_once('/') {
+        let role = match (method, action) {
+            (&http::Method::PUT, "advperm/enable") => {
+                Some("/open-apis/base/v3/bases/:base_token/advperm/enable")
+            }
+            (&http::Method::GET | &http::Method::POST, "roles") => {
+                Some("/open-apis/base/v3/bases/:base_token/roles")
+            }
+            (&http::Method::GET | &http::Method::PUT | &http::Method::DELETE, _)
+                if action
+                    .strip_prefix("roles/")
+                    .is_some_and(|id| !id.contains('/')) =>
+            {
+                Some("/open-apis/base/v3/bases/:base_token/roles/:role_id")
+            }
+            _ => None,
+        };
+        if let Some(template) = role {
+            return Some(SensitiveResource::BaseSchema(template));
+        }
+    }
     if method == http::Method::GET {
         if tail
             .split_once('/')

@@ -58,3 +58,40 @@ and payloads. Treat returned data and raw response bodies as sensitive.
 The request shapes follow the official CLI's
 [Base operations](https://github.com/larksuite/cli/blob/ed1250820a5838b150a94488a8ecde50a0bdf009/shortcuts/base/base_ops.go)
 and [block operations](https://github.com/larksuite/cli/blob/ed1250820a5838b150a94488a8ecde50a0bdf009/shortcuts/base/base_block_ops.go).
+
+## Roles and advanced permissions
+
+Use `base.role().list` for summaries and `base.role().get` for the full
+configuration. The CLI requires advanced permissions and a Base admin for
+role management. Permission changes are explicit. Disabling advanced
+permissions with `base.set_advanced_permissions(token, false, option)`
+invalidates existing custom roles.
+
+```rust,no_run
+# use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+use larksuite_oapi_sdk_rs::service::base::v3::BaseRoleConfig;
+
+# async fn configure(client: &LarkClient, token: &str, option: &RequestOption) -> Result<(), LarkError> {
+let roles = client.base_v3().role();
+let reviewer = BaseRoleConfig::custom("Reviewer").permission("copy", false);
+let created = roles.create(token, &reviewer, option).await?;
+if let Some(id) = created.data.as_ref().and_then(|role| role.role_id.as_deref()) {
+    let delta = BaseRoleConfig::custom("Reviewer").permission("download", false);
+    roles.update(token, id, &delta, option).await?;
+}
+# Ok(())
+# }
+```
+
+Create and delete apply to custom roles. Use `BaseRoleConfig::new` for
+updates to editor or reader roles. Include the current name and type with
+the changed rules. A PUT merges changes. Omitted maps are left out, and
+explicit false values are preserved. The [CLI role schema](https://github.com/larksuite/cli/blob/ed1250820a5838b150a94488a8ecde50a0bdf009/skills/lark-base/references/lark-base-role-config.md)
+describes table, dashboard and document rules keyed by resource name.
+
+Role reads use `base:role:read`. Writes use `base:role:create`,
+`base:role:update` or `base:role:delete`. The advanced permission switch
+uses `base:app:update`. Each write is sent once. The SDK checks the outer
+response and the [nested business result](https://github.com/larksuite/cli/blob/ed1250820a5838b150a94488a8ecde50a0bdf009/shortcuts/base/base_role_common.go)
+even on a successful HTTP response. A nonzero inner code returns
+`LarkError::Api` with a redacted message.
