@@ -16,6 +16,7 @@ pub(crate) enum SensitiveResource {
     DriveQuota,
     MindnoteNodes,
     MinutesUpload,
+    WhiteboardExport,
     TaskAgent,
     BaseSchema(&'static str),
     BaseRecords(&'static str),
@@ -189,6 +190,15 @@ impl SensitiveResource {
         if let Some(resource) = base_resource(path, method) {
             return Some(resource);
         }
+        // Match the full prefix before a whiteboard ID such as "open-apis".
+        if method == http::Method::POST
+            && let Some((_, "export")) = path
+                .trim_end_matches('/')
+                .rsplit_once("/open-apis/board/v1/whiteboards/")
+                .and_then(|(_, tail)| tail.split_once('/'))
+        {
+            return Some(Self::WhiteboardExport);
+        }
         let (_, raw_route) = path.rsplit_once("/open-apis/")?;
         let route = raw_route.trim_end_matches('/');
         match route {
@@ -261,6 +271,7 @@ impl SensitiveResource {
             Self::DriveQuota => Some("/open-apis/drive/v2/quota_details/:quota_detail_id"),
             Self::MindnoteNodes => Some("/open-apis/mindnote/v1/mindnotes/:mindnote_id/nodes"),
             Self::MinutesUpload => Some("/open-apis/minutes/v1/minutes/upload"),
+            Self::WhiteboardExport => Some("/open-apis/board/v1/whiteboards/:whiteboard_id/export"),
             Self::BaseSchema(template) | Self::BaseRecords(template) => Some(template),
             _ => None,
         }
@@ -276,6 +287,7 @@ impl SensitiveResource {
             Self::DriveQuota => "Drive quota",
             Self::MindnoteNodes => "Mindnote nodes",
             Self::MinutesUpload => "Minutes upload",
+            Self::WhiteboardExport => "Whiteboard export",
             Self::TaskAgent => "Task agent",
             Self::BaseSchema(_) => "Base schema",
             Self::BaseRecords(_) => "Base records",
@@ -292,7 +304,11 @@ impl SensitiveResource {
     pub(super) fn gateway_diagnostics(self, method: &http::Method) -> bool {
         matches!(
             self,
-            Self::Collaborator | Self::MinutesUpload | Self::BaseSchema(_) | Self::BaseRecords(_)
+            Self::Collaborator
+                | Self::MinutesUpload
+                | Self::WhiteboardExport
+                | Self::BaseSchema(_)
+                | Self::BaseRecords(_)
         ) || method == http::Method::GET
     }
 

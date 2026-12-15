@@ -1,3 +1,4 @@
+use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
@@ -5,7 +6,7 @@ use crate::constants::AccessTokenType;
 use crate::error::LarkError;
 use crate::req::RequestOption;
 use crate::resp::ApiResp;
-use crate::service::common::RestRequest;
+use crate::service::common::{RestRequest, validate_path_id, validate_user_or_tenant_json};
 
 // ── Domain types ──
 
@@ -718,6 +719,39 @@ impl DownloadAsImageWhiteboardResp {
     }
 }
 
+#[derive(Deserialize)]
+struct SvgExportData {
+    content: String,
+    mime_type: Option<String>,
+}
+
+/// A whiteboard exported as SVG. The original JSON response is in
+/// [Self::api_resp]. Treat both representations as private document content.
+#[derive(Clone)]
+#[non_exhaustive]
+pub struct ExportSvgWhiteboardResp {
+    pub api_resp: ApiResp,
+    /// Media type reported by the service, if present.
+    pub mime_type: Option<String>,
+    /// Decoded bytes, without XML parsing or sanitization.
+    pub data: Vec<u8>,
+}
+
+impl std::fmt::Debug for ExportSvgWhiteboardResp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExportSvgWhiteboardResp")
+            .field("status_code", &self.api_resp.status_code)
+            .field("size", &self.data.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl ExportSvgWhiteboardResp {
+    pub fn success(&self) -> bool {
+        true
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct WhiteboardNodeData {
@@ -774,6 +808,17 @@ pub struct DownloadAsImageWhiteboardQuery<'a> {
 }
 
 impl<'a> DownloadAsImageWhiteboardQuery<'a> {
+    pub fn new(whiteboard_id: &'a str) -> Self {
+        Self { whiteboard_id }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ExportSvgWhiteboardQuery<'a> {
+    pub whiteboard_id: &'a str,
+}
+
+impl<'a> ExportSvgWhiteboardQuery<'a> {
     pub fn new(whiteboard_id: &'a str) -> Self {
         Self { whiteboard_id }
     }
@@ -958,6 +1003,70 @@ impl<'a> WhiteboardResource<'a> {
             api_resp: download.api_resp,
             file_name: download.file_name,
             data: download.data,
+        })
+    }
+
+    /// Export a whiteboard using a user or tenant token with
+    /// `board:whiteboard:node:read`. This read follows the client's retry policy.
+    ///
+    /// The service wraps the SVG in JSON. Leave `file_download` disabled.
+    /// Treat the decoded bytes as untrusted input before rendering them.
+    ///
+    /// ```no_run
+    /// # use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+    /// # async fn example(client: &LarkClient, id: &str, option: &RequestOption) -> Result<(), LarkError> {
+    /// let svg = client.board().whiteboard.export_svg(id, option).await?;
+    /// let bytes = svg.data;
+    /// let media_type = svg.mime_type;
+    /// # let _ = (bytes, media_type);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn export_svg(
+        &self,
+        whiteboard_id: &str,
+        option: &RequestOption,
+    ) -> Result<ExportSvgWhiteboardResp, LarkError> {
+        self.export_svg_by_query(&ExportSvgWhiteboardQuery::new(whiteboard_id), option)
+            .await
+    }
+
+    /// Query form of [Self::export_svg].
+    pub async fn export_svg_by_query(
+        &self,
+        query: &ExportSvgWhiteboardQuery<'_>,
+        option: &RequestOption,
+    ) -> Result<ExportSvgWhiteboardResp, LarkError> {
+        validate_user_or_tenant_json(self.config, option)?;
+        validate_path_id("whiteboard_id", query.whiteboard_id)?;
+        let (api_resp, raw) = RestRequest::new(
+            self.config,
+            http::Method::POST,
+            "/open-apis/board/v1/whiteboards/:whiteboard_id/export",
+            vec![AccessTokenType::Tenant, AccessTokenType::User],
+            option,
+        )
+        .path_param("whiteboard_id", query.whiteboard_id)
+        .json_body(&serde_json::json!({"export_type": "svg"}))?
+        .send::<SvgExportData>()
+        .await?;
+
+        let invalid = |reason| api_resp.invalid_sensitive_response("Whiteboard export", reason);
+        let mut payload = raw.data.ok_or_else(|| invalid("missing export data"))?;
+        // Standard Base64 may be wrapped across lines.
+        if payload.content.contains(['\r', '\n']) {
+            payload.content.retain(|c| !matches!(c, '\r' | '\n'));
+        }
+        if payload.content.is_empty() {
+            return Err(invalid("empty SVG content"));
+        }
+        let data = base64::engine::general_purpose::STANDARD
+            .decode(payload.content)
+            .map_err(|_| invalid("invalid Base64 SVG content"))?;
+        Ok(ExportSvgWhiteboardResp {
+            api_resp,
+            mime_type: payload.mime_type,
+            data,
         })
     }
 

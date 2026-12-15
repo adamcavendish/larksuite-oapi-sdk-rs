@@ -82,6 +82,8 @@ examples, features, and coverage.
   comments and reading the current user's storage limits.
 - [Generate Minutes from a Drive file](drive-files.md#generate-minutes-from-a-drive-file)
   covers submitting audio or video for transcription and reading the result link.
+- [Whiteboard SVG export](whiteboard-export.md) covers retrieving vector
+  graphics with user or tenant credentials.
 - [Mindnote nodes](mindnote-nodes.md) covers listing nodes, creating children
   and editing selected fields in an existing Mindnote.
 - [Task agents](task-agents.md) covers registration, profile updates and
