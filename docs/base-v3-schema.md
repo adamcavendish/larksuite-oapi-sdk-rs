@@ -66,6 +66,8 @@ Field and view types remain strings so new values can be read. Additional
 type-specific settings are available in `extra`. Sort and group results
 are ordered arrays. Filter conditions retain their JSON shape, including
 tuple and object forms. To change a view, see [Base v3 views](base-v3-views.md).
+For table and field changes or button bindings, see
+[Base v3 tables and fields](base-v3-tables.md).
 For field visibility, use the existing
 [visible fields API](base-visible-fields.md).
 
