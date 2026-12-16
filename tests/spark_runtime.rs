@@ -7,6 +7,7 @@ use common::{
     check, http_response, http_response_with_headers, mock_server_with_requests, success,
 };
 use larksuite_oapi_sdk_rs::service::spark::{
+    SparkAnalyticsDevice, SparkAnalyticsGranularity, SparkAnalyticsMetric, SparkAnalyticsQuery,
     SparkLogLevel, SparkLogSearchQuery, SparkMetric, SparkMetricInterval, SparkMetricsQuery,
     SparkResolveStackTraceRequest, SparkStackFrame, SparkTraceSearchQuery,
 };
@@ -310,6 +311,7 @@ async fn invalid_filters_ids_and_credentials_fail_before_transport() {
     let app = client.spark().app;
     let logs = SparkLogSearchQuery::new("app");
     let traces = SparkTraceSearchQuery::new("app");
+    let analytics = SparkAnalyticsQuery::new("app", &[SparkAnalyticsMetric::PageView], 1, 2);
     let metrics = SparkMetricsQuery::new("app", &[SparkMetric::CpuUsage], 1, 2);
     let frames = [SparkStackFrame::new("main.js", 1, 1)];
     let stack = SparkResolveStackTraceRequest::new("app", "c", "maps/", &frames);
@@ -340,6 +342,7 @@ async fn invalid_filters_ids_and_credentials_fail_before_transport() {
             app.get_trace("app", "trace", &option).await.unwrap_err(),
             app.resolve_stack_trace(&stack, &option).await.unwrap_err(),
             app.query_metrics(&metrics, &option).await.unwrap_err(),
+            app.query_analytics(&analytics, &option).await.unwrap_err(),
         ] {
             assert!(matches!(err, LarkError::IllegalParam(_)));
         }
@@ -383,6 +386,17 @@ async fn invalid_filters_ids_and_credentials_fail_before_transport() {
         .unwrap_err(),
     ] {
         assert!(matches!(err, LarkError::IllegalParam(_)));
+    }
+    for query in [
+        SparkAnalyticsQuery::new(" ", &[SparkAnalyticsMetric::ActiveUser], 1, 2),
+        SparkAnalyticsQuery::new("..", &[SparkAnalyticsMetric::PageView], 1, 2),
+        SparkAnalyticsQuery::new("app", &[], 1, 2),
+        SparkAnalyticsQuery::new("app", &[SparkAnalyticsMetric::NewUser], 2, 1),
+    ] {
+        assert!(matches!(
+            app.query_analytics(&query, &option).await,
+            Err(LarkError::IllegalParam(_))
+        ));
     }
     assert!(requests.lock().unwrap().is_empty());
     server.abort();
@@ -938,6 +952,244 @@ async fn metric_diagnostics_hide_filters_and_preserve_container_errors() {
     assert_eq!(requests.lock().unwrap().len(), 5);
     let text = String::from_utf8_lossy(&LOGS.lock().unwrap()).into_owned();
     let url = format!("url=http://{addr}/open-apis/spark/v1/apps/:app_id/query_metrics_data");
+    for event in ["lark.request method=", "lark.response"] {
+        assert!(
+            text.lines()
+                .any(|line| line.contains(event) && line.contains(&url))
+        );
+    }
+    assert!(!text.contains("private-"));
+    server.abort();
+}
+
+#[tokio::test]
+async fn analytics_preserve_nanoseconds_and_server_order_for_user_series() {
+    let (addr, server, requests) = mock_server_with_requests(vec![success(json!({
+        "series": [
+            {"metric_type":"TOTAL_USER","points":[
+                {"timestamp_ns":1782209472123456790_i64,"value":20},
+                {"timestamp_ns":"1782209472123456789","value":null}
+            ]},
+            {"metric_type":"ACTIVE_USER","dimensions":{"page":"/home"},
+             "points":[{"timestamp_ns":START,"value":0}]},
+            {"metric_type":"FUTURE_METRIC","points":[]}
+        ]
+    }))])
+    .await;
+    let client = client(addr);
+    let query = SparkAnalyticsQuery::new(
+        "app/a b",
+        &[
+            SparkAnalyticsMetric::ActiveUser,
+            SparkAnalyticsMetric::NewUser,
+            SparkAnalyticsMetric::TotalUser,
+        ],
+        START,
+        START + 1,
+    )
+    .granularity(SparkAnalyticsGranularity::Week);
+    let data = client
+        .spark()
+        .app
+        .query_analytics(&query, &user())
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    assert!(data.points.is_empty());
+    assert_eq!(data.series.len(), 3);
+    let total = &data.series[0];
+    assert_eq!(total.metric_type.as_deref(), Some("TOTAL_USER"));
+    assert_eq!(total.points[0].timestamp_ns, START + 1);
+    assert_eq!(total.points[0].value.as_ref().unwrap().as_u64(), Some(20));
+    assert_eq!(total.points[1].timestamp_ns, START);
+    assert!(total.points[1].value.is_none());
+    let active = &data.series[1];
+    assert_eq!(active.metric_type.as_deref(), Some("ACTIVE_USER"));
+    assert_eq!(active.dimensions.as_ref().unwrap()["page"], "/home");
+    assert_eq!(active.points[0].value.as_ref().unwrap().as_u64(), Some(0));
+    assert_eq!(data.series[2].metric_type.as_deref(), Some("FUTURE_METRIC"));
+    assert!(data.series[2].points.is_empty());
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    check(
+        &requests[0],
+        "POST /open-apis/spark/v1/apps/app%2Fa%20b/query_analytics_data",
+        "spark-user",
+        Some(json!({
+            "metric_types":["ACTIVE_USER","NEW_USER","TOTAL_USER"],
+            "start_timestamp_ns":"1782209472123456789",
+            "end_timestamp_ns":"1782209472123456790",
+            "time_aggregation_unit":"WEEK","need_pack_lack_point":false
+        })),
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn analytics_filter_page_views_and_keep_flat_readings_without_filling_gaps() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({"items":[
+            {"timestamp_ns":"123","dimensions":{"page":"/orders"},
+             "values":{"desktop":0,"mobile":null}},
+            {"timestampNs":123,"tags":[{"key":"page","value":"/home"}],
+             "valueMap":{"desktop":2},"other":3}
+        ]})),
+        success(json!({"items":[{"metricType":"PAGE_VIEW","dataPoints":[
+            {"time_ns":"123","value":21}
+        ]}]})),
+        success(json!({"data_points":[{"ts":123,"values":[1,null,3]}]})),
+        success(json!({})),
+    ])
+    .await;
+    let client = client(addr);
+    let app = client.spark().app;
+    let query = SparkAnalyticsQuery::new("app", &[SparkAnalyticsMetric::PageView], 123, 123);
+    let data = app
+        .query_analytics(&query, &user())
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    assert!(data.series.is_empty());
+    assert_eq!(data.points.len(), 2);
+    assert_eq!(data.points[0].timestamp_ns, 123);
+    assert_eq!(
+        data.points[0].dimensions.as_ref().unwrap()["page"],
+        "/orders"
+    );
+    assert_eq!(
+        data.points[0].values.as_ref().unwrap().as_value(),
+        &json!({"desktop":0,"mobile":null})
+    );
+    assert_eq!(
+        data.points[1].dimensions.as_ref().unwrap()[0]["value"],
+        "/home"
+    );
+    assert_eq!(
+        data.points[1].values.as_ref().unwrap().as_value(),
+        &json!({"desktop":2})
+    );
+    assert_eq!(data.points[1].extra["other"].as_u64(), Some(3));
+
+    let desktop = query
+        .page(" /orders ")
+        .device_type(SparkAnalyticsDevice::Desktop)
+        .granularity(SparkAnalyticsGranularity::Month);
+    let data = app
+        .query_analytics(&desktop, &user())
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    assert_eq!(data.series[0].metric_type.as_deref(), Some("PAGE_VIEW"));
+    assert_eq!(
+        data.series[0].points[0].value.as_ref().unwrap().as_u64(),
+        Some(21)
+    );
+    let mobile = query.page("  ").device_type(SparkAnalyticsDevice::Mobile);
+    let data = app
+        .query_analytics(&mobile, &user())
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    assert_eq!(
+        data.points[0].values.as_ref().unwrap().as_value(),
+        &json!([1, null, 3])
+    );
+    let data = app
+        .query_analytics(&query.page("/home"), &user())
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    assert!(data.series.is_empty() && data.points.is_empty());
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 4);
+    for (request, (unit, filter)) in requests.iter().zip([
+        ("DAY", None),
+        (
+            "MONTH",
+            Some(json!({"page":"/orders","device_types":["desktop"]})),
+        ),
+        ("DAY", Some(json!({"device_types":["mobile"]}))),
+        ("DAY", Some(json!({"page":"/home"}))),
+    ]) {
+        let mut body = json!({
+            "metric_types":["PAGE_VIEW"], "start_timestamp_ns":"123","end_timestamp_ns":"123",
+            "time_aggregation_unit":unit, "need_pack_lack_point":false
+        });
+        if let Some(filter) = filter {
+            body["filter"] = filter;
+        }
+        check(
+            request,
+            "POST /open-apis/spark/v1/apps/app/query_analytics_data",
+            "spark-user",
+            Some(body),
+        );
+    }
+    server.abort();
+}
+
+#[tokio::test]
+async fn analytics_redact_typed_and_raw_requests_and_keep_error_ids() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({"points":[{"timestamp_ns":123,"dimensions":{"page":"private-result"}}]})),
+        http_response_with_headers(
+            200,
+            "Content-Type: application/json\r\nX-Request-Id: analytics-id\r\n",
+            r#"{"code":400002655,"msg":"private-container","data":{"series":"invalid"}}"#,
+        ),
+        http_response(
+            200,
+            r#"{"code":0,"data":{"items":[{"timestamp_ns":"private-invalid"}]}}"#,
+        ),
+        http_response(403, "private-denied"),
+        http_response(200, r#"{"code":456,"msg":"private-raw-error"}"#),
+    ])
+    .await;
+    let client = client(addr);
+    let app = client.spark().app;
+    let query = SparkAnalyticsQuery::new("private-app", &[SparkAnalyticsMetric::PageView], 0, 123)
+        .page("/private-page");
+    let data = app
+        .query_analytics(&query, &user())
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    assert_eq!(
+        data.points[0].dimensions.as_ref().unwrap()["page"],
+        "private-result"
+    );
+    let err = app.query_analytics(&query, &user()).await.unwrap_err();
+    assert!(!format!("{err:?} {err}").contains("private-"));
+    let LarkError::Api(error) = err else {
+        panic!("expected platform error")
+    };
+    assert_eq!(error.code, 400002655);
+    assert_eq!(error.error.unwrap().log_id.as_deref(), Some("analytics-id"));
+    for _ in 0..2 {
+        let err = app.query_analytics(&query, &user()).await.unwrap_err();
+        assert!(matches!(err, LarkError::Http(_)));
+        assert!(!format!("{err:?} {err}").contains("private-"));
+    }
+    let mut raw = ApiReq::new(
+        http::Method::POST,
+        "/gateway/open-apis/spark/v1/apps/ignored/%2e%2e/private-app/query_analytics_data/?x=private-query",
+    );
+    raw.body = Some(ReqBody::json(&json!({"filter":{"page":"private-raw"}})).unwrap());
+    let err = client
+        .raw_request_typed_with_token::<serde_json::Value>(raw, AccessTokenType::User, &user())
+        .await
+        .unwrap_err();
+    assert!(!format!("{err:?} {err}").contains("private-"));
+    assert!(matches!(err, LarkError::Api(e) if e.code == 456));
+    assert_eq!(requests.lock().unwrap().len(), 5);
+    let text = String::from_utf8_lossy(&LOGS.lock().unwrap()).into_owned();
+    let url = format!("url=http://{addr}/open-apis/spark/v1/apps/:app_id/query_analytics_data");
     for event in ["lark.request method=", "lark.response"] {
         assert!(
             text.lines()

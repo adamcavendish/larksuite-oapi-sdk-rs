@@ -1,8 +1,15 @@
-//! Read online Spark application logs, traces and metrics.
+//! Read online Spark application logs, traces, metrics and product analytics.
 
+mod analytics;
 mod metrics;
 mod query;
+mod series;
 mod stack;
+
+pub use analytics::{
+    SparkAnalyticsData, SparkAnalyticsDevice, SparkAnalyticsGranularity, SparkAnalyticsMetric,
+    SparkAnalyticsPoint, SparkAnalyticsQuery, SparkAnalyticsResp, SparkAnalyticsSeries,
+};
 pub use metrics::*;
 pub use query::*;
 pub use stack::*;

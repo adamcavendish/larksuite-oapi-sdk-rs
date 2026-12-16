@@ -36,7 +36,7 @@ examples, features, and coverage.
 - [Spark app export](spark-app-export.md) covers streaming source archives,
   storage files, quotas, and app release lifecycle operations.
 - [Spark apps](spark-apps.md) covers server-side owner and app filters,
-  deletion, runtime logs and traces, key metadata, collaborator policy,
+  deletion, logs, traces, metrics, app analytics, key metadata, collaborator policy,
   and Lark app bindings.
 - [Spark business features](spark-features.md) covers feature switches and
   recovery using a caller-supplied idempotency key.
