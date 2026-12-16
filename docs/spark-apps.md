@@ -95,13 +95,60 @@ Contract sources: official larksuite/cli main commits
 ## Diagnostics for sensitive endpoints
 
 The SDK omits request and response bodies from debug logs for collaborators,
-automation triggers, and OpenAPI keys. Errors use fixed summaries and retain
-available platform codes and diagnostic IDs. Routing a request through a
-platform URL resolver preserves these protections.
+automation triggers, OpenAPI keys, runtime logs and traces. Errors use fixed
+summaries and retain available platform codes and diagnostic IDs. Routing a
+request through a platform URL resolver preserves these protections.
 
-Use the typed methods below for redacted results. A successful `raw_request`
-or `raw_request_typed` still returns the original response bytes. Treat those
-bytes and any data you decode from them as sensitive.
+Successful log and trace queries return the original application data and
+response bytes. Avoid logging those results, including their `Debug` output.
+The typed collaborator, trigger and OpenAPI key methods redact results as
+described below. A successful `raw_request` or `raw_request_typed` still
+returns the original response bytes for all of these endpoints.
+
+## Search online logs and traces
+
+Use a user token with `spark:app:read` to investigate a running app. Both
+searches accept Unix nanoseconds and send them as decimal strings. Spark
+identifies the online environment as `runtime`. Each search reads one page
+of up to 100 rows, with a default limit of 50.
+
+```rust,no_run
+# use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+use larksuite_oapi_sdk_rs::service::spark::{
+    SparkLogLevel, SparkLogSearchQuery, SparkTraceSearchQuery,
+};
+# async fn example(client: &LarkClient, token: String) -> Result<(), LarkError> {
+let option = RequestOption { user_access_token: Some(token), ..Default::default() };
+let app = client.spark().app;
+let logs = SparkLogSearchQuery::new("app_x")
+    .levels(&[SparkLogLevel::Error])
+    .keyword("timeout")
+    .start_timestamp_ns(1_782_208_800_000_000_000)
+    .page_size(20);
+if let Some(page) = app.search_logs(&logs, &option).await?.data {
+    if let Some(id) = page.items.iter().find_map(|entry| entry.trace_id.as_deref()) {
+        let trace = app.get_trace("app_x", id, &option).await?;
+        // Inspect trace.data and its spans here.
+    }
+    if let Some(cursor) = page.next_page_token() {
+        let next = app.search_logs(&logs.page_token(cursor), &option).await?;
+    }
+}
+
+let traces = SparkTraceSearchQuery::new("app_x").root_span("gateway");
+let matches = app.search_traces(&traces, &option).await?;
+# Ok(())
+# }
+```
+
+Use `log_ids(&["LOG1"]).page_size(1)` to look up a known log. Log reads
+never make an extra stack-resolution request. Trace search can return
+summaries or individual spans. Rows stay in server order, including
+multiple spans for the same trace ID. Attributes retain their original
+JSON objects or key/value lists.
+
+The request and response formats follow the official CLI's
+[log and trace shortcuts](https://github.com/larksuite/cli/commit/75926f97).
 
 ## Read automation triggers
 

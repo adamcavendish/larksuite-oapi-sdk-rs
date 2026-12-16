@@ -27,6 +27,9 @@ pub(crate) enum SensitiveResource {
     OpenApiKey,
     SqlCommands,
     DdlChanges,
+    SparkLogs,
+    SparkTraceSearch,
+    SparkTrace,
     #[cfg(feature = "ws")]
     WsTenantToken,
 }
@@ -295,6 +298,19 @@ impl SensitiveResource {
         {
             return Some(Self::WhiteboardExport);
         }
+        if method == http::Method::POST
+            && let Some((_, operation)) = path
+                .trim_end_matches('/')
+                .rsplit_once("/open-apis/spark/v1/apps/")
+                .and_then(|(_, tail)| tail.split_once('/'))
+        {
+            match operation {
+                "search_logs" => return Some(Self::SparkLogs),
+                "search_traces" => return Some(Self::SparkTraceSearch),
+                "trace" => return Some(Self::SparkTrace),
+                _ => {}
+            }
+        }
         let (_, raw_route) = path.rsplit_once("/open-apis/")?;
         let route = raw_route.trim_end_matches('/');
         if method == http::Method::POST
@@ -371,6 +387,9 @@ impl SensitiveResource {
     /// Raw paths can contain literal IDs even when the typed route uses placeholders.
     pub(super) fn path_template(self) -> Option<&'static str> {
         match self {
+            Self::SparkLogs => Some("/open-apis/spark/v1/apps/:app_id/search_logs"),
+            Self::SparkTraceSearch => Some("/open-apis/spark/v1/apps/:app_id/search_traces"),
+            Self::SparkTrace => Some("/open-apis/spark/v1/apps/:app_id/trace"),
             Self::CalendarSearch => {
                 Some("/open-apis/calendar/v4/calendars/:calendar_id/events/search_event")
             }
@@ -413,6 +432,8 @@ impl SensitiveResource {
             Self::OpenApiKey => "Spark OpenAPI key",
             Self::SqlCommands => "Spark SQL",
             Self::DdlChanges => "Spark DDL history",
+            Self::SparkLogs => "Spark logs",
+            Self::SparkTraceSearch | Self::SparkTrace => "Spark traces",
             #[cfg(feature = "ws")]
             Self::WsTenantToken => "WebSocket tenant token bootstrap",
         }
@@ -424,6 +445,9 @@ impl SensitiveResource {
             Self::Collaborator
                 | Self::MinutesUpload
                 | Self::WhiteboardExport
+                | Self::SparkLogs
+                | Self::SparkTraceSearch
+                | Self::SparkTrace
                 | Self::BaseSchema(_)
                 | Self::BaseRecords(_)
         ) || method == http::Method::GET

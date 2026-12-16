@@ -1,0 +1,471 @@
+mod common;
+
+use std::net::SocketAddr;
+use std::sync::{Mutex, Once};
+
+use common::{
+    check, http_response, http_response_with_headers, mock_server_with_requests, success,
+};
+use larksuite_oapi_sdk_rs::service::spark::{
+    SparkLogLevel, SparkLogSearchQuery, SparkTraceSearchQuery,
+};
+use larksuite_oapi_sdk_rs::{
+    AccessTokenType, ApiReq, LarkClient, LarkError, ReqBody, RequestOption,
+};
+use serde_json::json;
+use tracing_subscriber::fmt::MakeWriter;
+
+static LOGS: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+
+fn client(addr: SocketAddr) -> LarkClient {
+    static INIT: Once = Once::new();
+    INIT.call_once(|| {
+        tracing::subscriber::set_global_default(
+            tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_max_level(tracing::Level::DEBUG)
+                .with_writer(|| LOGS.make_writer())
+                .finish(),
+        )
+        .unwrap();
+    });
+    LarkClient::builder("app", "secret")
+        .base_url(format!("http://{addr}"))
+        .log_req_at_debug()
+        .build()
+        .unwrap()
+}
+
+fn user() -> RequestOption {
+    RequestOption {
+        user_access_token: Some("spark-user".into()),
+        ..Default::default()
+    }
+}
+
+const START: i64 = 1_782_209_472_123_456_789;
+const CURSOR: &str = " cursor +/== ";
+
+#[tokio::test]
+async fn log_search_keeps_exact_times_filters_and_opaque_cursor_in_json() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({"logItems":[
+            {"id":"LOG1","traceID":"trace-1","timestampNs":START.to_string(),
+             "severityText":"ERROR","message":"timeout","durationMs":"99.5",
+             "module":"frontend","user_id":"ou_1",
+             "attributes":[{"key":"exception","value":{"reason":"slow"}}]},
+            {"log_id":"LOG2","timestamp_ns":START + 1,"level":"WARN","body":{"text":"slow"}}
+        ],"nextPageToken":CURSOR,"hasMore":true})),
+        success(json!({"log_items":[],"page_token":"terminal","has_more":false})),
+    ])
+    .await;
+    let client = client(addr);
+    let app = client.spark().app;
+    let query = SparkLogSearchQuery::new("app/a b")
+        .start_timestamp_ns(START)
+        .end_timestamp_ns(START + 1)
+        .levels(&[SparkLogLevel::Warn, SparkLogLevel::Error])
+        .keyword("timeout")
+        .trace_ids(&["trace-1"])
+        .user_ids(&["ou_1"])
+        .modules(&["frontend"])
+        .pages(&["/home"])
+        .apis(&["/api/orders"])
+        .min_duration_ms(0)
+        .max_duration_ms(100)
+        .page_size(2);
+    let first = app
+        .search_logs(&query, &user())
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    assert_eq!(first.items.len(), 2);
+    assert_eq!(first.items[0].log_id.as_deref(), Some("LOG1"));
+    assert_eq!(first.items[0].trace_id.as_deref(), Some("trace-1"));
+    assert_eq!(first.items[0].level(), Some("ERROR"));
+    assert_eq!(first.items[0].message.as_deref(), Some("timeout"));
+    assert_eq!(first.items[0].duration_ms, Some(99.5));
+    assert_eq!(first.items[0].module.as_deref(), Some("frontend"));
+    assert_eq!(first.items[0].user_id.as_deref(), Some("ou_1"));
+    assert_eq!(
+        first.items[0].timestamp_ns.as_deref(),
+        Some("1782209472123456789")
+    );
+    assert_eq!(
+        first.items[0].attributes.as_ref().unwrap()[0]["value"]["reason"],
+        "slow"
+    );
+    assert_eq!(
+        first.items[1].timestamp_ns.as_deref(),
+        Some("1782209472123456790")
+    );
+    assert_eq!(first.items[1].level(), Some("WARN"));
+    assert_eq!(first.items[1].body.as_ref().unwrap()["text"], "slow");
+    assert_eq!(first.next_page_token(), Some(CURSOR));
+    let last = app
+        .search_logs(&query.page_token(first.next_page_token()), &user())
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    assert!(last.items.is_empty());
+    assert_eq!(last.page_token.as_deref(), Some("terminal"));
+    assert!(last.next_page_token().is_none());
+
+    let mut body = json!({
+        "app_env":"runtime","limit":2,
+        "start_timestamp_ns":"1782209472123456789","end_timestamp_ns":"1782209472123456790",
+        "filter":{"levels":["WARN","ERROR"],"keyword":"timeout","trace_ids":["trace-1"],
+            "user_ids":["ou_1"],"modules":["frontend"],"pages":["/home"],"apis":["/api/orders"],
+            "min_duration_ms":0,"max_duration_ms":100}
+    });
+    let route = "POST /open-apis/spark/v1/apps/app%2Fa%20b/search_logs";
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    check(&requests[0], route, "spark-user", Some(body.clone()));
+    body["page_token"] = json!(CURSOR);
+    check(&requests[1], route, "spark-user", Some(body));
+    server.abort();
+}
+
+#[tokio::test]
+async fn exact_log_lookup_reads_arrays_without_resolving_stacks() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        http_response(200, r#"{"code":0,"data":[{"logId":"L","attributes":{"commit_id":"c","frames":[{}]}}],"has_more":true,"next_page_token":"next"}"#),
+        http_response(200, r#" [ {"log_id":"L","body":"text"} ]"#),
+        success(json!({"items":[]})),
+    ]).await;
+    let client = client(addr);
+    let app = client.spark().app;
+    let query = SparkLogSearchQuery::new("app");
+    let lookup = query.log_ids(&["L"]).page_size(1);
+    let first = app
+        .search_logs(&lookup, &user())
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    assert_eq!(first.next_page_token(), Some("next"));
+    assert_eq!(first.items[0].log_id.as_deref(), Some("L"));
+    assert_eq!(
+        first.items[0].attributes.as_ref().unwrap()["commit_id"],
+        "c"
+    );
+    let bare = app
+        .search_logs(&lookup, &user())
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    assert_eq!(bare.items[0].body.as_ref().unwrap().as_str(), Some("text"));
+    assert_eq!(bare.next_page_token(), None);
+    app.search_logs(&query, &user()).await.unwrap();
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    let route = "POST /open-apis/spark/v1/apps/app/search_logs";
+    check(
+        &requests[0],
+        route,
+        "spark-user",
+        Some(json!({"app_env":"runtime","limit":1,"filter":{"log_ids":["L"]}})),
+    );
+    check(
+        &requests[2],
+        route,
+        "spark-user",
+        Some(json!({"app_env":"runtime","limit":50})),
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn trace_search_keeps_summaries_and_individual_spans_in_server_order() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({"traceItems":[{
+            "traceID":"tr","startTimeNs":START.to_string(),"userID":"ou_1",
+            "rootSpan":"gateway","durationMs":123.5,"spanCount":2,"status":"OK"
+        }],"pageToken":CURSOR,"hasMore":true})),
+        success(json!({"span_items":[
+            {"traceId":"tr","spanId":"child","parentSpanId":"root","spanName":"handler"},
+            {"trace_id":"tr","span_id":"root","name":"gateway"}
+        ],"has_more":false})),
+    ])
+    .await;
+    let client = client(addr);
+    let app = client.spark().app;
+    let query = SparkTraceSearchQuery::new("app")
+        .trace_ids(&["tr"])
+        .root_span("gateway")
+        .user_ids(&["ou_1"])
+        .start_timestamp_ns(START)
+        .page_size(100);
+    let first = app
+        .search_traces(&query, &user())
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    let item = &first.items[0];
+    assert_eq!(item.trace_id.as_deref(), Some("tr"));
+    assert_eq!(item.root_span.as_deref(), Some("gateway"));
+    assert_eq!(item.user_id.as_deref(), Some("ou_1"));
+    assert_eq!(item.duration_ms, Some(123.5));
+    assert_eq!(item.span_count, Some(2));
+    let next = query.page_token(first.next_page_token());
+    let last = app
+        .search_traces(&next, &user())
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    assert_eq!(last.items.len(), 2);
+    assert_eq!(last.items[0].parent_span_id, last.items[1].span_id);
+    assert_eq!(last.items[0].name.as_deref(), Some("handler"));
+    assert_eq!(last.next_page_token(), None);
+    let mut body = json!({"app_env":"runtime","limit":100,"start_timestamp_ns":START.to_string(),
+        "filter":{"keyword":"gateway","trace_ids":["tr"],"user_ids":["ou_1"]}});
+    let route = "POST /open-apis/spark/v1/apps/app/search_traces";
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    check(&requests[0], route, "spark-user", Some(body.clone()));
+    body["page_token"] = json!(CURSOR);
+    check(&requests[1], route, "spark-user", Some(body));
+    server.abort();
+}
+
+#[tokio::test]
+async fn get_trace_accepts_direct_and_wrapped_details() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(
+            json!({"traceDetail":{"traceID":"tr","isBreak":true,"spanItems":[{
+                "traceID":"tr","spanID":"child","parentSpanID":"root","startTimeNs":START
+            }]}}),
+        ),
+        success(
+            json!({"is_break":false,"spans":[{"trace_id":"tr","name":"gateway",
+            "start_time_unix_nano":START.to_string(),"endTimeUnixNano":START+1,
+            "attributes":[{"key":"duration_ms","value":"0.01"}]}]}),
+        ),
+        success(json!({"trace":{"trace_id":"tr","spans":[]}})),
+    ])
+    .await;
+    let client = client(addr);
+    let app = client.spark().app;
+    let option = user();
+    let wrapped = app
+        .get_trace("app", "tr", &option)
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    assert_eq!(wrapped.trace_id.as_deref(), Some("tr"));
+    assert_eq!(wrapped.is_break, Some(true));
+    assert_eq!(wrapped.spans[0].span_id.as_deref(), Some("child"));
+    assert_eq!(wrapped.spans[0].parent_span_id.as_deref(), Some("root"));
+    let direct = app
+        .get_trace("app", "tr", &option)
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    assert_eq!(direct.is_break, Some(false));
+    assert_eq!(direct.trace_id.as_deref(), Some("tr"));
+    let span = &direct.spans[0];
+    assert_eq!(span.start_time_ns.as_deref(), Some("1782209472123456789"));
+    assert_eq!(span.end_time_ns.as_deref(), Some("1782209472123456790"));
+    assert_eq!(span.attributes.as_ref().unwrap()[0]["value"], "0.01");
+    let empty = app
+        .get_trace("app", "tr", &option)
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    assert!(empty.spans.is_empty());
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    for request in &*requests {
+        check(
+            request,
+            "POST /open-apis/spark/v1/apps/app/trace",
+            "spark-user",
+            Some(json!({"trace_id":"tr","app_env":"runtime"})),
+        );
+    }
+    server.abort();
+}
+
+#[tokio::test]
+async fn invalid_filters_ids_and_credentials_fail_before_transport() {
+    let (addr, server, requests) = mock_server_with_requests(vec![success(json!({}))]).await;
+    let client = client(addr);
+    let app = client.spark().app;
+    let logs = SparkLogSearchQuery::new("app");
+    let traces = SparkTraceSearchQuery::new("app");
+    let mut headers = http::HeaderMap::new();
+    headers.insert("authorization", "Bearer override".parse().unwrap());
+    for option in [
+        RequestOption::default(),
+        RequestOption {
+            tenant_access_token: Some("tenant".into()),
+            ..Default::default()
+        },
+        RequestOption {
+            user_access_token: Some(" ".into()),
+            ..Default::default()
+        },
+        RequestOption {
+            file_download: true,
+            ..user()
+        },
+        RequestOption {
+            headers: Some(headers),
+            ..user()
+        },
+    ] {
+        for err in [
+            app.search_logs(&logs, &option).await.unwrap_err(),
+            app.search_traces(&traces, &option).await.unwrap_err(),
+            app.get_trace("app", "trace", &option).await.unwrap_err(),
+        ] {
+            assert!(matches!(err, LarkError::IllegalParam(_)));
+        }
+    }
+    let option = user();
+    for err in [
+        app.search_logs(&SparkLogSearchQuery::new(".."), &option)
+            .await
+            .unwrap_err(),
+        app.search_logs(&logs.min_duration_ms(1).max_duration_ms(0), &option)
+            .await
+            .unwrap_err(),
+        app.search_logs(&logs.page_size(0), &option)
+            .await
+            .unwrap_err(),
+        app.search_traces(&traces.page_size(101), &option)
+            .await
+            .unwrap_err(),
+        app.search_traces(&traces.start_timestamp_ns(10).end_timestamp_ns(9), &option)
+            .await
+            .unwrap_err(),
+        app.search_traces(&SparkTraceSearchQuery::new(" "), &option)
+            .await
+            .unwrap_err(),
+        app.get_trace("app", "  ", &option).await.unwrap_err(),
+        app.get_trace(".", "tr", &option).await.unwrap_err(),
+    ] {
+        assert!(matches!(err, LarkError::IllegalParam(_)));
+    }
+    assert!(requests.lock().unwrap().is_empty());
+    server.abort();
+}
+
+#[tokio::test]
+async fn runtime_diagnostics_hide_app_ids_filters_and_payloads_but_keep_error_ids() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({"items":[{"message":"private-log"}]})),
+        success(json!({"items":[{"root_span":"private-span"}]})),
+        success(json!({"trace_detail":{"trace_id":"private-trace"}})),
+        http_response_with_headers(
+            200,
+            "Content-Type: application/json\r\nX-Request-Id: safe-id\r\n",
+            r#"{"code":123,"msg":"private-echo","data":[{"message":"private-data"}]}"#,
+        ),
+        http_response(403, r#"[{"message":"private-denied"}]"#),
+        http_response(200, r#"{"code":0,"data":{"logItems":"private-log-error"}}"#),
+        http_response(
+            200,
+            r#"{"code":0,"data":{"traceItems":"private-search-error"}}"#,
+        ),
+        http_response(200, r#"{"code":0,"data":{"spans":"private-detail-error"}}"#),
+    ])
+    .await;
+    let client = client(addr);
+    let app = client.spark().app;
+    let option = user();
+    let logs = SparkLogSearchQuery::new("private-app")
+        .keyword("private-query")
+        .page_token("private-token");
+    let traces = SparkTraceSearchQuery::new("private-app").user_ids(&["private-user"]);
+    assert_eq!(
+        app.search_logs(&logs, &option)
+            .await
+            .unwrap()
+            .data
+            .unwrap()
+            .items[0]
+            .message
+            .as_deref(),
+        Some("private-log")
+    );
+    app.search_traces(&traces, &option).await.unwrap();
+    app.get_trace("private-app", "private-trace", &option)
+        .await
+        .unwrap();
+    let rejected = app.search_logs(&logs, &option).await.unwrap_err();
+    assert!(!format!("{rejected:?}").contains("private-"));
+    let LarkError::Api(error) = rejected else {
+        panic!("expected business error")
+    };
+    assert_eq!(error.code, 123);
+    assert_eq!(error.error.unwrap().log_id.as_deref(), Some("safe-id"));
+    for error in [
+        app.search_logs(&logs, &option).await.unwrap_err(),
+        app.search_logs(&logs, &option).await.unwrap_err(),
+        app.search_traces(&traces, &option).await.unwrap_err(),
+        app.get_trace("private-app", "private-trace", &option)
+            .await
+            .unwrap_err(),
+    ] {
+        assert!(matches!(error, LarkError::Http(_)));
+        assert!(!format!("{error:?}").contains("private-"));
+    }
+    assert_eq!(requests.lock().unwrap().len(), 8);
+    let text = String::from_utf8_lossy(&LOGS.lock().unwrap()).into_owned();
+    for route in ["search_logs", "search_traces", "trace"] {
+        let url = format!("url=http://{addr}/open-apis/spark/v1/apps/:app_id/{route}");
+        for event in ["lark.request method=", "lark.response"] {
+            assert!(
+                text.lines()
+                    .any(|line| line.contains(event) && line.contains(&url)),
+                "missing {event} for {route}: {text}"
+            );
+        }
+    }
+    assert!(!text.contains("private-"));
+    server.abort();
+}
+
+#[tokio::test]
+async fn raw_runtime_paths_use_the_same_redaction_without_matching_other_operations() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        http_response(200, r#"{"code":123,"msg":"private-error"}"#),
+        http_response(200, r#"{"code":456,"msg":"ordinary error"}"#),
+    ])
+    .await;
+    let client = client(addr);
+    let mut raw = ApiReq::new(
+        http::Method::POST,
+        "/open-apis/spark/v1/apps/private-path/%2e%2e/open-apis/trace/?x=private-query",
+    );
+    raw.body = Some(ReqBody::json(&json!({"trace_id":"private-id"})).unwrap());
+    let err = client
+        .raw_request_typed_with_token::<serde_json::Value>(raw, AccessTokenType::User, &user())
+        .await
+        .unwrap_err();
+    assert!(!format!("{err:?}").contains("private-"));
+    assert!(matches!(err, LarkError::Api(e) if e.code == 123));
+
+    let other = ApiReq::new(
+        http::Method::POST,
+        "/open-apis/spark/v1/apps/app/trace_extra",
+    );
+    let err = client
+        .raw_request_typed_with_token::<serde_json::Value>(other, AccessTokenType::User, &user())
+        .await
+        .unwrap_err();
+    assert!(matches!(err, LarkError::Api(e) if e.code == 456 && e.msg == "ordinary error"));
+    assert_eq!(requests.lock().unwrap().len(), 2);
+    assert!(!String::from_utf8_lossy(&LOGS.lock().unwrap()).contains("private-"));
+    server.abort();
+}
