@@ -27,6 +27,7 @@ pub(crate) enum SensitiveResource {
     OpenApiKey,
     SqlCommands,
     DdlChanges,
+    SparkEnvVarList,
     SparkLogs,
     SparkTraceSearch,
     SparkTrace,
@@ -308,6 +309,7 @@ impl SensitiveResource {
                 .and_then(|(_, tail)| tail.split_once('/'))
         {
             match operation {
+                "env_vars" => return Some(Self::SparkEnvVarList),
                 "search_logs" => return Some(Self::SparkLogs),
                 "search_traces" => return Some(Self::SparkTraceSearch),
                 "trace" => return Some(Self::SparkTrace),
@@ -393,6 +395,7 @@ impl SensitiveResource {
     /// Raw paths can contain literal IDs even when the typed route uses placeholders.
     pub(super) fn path_template(self) -> Option<&'static str> {
         match self {
+            Self::SparkEnvVarList => Some("/open-apis/spark/v1/apps/:app_id/env_vars"),
             Self::SparkLogs => Some("/open-apis/spark/v1/apps/:app_id/search_logs"),
             Self::SparkTraceSearch => Some("/open-apis/spark/v1/apps/:app_id/search_traces"),
             Self::SparkTrace => Some("/open-apis/spark/v1/apps/:app_id/trace"),
@@ -441,6 +444,7 @@ impl SensitiveResource {
             Self::OpenApiKey => "Spark OpenAPI key",
             Self::SqlCommands => "Spark SQL",
             Self::DdlChanges => "Spark DDL history",
+            Self::SparkEnvVarList => "Spark environment variables",
             Self::SparkLogs => "Spark logs",
             Self::SparkTraceSearch | Self::SparkTrace => "Spark traces",
             Self::SparkStackTrace => "Spark stack trace",
@@ -457,6 +461,7 @@ impl SensitiveResource {
             Self::Collaborator
                 | Self::MinutesUpload
                 | Self::WhiteboardExport
+                | Self::SparkEnvVarList
                 | Self::SparkLogs
                 | Self::SparkTraceSearch
                 | Self::SparkTrace

@@ -37,6 +37,7 @@ Contact user searches, personal profile queries, Drive
 quota details, file title updates, new comments, Mindnote node reads and edits,
 [Minutes uploads](drive-files.md#generate-minutes-from-a-drive-file),
 [whiteboard exports](whiteboard-export.md),
+[Spark environment variables](spark-apps.md#list-environment-variables),
 [Spark runtime logs and traces](spark-apps.md#search-online-logs-and-traces),
 [Spark runtime metrics](spark-apps.md#query-runtime-metrics),
 [Spark app analytics](spark-apps.md#query-app-analytics),
