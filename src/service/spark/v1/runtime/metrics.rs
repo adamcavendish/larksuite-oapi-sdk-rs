@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 
+use super::series::{SeriesData, integer_timestamp};
 use super::{AppResource, required_segment};
 use crate::constants::AccessTokenType;
 use crate::req::RequestOption;
@@ -107,19 +108,6 @@ struct MetricsBody<'a> {
     filter: Option<MetricFilter<'a>>,
 }
 
-fn seconds<'de, D: Deserializer<'de>>(d: D) -> Result<i64, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Seconds {
-        Number(i64),
-        Text(String),
-    }
-    match Seconds::deserialize(d)? {
-        Seconds::Number(n) => Ok(n),
-        Seconds::Text(s) => s.parse().map_err(serde::de::Error::custom),
-    }
-}
-
 /// A single observation. Flat points can carry multiple values at one timestamp.
 #[derive(Debug, Clone, Deserialize)]
 #[non_exhaustive]
@@ -128,7 +116,7 @@ pub struct SparkMetricPoint {
         alias = "timestampSec",
         alias = "time",
         alias = "ts",
-        deserialize_with = "seconds"
+        deserialize_with = "integer_timestamp"
     )]
     pub timestamp: i64,
     #[serde(alias = "metricName", alias = "name")]
@@ -166,40 +154,16 @@ pub struct SparkMetricSeries {
 /// Spark can return nested series or flat points. Preserve both forms without
 /// merging distinct dimensions or filling missing observations with zeroes.
 #[derive(Debug, Clone, Deserialize)]
-#[serde(from = "MetricsData")]
+#[serde(from = "SeriesData<SparkMetricSeries, SparkMetricPoint>")]
 #[non_exhaustive]
 pub struct SparkMetricsData {
     pub series: Vec<SparkMetricSeries>,
     pub points: Vec<SparkMetricPoint>,
 }
 
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum MetricRow {
-    Series(SparkMetricSeries),
-    Point(SparkMetricPoint),
-}
-
-#[derive(Deserialize)]
-struct MetricsData {
-    #[serde(default)]
-    series: Vec<MetricRow>,
-    #[serde(default)]
-    items: Vec<MetricRow>,
-    #[serde(default, alias = "data_points", alias = "dataPoints")]
-    points: Vec<SparkMetricPoint>,
-}
-
-impl From<MetricsData> for SparkMetricsData {
-    fn from(data: MetricsData) -> Self {
-        let mut series = Vec::new();
-        let mut points = data.points;
-        for row in data.series.into_iter().chain(data.items) {
-            match row {
-                MetricRow::Series(s) => series.push(s),
-                MetricRow::Point(p) => points.push(p),
-            }
-        }
+impl From<SeriesData<SparkMetricSeries, SparkMetricPoint>> for SparkMetricsData {
+    fn from(data: SeriesData<SparkMetricSeries, SparkMetricPoint>) -> Self {
+        let (series, points) = data.into_parts();
         Self { series, points }
     }
 }

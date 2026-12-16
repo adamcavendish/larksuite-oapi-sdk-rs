@@ -95,12 +95,12 @@ Contract sources: official larksuite/cli main commits
 ## Diagnostics for sensitive endpoints
 
 The SDK omits request and response bodies from debug logs for collaborators,
-automation triggers, OpenAPI keys, runtime logs, traces, metrics and source map
+automation triggers, OpenAPI keys, runtime logs, traces, metrics, analytics and source map
 lookups. Errors use fixed summaries and retain available platform codes
 and diagnostic IDs. Routing a request through a platform URL resolver
 preserves these protections.
 
-Successful log, trace, metric and source map queries return the original data and
+Successful log, trace, metric, analytics and source map queries return the original data and
 response bytes. Avoid logging those results, including their `Debug` output.
 The typed collaborator, trigger and OpenAPI key methods redact results as
 described below. A successful `raw_request` or `raw_request_typed` still
@@ -198,6 +198,58 @@ available. Flat points may contain a single `value`, a map or list in
 `values`, or inline readings in `extra`. The SDK preserves dimensions
 and leaves gaps unfilled, so an absent error count stays distinct from a
 measured zero. Platform error `400002655` indicates a missing app container.
+
+## Query app analytics
+
+Use `client.spark().app.query_analytics` with a user token that has
+`spark:app:read`. Supply the online app ID and an explicit time range in
+**Unix nanoseconds**. The SDK sends decimal strings to `query_analytics_data`.
+The separate [runtime metrics](#query-runtime-metrics) endpoint uses seconds.
+
+To count mobile visits to one page by week, select `PageView` and set both
+optional filters.
+
+```rust,no_run
+# use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+use larksuite_oapi_sdk_rs::service::spark::{
+    SparkAnalyticsDevice, SparkAnalyticsGranularity, SparkAnalyticsMetric, SparkAnalyticsQuery,
+};
+
+# async fn example(client: &LarkClient, token: String) -> Result<(), LarkError> {
+let option = RequestOption { user_access_token: Some(token), ..Default::default() };
+let query = SparkAnalyticsQuery::new(
+    "app_x",
+    &[SparkAnalyticsMetric::PageView],
+    1_782_208_800_000_000_000,
+    1_784_628_000_000_000_000,
+)
+.page("/orders")
+.device_type(SparkAnalyticsDevice::Mobile)
+.granularity(SparkAnalyticsGranularity::Week);
+
+if let Some(data) = client.spark().app.query_analytics(&query, &option).await?.data {
+    for series in &data.series {
+        let metric = series.metric_type.as_deref();
+        for point in &series.points {
+            let sample = (point.timestamp_ns, &point.value);
+        }
+    }
+    for point in &data.points {
+        let readings = (point.timestamp_ns, &point.values);
+    }
+}
+# Ok(())
+# }
+```
+
+For user counts, select `ActiveUser`, `NewUser` or `TotalUser` individually
+or together. Aggregation defaults to `Day` and also supports `Week` and
+`Month`. Omit the page and device filters to query the entire app.
+
+Match series by `metric_type` when available. Spark may also return flat
+points with named or positional readings. The SDK keeps server order,
+dimensions and gaps. It sends `need_pack_lack_point: false` and leaves
+missing readings unfilled. See the [official CLI request](https://github.com/larksuite/cli/blob/ed1250820a5838b150a94488a8ecde50a0bdf009/shortcuts/apps/apps_analytics.go#L86-L119).
 
 ## Resolve JavaScript stack traces
 

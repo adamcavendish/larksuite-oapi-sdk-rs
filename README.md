@@ -134,6 +134,7 @@ requests connect directly. WebSocket connections use their separate connector.
 | Filter or delete Spark apps | [Spark apps](docs/spark-apps.md) |
 | Search Spark runtime logs and inspect traces | [Spark logs and traces](docs/spark-apps.md#search-online-logs-and-traces) |
 | Query Spark requests, latency, CPU and memory | [Spark runtime metrics](docs/spark-apps.md#query-runtime-metrics) |
+| Track Spark users and page views | [Spark app analytics](docs/spark-apps.md#query-app-analytics) |
 | Map Spark JavaScript errors to source locations | [Spark stack traces](docs/spark-apps.md#resolve-javascript-stack-traces) |
 | Query or enable Spark business features | [Spark business features](docs/spark-features.md) |
 | Export Spark app source | [Spark app export](docs/spark-app-export.md) |
