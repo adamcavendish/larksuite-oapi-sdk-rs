@@ -144,6 +144,39 @@ and successful raw API responses as sensitive.
 Each call returns one page. The SDK preserves any `has_more` and `page_token`
 fields without sending a follow-up request.
 
+## Set or delete environment variables
+
+The [official CLI guide](https://github.com/larksuite/cli/blob/ed1250820a5838b150a94488a8ecde50a0bdf009/skills/lark-apps/references/lark-apps-env.md)
+limits environment variables to expert mode apps. Writes require a user
+token with `spark:app:write`. Choose `SparkEnvironment::Dev` or
+`SparkEnvironment::Online` explicitly on every call. Confirm the target app,
+environment and keys in your application before overwriting or deleting data.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::service::spark::SparkEnvironment;
+# use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+
+# async fn example(client: &LarkClient, token: String, endpoint: &str) -> Result<(), LarkError> {
+let option = RequestOption { user_access_token: Some(token), ..Default::default() };
+let vars = client.spark().env_var;
+let env = SparkEnvironment::Dev;
+let updated = vars.set("app_x", env, "SERVICE_URL", endpoint, &option).await?;
+let removed = vars.delete("app_x", env, &["OLD_URL", "OLD_PORT"], &option).await?;
+# let _ = (updated.action, removed.deleted_keys);
+# Ok(())
+# }
+```
+
+The SDK trims keys and checks them against the [CLI key rule](https://github.com/larksuite/cli/blob/ed1250820a5838b150a94488a8ecde50a0bdf009/shortcuts/apps/apps_env.go#L310-L332)
+(`[A-Za-z_][A-Za-z0-9_]*`). Values must contain 1–4096 UTF-8 bytes. The SDK
+preserves whitespace in values. Delete validates the entire list and sends
+each distinct key once, in first-seen order.
+
+Each operation sends a single write without automatic retries or redirects.
+If a timeout leaves the outcome uncertain, check the app before retrying.
+The typed results expose only the server's optional `action` or
+`deleted_keys`. An omitted list gives no confirmation of individual deletions.
+
 ## Search online logs and traces
 
 Use a user token with `spark:app:read` to investigate a running app. Both

@@ -28,6 +28,8 @@ pub(crate) enum SensitiveResource {
     SqlCommands,
     DdlChanges,
     SparkEnvVarList,
+    SparkEnvVarSet,
+    SparkEnvVarDelete,
     SparkLogs,
     SparkTraceSearch,
     SparkTrace,
@@ -310,6 +312,8 @@ impl SensitiveResource {
         {
             match operation {
                 "env_vars" => return Some(Self::SparkEnvVarList),
+                "create_or_update_env_var" => return Some(Self::SparkEnvVarSet),
+                "delete_env_vars" => return Some(Self::SparkEnvVarDelete),
                 "search_logs" => return Some(Self::SparkLogs),
                 "search_traces" => return Some(Self::SparkTraceSearch),
                 "trace" => return Some(Self::SparkTrace),
@@ -396,6 +400,10 @@ impl SensitiveResource {
     pub(super) fn path_template(self) -> Option<&'static str> {
         match self {
             Self::SparkEnvVarList => Some("/open-apis/spark/v1/apps/:app_id/env_vars"),
+            Self::SparkEnvVarSet => {
+                Some("/open-apis/spark/v1/apps/:app_id/create_or_update_env_var")
+            }
+            Self::SparkEnvVarDelete => Some("/open-apis/spark/v1/apps/:app_id/delete_env_vars"),
             Self::SparkLogs => Some("/open-apis/spark/v1/apps/:app_id/search_logs"),
             Self::SparkTraceSearch => Some("/open-apis/spark/v1/apps/:app_id/search_traces"),
             Self::SparkTrace => Some("/open-apis/spark/v1/apps/:app_id/trace"),
@@ -444,7 +452,9 @@ impl SensitiveResource {
             Self::OpenApiKey => "Spark OpenAPI key",
             Self::SqlCommands => "Spark SQL",
             Self::DdlChanges => "Spark DDL history",
-            Self::SparkEnvVarList => "Spark environment variables",
+            Self::SparkEnvVarList | Self::SparkEnvVarSet | Self::SparkEnvVarDelete => {
+                "Spark environment variables"
+            }
             Self::SparkLogs => "Spark logs",
             Self::SparkTraceSearch | Self::SparkTrace => "Spark traces",
             Self::SparkStackTrace => "Spark stack trace",
@@ -462,6 +472,8 @@ impl SensitiveResource {
                 | Self::MinutesUpload
                 | Self::WhiteboardExport
                 | Self::SparkEnvVarList
+                | Self::SparkEnvVarSet
+                | Self::SparkEnvVarDelete
                 | Self::SparkLogs
                 | Self::SparkTraceSearch
                 | Self::SparkTrace

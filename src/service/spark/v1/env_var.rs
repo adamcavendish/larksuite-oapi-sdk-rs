@@ -1,6 +1,6 @@
 //! Environment variables for Spark apps.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -192,4 +192,125 @@ struct Entry {
     key: String,
     env: Option<String>,
     value: Option<String>,
+}
+
+/// Metadata reported by Spark after creating or updating one variable.
+#[derive(Debug, Deserialize, Default)]
+#[non_exhaustive]
+pub struct SetEnvVarResult {
+    /// Server action, such as `updated`. Absent if Spark omitted it.
+    pub action: Option<String>,
+}
+
+/// Metadata reported by Spark after deleting variables.
+#[derive(Debug, Deserialize, Default)]
+#[non_exhaustive]
+pub struct DeleteEnvVarsResult {
+    /// Keys confirmed by Spark, in response order. An omitted list stays absent.
+    #[serde(alias = "deletedKeys")]
+    pub deleted_keys: Option<Vec<String>>,
+}
+
+#[derive(Serialize)]
+struct SetBody<'a> {
+    env: SparkEnvironment,
+    key: &'a str,
+    value: &'a str,
+}
+
+#[derive(Serialize)]
+struct DeleteBody<'a> {
+    env: SparkEnvironment,
+    keys: Vec<&'a str>,
+}
+
+fn write_key(key: &str) -> Result<&str, LarkError> {
+    let key = key.trim();
+    let mut bytes = key.bytes();
+    if !bytes
+        .next()
+        .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+        || !bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    {
+        return Err(LarkError::IllegalParam(
+            "environment variable key must match [A-Za-z_][A-Za-z0-9_]*".into(),
+        ));
+    }
+    Ok(key)
+}
+
+impl EnvVarResource<'_> {
+    /// Create or overwrite one variable using a user token with `spark:app:write`.
+    /// The key is trimmed. The value is sent verbatim and must occupy 1–4096
+    /// UTF-8 bytes. Sends once, without redirects or automatic retries.
+    pub async fn set(
+        &self,
+        app_id: &str,
+        env: SparkEnvironment,
+        key: &str,
+        value: &str,
+        option: &RequestOption,
+    ) -> Result<SetEnvVarResult, LarkError> {
+        validate_user_json(self.config, option)?;
+        let app_id = required_segment("app_id", app_id)?;
+        let key = write_key(key)?;
+        if !(1..=4096).contains(&value.len()) {
+            return Err(LarkError::IllegalParam(
+                "environment variable value must contain 1–4096 UTF-8 bytes".into(),
+            ));
+        }
+        let response = RestRequest::new(
+            self.config,
+            http::Method::POST,
+            "/open-apis/spark/v1/apps/:app_id/create_or_update_env_var",
+            vec![AccessTokenType::User],
+            option,
+        )
+        .path_param("app_id", app_id)
+        .json_body(&SetBody { env, key, value })?
+        .without_replay()
+        .send_raw()
+        .await?;
+        Ok(decode_response(SensitiveResource::SparkEnvVarSet, &response)?.unwrap_or_default())
+    }
+
+    /// Delete one or more variables using a user token with `spark:app:write`.
+    /// Validate all keys before sending. Trim keys and keep the first occurrence
+    /// of each. Sends once, without redirects or automatic retries.
+    pub async fn delete(
+        &self,
+        app_id: &str,
+        env: SparkEnvironment,
+        keys: &[&str],
+        option: &RequestOption,
+    ) -> Result<DeleteEnvVarsResult, LarkError> {
+        validate_user_json(self.config, option)?;
+        let app_id = required_segment("app_id", app_id)?;
+        if keys.is_empty() {
+            return Err(LarkError::IllegalParam(
+                "at least one environment variable key is required".into(),
+            ));
+        }
+        let mut seen = HashSet::new();
+        let mut unique = Vec::with_capacity(keys.len());
+        for key in keys {
+            let key = write_key(key)?;
+            if seen.insert(key) {
+                unique.push(key);
+            }
+        }
+        let response = RestRequest::new(
+            self.config,
+            http::Method::POST,
+            "/open-apis/spark/v1/apps/:app_id/delete_env_vars",
+            vec![AccessTokenType::User],
+            option,
+        )
+        .path_param("app_id", app_id)
+        .json_body(&DeleteBody { env, keys: unique })?
+        .without_replay()
+        .send_raw()
+        .await?;
+        Ok(decode_response(SensitiveResource::SparkEnvVarDelete, &response)?.unwrap_or_default())
+    }
 }
