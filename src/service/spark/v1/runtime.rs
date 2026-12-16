@@ -1,7 +1,9 @@
-//! Read online Spark application logs and traces.
+//! Read online Spark application logs, traces and metrics.
 
+mod metrics;
 mod query;
 mod stack;
+pub use metrics::*;
 pub use query::*;
 pub use stack::*;
 
