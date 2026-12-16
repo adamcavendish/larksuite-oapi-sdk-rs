@@ -7,7 +7,9 @@ use crate::req::RequestOption;
 use crate::service::common::{EmptyResp, PageQuery, RestRequest};
 
 mod event_search;
+mod freebusy;
 pub use event_search::*;
+pub use freebusy::*;
 
 // ── Domain types ──
 

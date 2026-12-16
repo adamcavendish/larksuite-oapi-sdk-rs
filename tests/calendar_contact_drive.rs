@@ -1,6 +1,8 @@
 mod common;
 #[path = "calendar_contact_drive/diagnostics.rs"]
 mod diagnostics;
+#[path = "calendar_contact_drive/freebusy.rs"]
+mod freebusy;
 #[path = "calendar_contact_drive/reads.rs"]
 mod reads;
 #[path = "calendar_contact_drive/writes.rs"]

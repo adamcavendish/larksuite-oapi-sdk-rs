@@ -10,6 +10,7 @@ pub(crate) enum SensitiveResource {
     ApprovalInitiation,
     CalendarSearch,
     CalendarShare,
+    CalendarFreeBusy(&'static str),
     UserProfiles,
     DriveTitle,
     DriveComment,
@@ -295,6 +296,19 @@ impl SensitiveResource {
         }
         let (_, raw_route) = path.rsplit_once("/open-apis/")?;
         let route = raw_route.trim_end_matches('/');
+        if method == http::Method::POST
+            && let Some(operation) = route.strip_prefix("calendar/v4/freebusy/")
+        {
+            let template = match operation {
+                "suggestion" => "/open-apis/calendar/v4/freebusy/suggestion",
+                "room_find" => "/open-apis/calendar/v4/freebusy/room_find",
+                "room_availability_check" => {
+                    "/open-apis/calendar/v4/freebusy/room_availability_check"
+                }
+                _ => return None,
+            };
+            return Some(Self::CalendarFreeBusy(template));
+        }
         match route {
             "approval/v4/instances/initiate" => return Some(Self::ApprovalInitiation),
             "profile/v2/user_profiles/batch_query" => return Some(Self::UserProfiles),
@@ -366,7 +380,9 @@ impl SensitiveResource {
             Self::MindnoteNodes => Some("/open-apis/mindnote/v1/mindnotes/:mindnote_id/nodes"),
             Self::MinutesUpload => Some("/open-apis/minutes/v1/minutes/upload"),
             Self::WhiteboardExport => Some("/open-apis/board/v1/whiteboards/:whiteboard_id/export"),
-            Self::BaseSchema(template) | Self::BaseRecords(template) => Some(template),
+            Self::CalendarFreeBusy(template)
+            | Self::BaseSchema(template)
+            | Self::BaseRecords(template) => Some(template),
             _ => None,
         }
     }
@@ -375,6 +391,7 @@ impl SensitiveResource {
         match self {
             Self::ApprovalInitiation => "Approval initiation",
             Self::CalendarSearch | Self::CalendarShare => "Calendar event",
+            Self::CalendarFreeBusy(_) => "Calendar scheduling",
             Self::UserProfiles => "User profiles",
             Self::DriveTitle => "Drive file title",
             Self::DriveComment => "Drive comment",

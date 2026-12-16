@@ -179,6 +179,55 @@ link. Both calls accept user or tenant credentials with a scope such as
 `calendar:calendar.event:read`. Treat the returned link as private. The SDK
 leaves it up to the caller to share the link or join the event.
 
+## Scheduling meetings and checking rooms
+
+Use `client.calendar().freebusy` to suggest times and find rooms with a user
+or tenant token and `calendar:calendar.free_busy:read`. Pass RFC 3339 times
+with explicit offsets. Include yourself in the attendee IDs if your own
+availability matters. Each room search covers one time slot.
+
+```rust,no_run
+# use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+use larksuite_oapi_sdk_rs::service::calendar::{FindRoomsRequest, SuggestTimesRequest};
+
+# async fn example(client: &LarkClient, option: &RequestOption) -> Result<(), LarkError> {
+let freebusy = client.calendar().freebusy;
+let attendees = ["ou_alice", "ou_bob"];
+let window = SuggestTimesRequest::new("2026-12-21T09:00:00+08:00", "2026-12-21T17:00:00+08:00")
+    .duration_minutes(60)
+    .timezone("Asia/Shanghai")
+    .attendee_user_ids(&attendees);
+let response = freebusy.suggest_times(&window, option).await?;
+let suggestions = response.data.and_then(|data| data.suggestions).unwrap_or_default();
+for slot in suggestions {
+    let (Some(start), Some(end)) = (slot.event_start_time, slot.event_end_time) else {
+        continue;
+    };
+    let query = FindRoomsRequest::new(&start, &end)
+        .city("Shanghai")
+        .min_capacity(2)
+        .attendee_user_ids(&attendees);
+    let result = freebusy.find_rooms(&query, option).await?;
+    if let Some(rooms) = result.data.and_then(|data| data.available_rooms)
+        && !rooms.is_empty()
+    {
+        println!("{} candidates for {start}", rooms.len());
+        break;
+    }
+}
+# Ok(())
+# }
+```
+
+For an existing event, call `freebusy.check_room_availability` with a
+`CheckRoomAvailabilityRequest` containing the calendar ID, event ID,
+proposed times and room IDs. The minimum scope for this standalone check
+has not been verified. Inspect each room's `status` in `room_availabilities`.
+Only `available` confirms availability at the time of the check.
+`need_approval` can include an approval mode and a duration threshold in
+seconds. Missing results, unknown states and errors leave availability
+unconfirmed. These calls never book rooms, submit approvals or edit events.
+
 ## Calendar share-token joins
 
 Calendar invitations provide an opaque share token through their link, QR
