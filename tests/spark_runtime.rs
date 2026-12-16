@@ -7,7 +7,8 @@ use common::{
     check, http_response, http_response_with_headers, mock_server_with_requests, success,
 };
 use larksuite_oapi_sdk_rs::service::spark::{
-    SparkLogLevel, SparkLogSearchQuery, SparkTraceSearchQuery,
+    SparkLogLevel, SparkLogSearchQuery, SparkResolveStackTraceRequest, SparkStackFrame,
+    SparkTraceSearchQuery,
 };
 use larksuite_oapi_sdk_rs::{
     AccessTokenType, ApiReq, LarkClient, LarkError, ReqBody, RequestOption,
@@ -132,10 +133,17 @@ async fn log_search_keeps_exact_times_filters_and_opaque_cursor_in_json() {
 #[tokio::test]
 async fn exact_log_lookup_reads_arrays_without_resolving_stacks() {
     let (addr, server, requests) = mock_server_with_requests(vec![
-        http_response(200, r#"{"code":0,"data":[{"logId":"L","attributes":{"commit_id":"c","frames":[{}]}}],"has_more":true,"next_page_token":"next"}"#),
+        http_response(
+            200,
+            r#"{"code":0,"data":[{"logId":"L","level":"ERROR","attributes":{
+            "commit_id":"c","source_map_file_prefix":"maps/",
+            "frames":[{"file":"main.js","line":1,"column":2}]
+        }}],"has_more":true,"next_page_token":"next"}"#,
+        ),
         http_response(200, r#" [ {"log_id":"L","body":"text"} ]"#),
         success(json!({"items":[]})),
-    ]).await;
+    ])
+    .await;
     let client = client(addr);
     let app = client.spark().app;
     let query = SparkLogSearchQuery::new("app");
@@ -302,6 +310,8 @@ async fn invalid_filters_ids_and_credentials_fail_before_transport() {
     let app = client.spark().app;
     let logs = SparkLogSearchQuery::new("app");
     let traces = SparkTraceSearchQuery::new("app");
+    let frames = [SparkStackFrame::new("main.js", 1, 1)];
+    let stack = SparkResolveStackTraceRequest::new("app", "c", "maps/", &frames);
     let mut headers = http::HeaderMap::new();
     headers.insert("authorization", "Bearer override".parse().unwrap());
     for option in [
@@ -327,6 +337,7 @@ async fn invalid_filters_ids_and_credentials_fail_before_transport() {
             app.search_logs(&logs, &option).await.unwrap_err(),
             app.search_traces(&traces, &option).await.unwrap_err(),
             app.get_trace("app", "trace", &option).await.unwrap_err(),
+            app.resolve_stack_trace(&stack, &option).await.unwrap_err(),
         ] {
             assert!(matches!(err, LarkError::IllegalParam(_)));
         }
@@ -467,5 +478,177 @@ async fn raw_runtime_paths_use_the_same_redaction_without_matching_other_operati
     assert!(matches!(err, LarkError::Api(e) if e.code == 456 && e.msg == "ordinary error"));
     assert_eq!(requests.lock().unwrap().len(), 2);
     assert!(!String::from_utf8_lossy(&LOGS.lock().unwrap()).contains("private-"));
+    server.abort();
+}
+
+#[tokio::test]
+async fn resolves_only_the_supplied_frames_and_keeps_original_source_paths() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({"source_stack":[
+            {"file":"src/App.tsx","line":42,"column":7,"function":"render"},
+            {"file_name":"src/request.ts","line":9,"column":88}
+        ]})),
+        success(json!({"sourceStack":[{"fileName":"src/index.ts","functionName":"main"}]})),
+        success(json!({"frames":[]})),
+    ])
+    .await;
+    let client = client(addr);
+    let app = client.spark().app;
+    let frames = [
+        SparkStackFrame::new("https://cdn.example/main.js?key=x#part", 3348, 540585)
+            .function("render"),
+        SparkStackFrame::new("chunk.js#v1", 9, 88),
+    ];
+    let request =
+        SparkResolveStackTraceRequest::new("app/a b", "commit_1", "client/assets/", &frames);
+    let result = app
+        .resolve_stack_trace(&request.tenant_id("110564"), &user())
+        .await
+        .unwrap();
+    let stack = result.data.unwrap();
+    assert_eq!(stack.frames.len(), 2);
+    let first = &stack.frames[0];
+    assert_eq!(first.file_name.as_deref(), Some("src/App.tsx"));
+    assert_eq!((first.line, first.column), (Some(42), Some(7)));
+    assert_eq!(first.function.as_deref(), Some("render"));
+    assert_eq!(stack.frames[1].file_name.as_deref(), Some("src/request.ts"));
+    assert!(stack.frames[1].function.is_none());
+
+    let next = app
+        .resolve_stack_trace(&request, &user())
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    assert_eq!(next.frames[0].file_name.as_deref(), Some("src/index.ts"));
+    assert_eq!(next.frames[0].function.as_deref(), Some("main"));
+    let empty = app
+        .resolve_stack_trace(&request, &user())
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    assert!(empty.frames.is_empty());
+
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    let route = "POST /open-apis/spark/v1/apps/app%2Fa%20b/resolve_stack_trace";
+    let mut body = json!({
+        "commit_id":"commit_1", "source_map_file_prefix":"client/assets/",
+        "frames":[
+            {"file_name":"main.js","line":3348,"column":540585,"function":"render"},
+            {"file_name":"chunk.js","line":9,"column":88}
+        ]
+    });
+    check(&requests[1], route, "spark-user", Some(body.clone()));
+    body["tenant_id"] = json!("110564");
+    check(&requests[0], route, "spark-user", Some(body));
+    server.abort();
+}
+
+#[tokio::test]
+async fn invalid_source_map_metadata_or_frames_never_send_a_partial_stack() {
+    let (addr, server, requests) = mock_server_with_requests(vec![success(json!({}))]).await;
+    let client = client(addr);
+    let app = client.spark().app;
+    let frame = SparkStackFrame::new("main.js", 1, 1);
+    let frames = [frame];
+    let missing_file = [frame, SparkStackFrame::new("assets/?token=x", 1, 2)];
+    let missing_line = [SparkStackFrame::new("main.js", 0, 1)];
+    let missing_column = [SparkStackFrame::new("main.js", 1, 0)];
+    for request in [
+        SparkResolveStackTraceRequest::new("..", "c", "maps/", &frames),
+        SparkResolveStackTraceRequest::new("app", " ", "maps/", &frames),
+        SparkResolveStackTraceRequest::new("app", "c", " ", &frames),
+        SparkResolveStackTraceRequest::new("app", "c", "maps/", &[]),
+        SparkResolveStackTraceRequest::new("app", "c", "maps/", &missing_file),
+        SparkResolveStackTraceRequest::new("app", "c", "maps/", &missing_line),
+        SparkResolveStackTraceRequest::new("app", "c", "maps/", &missing_column),
+    ] {
+        let error = app
+            .resolve_stack_trace(&request, &user())
+            .await
+            .unwrap_err();
+        assert!(matches!(error, LarkError::IllegalParam(_)));
+    }
+    assert!(requests.lock().unwrap().is_empty());
+    server.abort();
+}
+
+#[tokio::test]
+async fn stack_diagnostics_hide_source_locations_and_preserve_platform_codes() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({"source_stack":[{"file":"private-source.ts"}]})),
+        http_response_with_headers(
+            200,
+            "Content-Type: application/json\r\nX-Request-Id: safe-stack-id\r\n",
+            r#"{"code":999,"msg":"private-error","data":{"source_stack":"invalid"}}"#,
+        ),
+        http_response(
+            200,
+            r#"{"code":0,"data":{"source_stack":"private-malformed"}}"#,
+        ),
+        http_response(403, "private-denied"),
+        http_response(200, r#"{"code":456,"msg":"private-raw-error"}"#),
+    ])
+    .await;
+    let client = client(addr);
+    let app = client.spark().app;
+    let frames = [SparkStackFrame::new("private-main.js", 3, 1).function("private-function")];
+    let request = SparkResolveStackTraceRequest::new(
+        "private-app",
+        "private-commit",
+        "private-prefix",
+        &frames,
+    )
+    .tenant_id("private-tenant");
+    let response = app.resolve_stack_trace(&request, &user()).await.unwrap();
+    assert_eq!(
+        response.data.unwrap().frames[0].file_name.as_deref(),
+        Some("private-source.ts")
+    );
+    let err = app
+        .resolve_stack_trace(&request, &user())
+        .await
+        .unwrap_err();
+    assert!(!format!("{err:?}").contains("private-"));
+    let LarkError::Api(error) = err else {
+        panic!("expected a platform error")
+    };
+    assert_eq!(error.code, 999);
+    assert_eq!(
+        error.error.unwrap().log_id.as_deref(),
+        Some("safe-stack-id")
+    );
+    for _ in 0..2 {
+        let err = app
+            .resolve_stack_trace(&request, &user())
+            .await
+            .unwrap_err();
+        assert!(matches!(err, LarkError::Http(_)));
+        assert!(!format!("{err:?}").contains("private-"));
+    }
+
+    let mut raw = ApiReq::new(
+        http::Method::POST,
+        "/open-apis/spark/v1/apps/private-id/resolve_stack_trace/?x=private-query",
+    );
+    raw.body = Some(ReqBody::json(&request).unwrap());
+    let err = client
+        .raw_request_typed_with_token::<serde_json::Value>(raw, AccessTokenType::User, &user())
+        .await
+        .unwrap_err();
+    assert!(!format!("{err:?}").contains("private-"));
+    assert!(matches!(err, LarkError::Api(e) if e.code == 456));
+    assert_eq!(requests.lock().unwrap().len(), 5);
+    let text = String::from_utf8_lossy(&LOGS.lock().unwrap()).into_owned();
+    let url = format!("url=http://{addr}/open-apis/spark/v1/apps/:app_id/resolve_stack_trace");
+    for event in ["lark.request method=", "lark.response"] {
+        assert!(
+            text.lines()
+                .any(|line| line.contains(event) && line.contains(&url))
+        );
+    }
+    assert!(!text.contains("private-"));
     server.abort();
 }

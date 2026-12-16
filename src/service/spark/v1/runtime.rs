@@ -1,7 +1,9 @@
 //! Read online Spark application logs and traces.
 
 mod query;
+mod stack;
 pub use query::*;
+pub use stack::*;
 
 use serde::{Deserialize, Deserializer, Serialize};
 
