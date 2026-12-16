@@ -19,6 +19,8 @@ examples, features, and coverage.
   dispatch, long connections, trusted user channels, replies, and updates.
 - [Calendar event search and sharing](events-and-channels.md#finding-and-sharing-events)
   covers filtered searches and retrieving share links.
+- [Contact user search](../src/service/contact/v3/user_search.rs) shows how
+  to search by keyword, open IDs and contact filters with a user token.
 - [Personal profiles](../src/service/contact/v3/profiles.rs) shows how to
   request personal statuses and signatures with a user token.
 - [IM chats and feed groups](im-chat-and-feed-groups.md) covers bot and folder

@@ -5,6 +5,8 @@ mod diagnostics;
 mod freebusy;
 #[path = "calendar_contact_drive/reads.rs"]
 mod reads;
+#[path = "calendar_contact_drive/user_search.rs"]
+mod user_search;
 #[path = "calendar_contact_drive/writes.rs"]
 mod writes;
 
@@ -15,7 +17,7 @@ use common::{
 };
 use larksuite_oapi_sdk_rs::service::calendar::{CalendarEventSearchQuery, SearchEventReqBody};
 use larksuite_oapi_sdk_rs::service::common::PageQuery;
-use larksuite_oapi_sdk_rs::service::contact::UserProfilesQuery;
+use larksuite_oapi_sdk_rs::service::contact::{SearchUserQuery, UserProfilesQuery};
 use larksuite_oapi_sdk_rs::service::drive::{
     CommentAnchor, CommentElement, CreateFileCommentV2ReqBody, FileComment,
 };
@@ -122,6 +124,7 @@ async fn invalid_inputs_and_credentials_never_reach_the_network() {
     let quota = client.drive_v2().quota_details();
     let users = client.contact().user;
     let profiles = UserProfilesQuery::new(&["ou"]);
+    let contacts = SearchUserQuery::new().query("Alice");
     let search = CalendarEventSearchQuery::new("cal", "q");
     let comment = CreateFileCommentV2ReqBody::new("docx", TEXT);
     let mut headers = http::HeaderMap::new();
@@ -146,6 +149,7 @@ async fn invalid_inputs_and_credentials_never_reach_the_network() {
         },
     ] {
         for err in [
+            users.search(&contacts, &option).await.unwrap_err(),
             users
                 .batch_query_profiles(&profiles, &option)
                 .await
@@ -169,6 +173,10 @@ async fn invalid_inputs_and_credentials_never_reach_the_network() {
     }
     let managed = client_for(addr);
     for option in [RequestOption::default(), tenant()] {
+        assert!(matches!(
+            managed.contact().user.search(&contacts, &option).await,
+            Err(LarkError::IllegalParam(_))
+        ));
         assert!(matches!(
             managed
                 .contact()

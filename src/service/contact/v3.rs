@@ -9,7 +9,9 @@ use crate::service::common::{
 };
 
 mod profiles;
+mod user_search;
 pub use profiles::*;
+pub use user_search::*;
 
 // ── Domain types ──
 

@@ -11,6 +11,7 @@ pub(crate) enum SensitiveResource {
     CalendarSearch,
     CalendarShare,
     CalendarFreeBusy(&'static str),
+    ContactUserSearch,
     UserProfiles,
     DriveTitle,
     DriveComment,
@@ -311,6 +312,9 @@ impl SensitiveResource {
         }
         match route {
             "approval/v4/instances/initiate" => return Some(Self::ApprovalInitiation),
+            "contact/v3/users/search" if method == http::Method::POST => {
+                return Some(Self::ContactUserSearch);
+            }
             "profile/v2/user_profiles/batch_query" => return Some(Self::UserProfiles),
             "minutes/v1/minutes/upload" if method == http::Method::POST => {
                 return Some(Self::MinutesUpload);
@@ -373,6 +377,7 @@ impl SensitiveResource {
             Self::CalendarShare => {
                 Some("/open-apis/calendar/v4/calendars/:calendar_id/events/:event_id/share_info")
             }
+            Self::ContactUserSearch => Some("/open-apis/contact/v3/users/search"),
             Self::UserProfiles => Some("/open-apis/profile/v2/user_profiles/batch_query"),
             Self::DriveTitle => Some("/open-apis/drive/v1/files/:file_token"),
             Self::DriveComment => Some("/open-apis/drive/v1/files/:file_token/new_comments"),
@@ -392,6 +397,7 @@ impl SensitiveResource {
             Self::ApprovalInitiation => "Approval initiation",
             Self::CalendarSearch | Self::CalendarShare => "Calendar event",
             Self::CalendarFreeBusy(_) => "Calendar scheduling",
+            Self::ContactUserSearch => "Contact user search",
             Self::UserProfiles => "User profiles",
             Self::DriveTitle => "Drive file title",
             Self::DriveComment => "Drive comment",
