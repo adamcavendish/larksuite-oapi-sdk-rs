@@ -211,3 +211,78 @@ async fn response_and_gateway_logs_hide_ids_even_without_body_logging() {
     assert!(!logs.contains("private-"));
     server.abort();
 }
+
+#[tokio::test]
+async fn scheduling_omits_private_payloads_and_preserves_error_codes_and_ids() {
+    use larksuite_oapi_sdk_rs::service::calendar::{
+        CheckRoomAvailabilityRequest, FindRoomsRequest, SuggestTimesRequest,
+    };
+    static LOGS: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+    let _guard = capture_logs(&LOGS);
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({"ai_action_guidance":"private-guidance"})),
+        http_response(
+            200,
+            r#"{"code":0,"data":{"available_rooms":"private-malformed"}}"#,
+        ),
+        http_response_with_headers(
+            200,
+            "Content-Type: application/json\r\nX-Request-Id: safe-request\r\n",
+            r#"{"code":190014,"msg":"private-rejection","data":{"room_availabilitys":false}}"#,
+        ),
+        http_response(403, "private-http"),
+    ])
+    .await;
+    let client = LarkClient::builder("app", "secret")
+        .base_url(format!("http://{addr}"))
+        .log_req_at_debug()
+        .build()
+        .unwrap();
+    let freebusy = client.calendar().freebusy;
+    let start = "2026-12-21T08:00:00Z";
+    let end = "2026-12-21T09:00:00Z";
+    let query = SuggestTimesRequest::new(start, end).attendee_user_ids(&["private-user"]);
+    let times = freebusy.suggest_times(&query, &user()).await.unwrap();
+    assert_eq!(
+        times.data.unwrap().ai_action_guidance.as_deref(),
+        Some("private-guidance")
+    );
+    let malformed = freebusy
+        .find_rooms(
+            &FindRoomsRequest::new(start, end).building("private-building"),
+            &tenant(),
+        )
+        .await
+        .unwrap_err();
+    let rejected = freebusy
+        .check_room_availability(
+            &CheckRoomAvailabilityRequest::new(
+                "private-calendar",
+                "private-event",
+                start,
+                end,
+                &["private-room"],
+            ),
+            &user(),
+        )
+        .await
+        .unwrap_err();
+    let forbidden = freebusy.suggest_times(&query, &user()).await.unwrap_err();
+    for error in [&malformed, &rejected, &forbidden] {
+        assert!(!format!("{error:?}").contains("private-"));
+    }
+    assert!(matches!(malformed, LarkError::Http(_)));
+    assert!(matches!(forbidden, LarkError::Http(_)));
+    let LarkError::Api(error) = rejected else {
+        panic!("expected the room check error");
+    };
+    assert_eq!(error.code, 190014);
+    assert_eq!(error.error.unwrap().log_id.as_deref(), Some("safe-request"));
+    assert_eq!(requests.lock().unwrap().len(), 4);
+    let captured = LOGS.lock().unwrap();
+    let logs = String::from_utf8_lossy(&captured);
+    assert_eq!(logs.matches("lark.request method=POST").count(), 4);
+    assert!(logs.contains("lark.response status=200"));
+    assert!(!logs.contains("private-"));
+    server.abort();
+}

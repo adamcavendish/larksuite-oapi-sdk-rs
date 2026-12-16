@@ -31,7 +31,9 @@ use the error handling described below.
 ## Sensitive requests
 
 HTTP debug logs omit request and response bodies for user approval submissions,
-calendar event card searches and share links, personal profile queries, Drive
+calendar event card searches and share links,
+[time suggestions, room searches and availability checks](events-and-channels.md#scheduling-meetings-and-checking-rooms),
+personal profile queries, Drive
 quota details, file title updates, new comments, Mindnote node reads and edits,
 [Minutes uploads](drive-files.md#generate-minutes-from-a-drive-file),
 [whiteboard exports](whiteboard-export.md),
