@@ -33,7 +33,8 @@ pub use collaborator::*;
 pub use db_audit::*;
 pub use ddl_changes::*;
 pub use env_var::{
-    EnvVarResource, ListEnvVarsQuery, SparkEnvVar, SparkEnvVarPage, SparkEnvironment,
+    DeleteEnvVarsResult, EnvVarResource, ListEnvVarsQuery, SetEnvVarResult, SparkEnvVar,
+    SparkEnvVarPage, SparkEnvironment,
 };
 pub use lark_integration::*;
 pub use openapi_key::*;

@@ -133,6 +133,7 @@ requests connect directly. WebSocket connections use their separate connector.
 | Control VC meeting bots | [VC meeting bots](docs/vc-bots.md) |
 | Filter or delete Spark apps | [Spark apps](docs/spark-apps.md) |
 | List Spark environment variables | [Spark environment variables](docs/spark-apps.md#list-environment-variables) |
+| Set or delete Spark environment variables | [Spark environment variable writes](docs/spark-apps.md#set-or-delete-environment-variables) |
 | Search Spark runtime logs and inspect traces | [Spark logs and traces](docs/spark-apps.md#search-online-logs-and-traces) |
 | Query Spark requests, latency, CPU and memory | [Spark runtime metrics](docs/spark-apps.md#query-runtime-metrics) |
 | Track Spark users and page views | [Spark app analytics](docs/spark-apps.md#query-app-analytics) |

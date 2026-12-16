@@ -311,7 +311,9 @@ mod env_var {
     use std::sync::{Mutex, Once};
 
     use larksuite_oapi_sdk_rs::service::spark::{ListEnvVarsQuery, SparkEnvironment};
-    use larksuite_oapi_sdk_rs::{AccessTokenType, ApiReq, LarkClient, LarkError, RequestOption};
+    use larksuite_oapi_sdk_rs::{
+        AccessTokenType, ApiReq, LarkClient, LarkError, ReqBody, RequestOption,
+    };
     use serde_json::json;
     use tracing_subscriber::fmt::MakeWriter;
 
@@ -542,6 +544,262 @@ mod env_var {
         assert!(matches!(err, LarkError::Api(e) if e.code == 123));
         assert_eq!(requests.lock().unwrap().len(), 4);
         check_logs(addr, "env_vars");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn writes_target_the_selected_environment_and_keep_only_reported_results() {
+        let (addr, server, requests) = mock_server_with_requests(vec![
+            success(json!({"action":"updated","value":SECRET,"extra":{"value":SECRET}})),
+            success(json!({"deleted_keys":["B"],"value":SECRET})),
+            http_response(200, r#"{"code":0}"#),
+            success(json!({})),
+            success(json!({"deletedKeys":[]})),
+        ])
+        .await;
+        let client = client(addr);
+        let vars = client.spark().env_var;
+        let option = user_option();
+        let app = " private-app/x ";
+        let value = format!(" {SECRET}\n ");
+        let result = vars
+            .set(app, SparkEnvironment::Online, " _KEY1 ", &value, &option)
+            .await
+            .unwrap();
+        assert_eq!(result.action.as_deref(), Some("updated"));
+        assert!(!format!("{result:?}").contains(SECRET));
+        let deleted = vars
+            .delete(app, SparkEnvironment::Dev, &["B", " A ", " B "], &option)
+            .await
+            .unwrap();
+        assert!(!format!("{deleted:?}").contains(SECRET));
+        assert_eq!(deleted.deleted_keys.unwrap(), ["B"]);
+        let limit = "é".repeat(2048);
+        assert!(
+            vars.set(app, SparkEnvironment::Dev, "A", &limit, &option)
+                .await
+                .unwrap()
+                .action
+                .is_none()
+        );
+        assert!(
+            vars.delete(app, SparkEnvironment::Online, &["A"], &option)
+                .await
+                .unwrap()
+                .deleted_keys
+                .is_none()
+        );
+        assert!(
+            vars.delete(app, SparkEnvironment::Dev, &["A"], &option)
+                .await
+                .unwrap()
+                .deleted_keys
+                .unwrap()
+                .is_empty()
+        );
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 5);
+        let set = "POST /gateway/open-apis/spark/v1/apps/private-app%2Fx/create_or_update_env_var";
+        let delete = "POST /gateway/open-apis/spark/v1/apps/private-app%2Fx/delete_env_vars";
+        check(
+            &requests[0],
+            set,
+            "apps-user",
+            Some(json!({"env":"online","key":"_KEY1","value":value})),
+        );
+        check(
+            &requests[1],
+            delete,
+            "apps-user",
+            Some(json!({"env":"dev","keys":["B","A"]})),
+        );
+        check(
+            &requests[2],
+            set,
+            "apps-user",
+            Some(json!({"env":"dev","key":"A","value":limit})),
+        );
+        check(
+            &requests[3],
+            delete,
+            "apps-user",
+            Some(json!({"env":"online","keys":["A"]})),
+        );
+        check_logs(addr, "create_or_update_env_var");
+        check_logs(addr, "delete_env_vars");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn invalid_writes_reject_the_whole_request_before_io() {
+        let (addr, server, requests) = mock_server_with_requests(vec![success(json!({}))]).await;
+        let client = client(addr);
+        let vars = client.spark().env_var;
+        let env = SparkEnvironment::Online;
+        let option = user_option();
+        for opts in invalid_options() {
+            assert!(matches!(
+                vars.set("app_x", env, "TOKEN", SECRET, &opts).await,
+                Err(LarkError::IllegalParam(_))
+            ));
+            assert!(matches!(
+                vars.delete("app_x", env, &["TOKEN"], &opts).await,
+                Err(LarkError::IllegalParam(_))
+            ));
+        }
+        for bad in ["", "..", ".", "  "] {
+            assert!(matches!(
+                vars.set(bad, env, "TOKEN", SECRET, &option).await,
+                Err(LarkError::IllegalParam(_))
+            ));
+            assert!(matches!(
+                vars.delete(bad, env, &["TOKEN"], &option).await,
+                Err(LarkError::IllegalParam(_))
+            ));
+        }
+        for bad in ["", "  ", "9X", "private-key", "A B", "A=B", "é"] {
+            for err in [
+                vars.set("app_x", env, bad, SECRET, &option)
+                    .await
+                    .unwrap_err(),
+                vars.delete("app_x", env, &["OK", bad], &option)
+                    .await
+                    .unwrap_err(),
+            ] {
+                assert!(matches!(err, LarkError::IllegalParam(_)));
+                assert!(!format!("{err:?} {err}").contains("private-"));
+                assert!(!format!("{err:?} {err}").contains(SECRET));
+            }
+        }
+        for bad in ["", &format!("{}a", "é".repeat(2048))] {
+            assert!(matches!(
+                vars.set("app_x", env, "KEY", bad, &option).await,
+                Err(LarkError::IllegalParam(_))
+            ));
+        }
+        assert!(matches!(
+            vars.delete("app_x", env, &[], &option).await,
+            Err(LarkError::IllegalParam(_))
+        ));
+        assert!(requests.lock().unwrap().is_empty());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn writes_never_retry_redirect_or_resend_after_token_rejection() {
+        let failures = [
+            http_response_with_headers(
+                504,
+                "X-Request-Id: timeout-id\r\n",
+                r#"{"code":50401,"msg":"private-error"}"#,
+            ),
+            http_response_with_headers(429, "X-Request-Id: limit-id\r\n", "private-limit"),
+            http_response_with_headers(307, "Location: /redirected\r\n", "private-redirect"),
+            http_response(
+                200,
+                r#"{"code":99991671,"msg":"private-token","error":{"log_id":"token-id"}}"#,
+            ),
+            http_response(
+                200,
+                r#"{"code":400000072,"msg":"private-error","error":{"log_id":"safe-id"},"data":{"action":false}}"#,
+            ),
+            success(json!({"action":{"value":SECRET},"deleted_keys":[{"value":SECRET}]})),
+        ];
+        let (addr, server, requests) = mock_server_with_requests(
+            failures
+                .iter()
+                .flat_map(|s| [s.clone(), s.clone()])
+                .collect(),
+        )
+        .await;
+        let client = client(addr);
+        let vars = client.spark().env_var;
+        let env = SparkEnvironment::Online;
+        let option = user_option();
+        for (index, _) in failures.iter().enumerate() {
+            for err in [
+                vars.set("private-app", env, "TOKEN", SECRET, &option)
+                    .await
+                    .unwrap_err(),
+                vars.delete("private-app", env, &["TOKEN"], &option)
+                    .await
+                    .unwrap_err(),
+            ] {
+                let text = format!("{err:?} {err}");
+                assert!(!text.contains(SECRET) && !text.contains("private-"));
+                match index {
+                    0 => assert!(
+                        matches!(err, LarkError::ServerTimeout(msg) if msg.contains("timeout-id") && msg.contains("50401"))
+                    ),
+                    1 => assert!(
+                        matches!(err, LarkError::RateLimited(msg) if msg.contains("limit-id"))
+                    ),
+                    2 | 5 => assert!(matches!(err, LarkError::Http(_))),
+                    3 | 4 => {
+                        let LarkError::Api(error) = err else {
+                            panic!("expected platform error")
+                        };
+                        let (code, id) = if index == 3 {
+                            (99991671, "token-id")
+                        } else {
+                            (400000072, "safe-id")
+                        };
+                        assert_eq!(error.code, code);
+                        assert_eq!(error.error.unwrap().log_id.as_deref(), Some(id));
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            assert_eq!(requests.lock().unwrap().len(), 2 * (index + 1));
+        }
+        check_logs(addr, "create_or_update_env_var");
+        check_logs(addr, "delete_env_vars");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn raw_write_diagnostics_hide_payloads_and_preserve_unrelated_errors() {
+        let (addr, server, requests) = mock_server_with_requests(vec![
+            http_response(200, r#"{"code":456,"msg":"private-error"}"#),
+            http_response(200, r#"{"code":456,"msg":"private-error"}"#),
+            http_response(200, r#"{"code":456,"msg":"ordinary error"}"#),
+        ])
+        .await;
+        let client = client(addr);
+        for operation in ["create_or_update_env_var", "delete_env_vars"] {
+            let mut req = ApiReq::new(
+                http::Method::POST,
+                format!(
+                    "/open-apis/spark/v1/apps/unused/../private-app/{operation}/?q=private-query"
+                ),
+            );
+            req.body = Some(ReqBody::json(&json!({"value":SECRET})).unwrap());
+            let err = client
+                .raw_request_typed_with_token::<serde_json::Value>(
+                    req,
+                    AccessTokenType::User,
+                    &user_option(),
+                )
+                .await
+                .unwrap_err();
+            assert!(!format!("{err:?} {err}").contains("private-"));
+            assert!(matches!(err, LarkError::Api(e) if e.code == 456));
+            check_logs(addr, operation);
+        }
+        let other = ApiReq::new(
+            http::Method::POST,
+            "/open-apis/spark/v1/apps/app/delete_env_vars_extra",
+        );
+        let err = client
+            .raw_request_typed_with_token::<serde_json::Value>(
+                other,
+                AccessTokenType::User,
+                &user_option(),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, LarkError::Api(e) if e.msg == "ordinary error"));
+        assert_eq!(requests.lock().unwrap().len(), 3);
         server.abort();
     }
 }
