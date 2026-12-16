@@ -286,3 +286,55 @@ async fn scheduling_omits_private_payloads_and_preserves_error_codes_and_ids() {
     assert!(!logs.contains("private-"));
     server.abort();
 }
+
+#[tokio::test]
+async fn contact_search_redacts_queries_results_and_echoed_errors() {
+    static LOGS: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+    let _guard = capture_logs(&LOGS);
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({"items":[{"meta_data":{"mail_address":"private-mail"}}],"notice":"private-notice"})),
+        http_response_with_headers(
+            200,
+            "Content-Type: application/json\r\nX-Request-Id: safe-id\r\n",
+            r#"{"code":123,"msg":"private-echo","data":{"items":false}}"#,
+        ),
+        http_response(200, r#"{"code":0,"data":{"items":"private-invalid"}}"#),
+        http_response(403, "private-denied"),
+    ]).await;
+    let client = LarkClient::builder("app", "secret")
+        .base_url(format!("http://{addr}"))
+        .log_req_at_debug()
+        .build()
+        .unwrap();
+    let users = client.contact().user;
+    let query = SearchUserQuery::new()
+        .query("private-search")
+        .user_ids(&["ou_private-id"]);
+    let result = users.search(&query, &user()).await.unwrap();
+    assert_eq!(
+        result.data.unwrap().notice.as_deref(),
+        Some("private-notice")
+    );
+    let rejected = users.search(&query, &user()).await.unwrap_err();
+    assert!(!format!("{rejected:?}").contains("private-"));
+    let LarkError::Api(error) = rejected else {
+        panic!("expected a platform error")
+    };
+    assert_eq!(error.code, 123);
+    assert_eq!(error.error.unwrap().log_id.as_deref(), Some("safe-id"));
+    for _ in 0..2 {
+        let error = users.search(&query, &user()).await.unwrap_err();
+        assert!(matches!(error, LarkError::Http(_)));
+        assert!(!format!("{error:?}").contains("private-"));
+    }
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 4);
+    assert!(requests[0].contains("private-search"));
+    let captured = LOGS.lock().unwrap();
+    let logs = String::from_utf8_lossy(&captured);
+    assert_eq!(logs.matches("lark.request method=POST").count(), 4);
+    assert!(logs.contains("lark.response status=200"));
+    assert!(logs.contains("/open-apis/contact/v3/users/search"));
+    assert!(!logs.contains("private-"));
+    server.abort();
+}
