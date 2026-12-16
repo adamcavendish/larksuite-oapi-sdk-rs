@@ -95,8 +95,9 @@ Contract sources: official larksuite/cli main commits
 ## Diagnostics for sensitive endpoints
 
 The SDK omits request and response bodies from debug logs for collaborators,
-automation triggers, OpenAPI keys, runtime logs, traces, metrics, analytics and source map
-lookups. Errors use fixed summaries and retain available platform codes
+automation triggers, environment variables, OpenAPI keys, runtime logs,
+traces, metrics, analytics and source map lookups. Errors use fixed summaries
+and retain available platform codes
 and diagnostic IDs. Routing a request through a platform URL resolver
 preserves these protections.
 
@@ -105,6 +106,43 @@ response bytes. Avoid logging those results, including their `Debug` output.
 The typed collaborator, trigger and OpenAPI key methods redact results as
 described below. A successful `raw_request` or `raw_request_typed` still
 returns the original response bytes for all of these endpoints.
+
+## List environment variables
+
+Use `client.spark().env_var.list` with a user token and `spark:app:read`.
+The default query returns development environment metadata. Select
+`SparkEnvironment::Online` for the published app.
+
+```rust,no_run
+# use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+use larksuite_oapi_sdk_rs::service::spark::{ListEnvVarsQuery, SparkEnvironment};
+
+# async fn example(client: &LarkClient, token: String) -> Result<(), LarkError> {
+let option = RequestOption { user_access_token: Some(token), ..Default::default() };
+let vars = client.spark().env_var;
+let query = ListEnvVarsQuery::new("app_x");
+let metadata = vars.list(&query, &option).await?;
+assert!(metadata.items.iter().all(|item| item.value().is_none()));
+
+let online = query.env(SparkEnvironment::Online).include_values();
+let page = vars.list(&online, &option).await?;
+let endpoint = page.items.iter()
+    .find(|item| item.key == "SERVICE_URL")
+    .and_then(|item| item.value());
+# let _ = endpoint;
+# Ok(())
+# }
+```
+
+Spark can send secrets in either mode. As in the [official CLI](https://github.com/larksuite/cli/blob/ed1250820a5838b150a94488a8ecde50a0bdf009/shortcuts/apps/apps_env.go#L56-L69),
+the request body contains only `env` and `scene` (2). Calling
+`include_values()` retains values locally for access through `value()`.
+Typed results omit raw response bytes and exclude values from `Debug` and
+serialization even with this option enabled. Treat explicitly accessed values
+and successful raw API responses as sensitive.
+
+Each call returns one page. The SDK preserves any `has_more` and `page_token`
+fields without sending a follow-up request.
 
 ## Search online logs and traces
 

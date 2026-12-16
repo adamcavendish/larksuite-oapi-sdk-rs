@@ -17,6 +17,7 @@ mod automation;
 mod collaborator;
 mod db_audit;
 mod ddl_changes;
+mod env_var;
 mod features;
 mod lark_integration;
 mod openapi_key;
@@ -31,6 +32,9 @@ pub use automation::*;
 pub use collaborator::*;
 pub use db_audit::*;
 pub use ddl_changes::*;
+pub use env_var::{
+    EnvVarResource, ListEnvVarsQuery, SparkEnvVar, SparkEnvVarPage, SparkEnvironment,
+};
 pub use lark_integration::*;
 pub use openapi_key::*;
 pub use page_source::*;
@@ -1859,6 +1863,8 @@ pub struct V1<'a> {
     pub app: AppResource<'a>,
     pub db_sync: DbSyncResource<'a>,
     pub db_audit: DbAuditResource<'a>,
+    /// Environment variables for a Spark app.
+    pub env_var: EnvVarResource<'a>,
     pub openapi_key: OpenApiKeyResource<'a>,
     pub automation: AutomationResource<'a>,
     pub collaborator: CollaboratorResource<'a>,
@@ -1878,6 +1884,7 @@ impl<'a> V1<'a> {
             app: AppResource { config },
             db_sync: DbSyncResource { config },
             db_audit: DbAuditResource { config },
+            env_var: EnvVarResource { config },
             openapi_key: OpenApiKeyResource { config },
             automation: AutomationResource { config },
             collaborator: CollaboratorResource { config },

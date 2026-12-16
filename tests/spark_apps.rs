@@ -305,3 +305,243 @@ async fn explicit_invalid_owners_and_app_ids_are_rejected_without_io() {
     assert!(requests.lock().unwrap().is_empty());
     handle.abort();
 }
+
+mod env_var {
+    use std::net::SocketAddr;
+    use std::sync::{Mutex, Once};
+
+    use larksuite_oapi_sdk_rs::service::spark::{ListEnvVarsQuery, SparkEnvironment};
+    use larksuite_oapi_sdk_rs::{AccessTokenType, ApiReq, LarkClient, LarkError, RequestOption};
+    use serde_json::json;
+    use tracing_subscriber::fmt::MakeWriter;
+
+    use super::common::{
+        check, http_response, http_response_with_headers, mock_server_with_requests, success,
+    };
+    use super::user_option;
+
+    const SECRET: &str = "synthetic-sensitive-value";
+    static LOGS: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+
+    fn client(addr: SocketAddr) -> LarkClient {
+        static INIT: Once = Once::new();
+        INIT.call_once(|| {
+            tracing::subscriber::set_global_default(
+                tracing_subscriber::fmt()
+                    .with_ansi(false)
+                    .with_max_level(tracing::Level::DEBUG)
+                    .with_writer(|| LOGS.make_writer())
+                    .finish(),
+            )
+            .unwrap();
+        });
+        LarkClient::builder("app", "secret")
+            .base_url(format!("http://{addr}/gateway"))
+            .max_retries(3)
+            .log_req_at_debug()
+            .build()
+            .unwrap()
+    }
+
+    fn check_logs(addr: SocketAddr, operation: &str) {
+        let text = String::from_utf8_lossy(&LOGS.lock().unwrap()).into_owned();
+        let url = format!("url=http://{addr}/open-apis/spark/v1/apps/:app_id/{operation}");
+        for event in ["lark.request method=", "lark.response"] {
+            assert!(
+                text.lines()
+                    .any(|line| line.contains(event) && line.contains(&url)),
+                "missing {event} {url}"
+            );
+        }
+        assert!(!text.contains(SECRET));
+        assert!(!text.contains("private-"));
+    }
+
+    #[tokio::test]
+    async fn list_retains_values_only_on_request_and_never_formats_them() {
+        let response = success(json!({"envVars":[
+        {"key":"TOKEN","value":SECRET,"env":"dev","extras":[{"value":SECRET}]},
+        {"key":"EMPTY","value":""},{"key":"UNSET"}
+    ],"nextPageToken":" opaque+/== ","hasMore":true}));
+        let (addr, server, requests) =
+            mock_server_with_requests(vec![response.clone(), response]).await;
+        let client = client(addr);
+        let vars = client.spark().env_var;
+        let query = ListEnvVarsQuery::new(" private-app/路径 ");
+        let page = vars.list(&query, &user_option()).await.unwrap();
+        assert_eq!(page.items.len(), 3);
+        assert_eq!(page.items[0].key, "TOKEN");
+        assert_eq!(page.items[0].env.as_deref(), Some("dev"));
+        assert_eq!(page.page_token.as_deref(), Some(" opaque+/== "));
+        assert_eq!(page.has_more, Some(true));
+        assert!(page.items.iter().all(|item| item.value().is_none()));
+        let with_values = vars
+            .list(&query.include_values(), &user_option())
+            .await
+            .unwrap();
+        assert_eq!(with_values.items[0].value(), Some(SECRET));
+        assert_eq!(with_values.items[1].value(), Some(""));
+        assert_eq!(with_values.items[2].value(), None);
+        for result in [page, with_values] {
+            assert!(!format!("{result:?}").contains(SECRET));
+            let serialized = serde_json::to_value(&result).unwrap();
+            assert!(!serialized.to_string().contains(SECRET));
+            assert_eq!(serialized["items"][0], json!({"key":"TOKEN","env":"dev"}));
+        }
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        for request in requests.iter() {
+            check(
+                request,
+                "POST /gateway/open-apis/spark/v1/apps/private-app%2F%E8%B7%AF%E5%BE%84/env_vars",
+                "apps-user",
+                Some(json!({"env":"dev","scene":2})),
+            );
+        }
+        check_logs(addr, "env_vars");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn online_reads_handle_maps_nested_pages_and_empty_results() {
+        let nested = success(
+            json!({"data":{"env_vars":{"Z":null,"A":SECRET},"has_more":false,"page_token":"cursor"}}),
+        );
+        let (addr, server, requests) = mock_server_with_requests(vec![
+            nested.clone(),
+            nested,
+            success(json!({"items":[{"key":"APP_KEY","value":SECRET}]})),
+            success(json!({"env_vars":[]})),
+            success(json!({})),
+        ])
+        .await;
+        let client = client(addr);
+        let vars = client.spark().env_var;
+        let query = ListEnvVarsQuery::new("app").env(SparkEnvironment::Online);
+        let metadata = vars.list(&query, &user_option()).await.unwrap();
+        assert!(metadata.items.iter().all(|item| item.value().is_none()));
+        let query = query.include_values();
+        let page = vars.list(&query, &user_option()).await.unwrap();
+        assert_eq!(page.page_token.as_deref(), Some("cursor"));
+        assert_eq!(page.has_more, Some(false));
+        assert_eq!(page.items[0].key, "A");
+        assert_eq!(page.items[0].value(), Some(SECRET));
+        assert_eq!(page.items[1].key, "Z");
+        assert_eq!(page.items[1].value(), None);
+        let page = vars.list(&query, &user_option()).await.unwrap();
+        assert_eq!(page.items[0].value(), Some(SECRET));
+        for _ in 0..2 {
+            assert!(
+                vars.list(&query, &user_option())
+                    .await
+                    .unwrap()
+                    .items
+                    .is_empty()
+            );
+        }
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 5);
+        for request in requests.iter() {
+            check(
+                request,
+                "POST /gateway/open-apis/spark/v1/apps/app/env_vars",
+                "apps-user",
+                Some(json!({"env":"online","scene":2})),
+            );
+        }
+        check_logs(addr, "env_vars");
+        server.abort();
+    }
+
+    fn invalid_options() -> [RequestOption; 4] {
+        let mut headers = http::HeaderMap::new();
+        headers.insert("authorization", "Bearer override".parse().unwrap());
+        [
+            RequestOption {
+                tenant_access_token: Some("tenant".into()),
+                ..Default::default()
+            },
+            RequestOption {
+                user_access_token: Some("  ".into()),
+                ..Default::default()
+            },
+            RequestOption {
+                file_download: true,
+                ..user_option()
+            },
+            RequestOption {
+                headers: Some(headers),
+                ..user_option()
+            },
+        ]
+    }
+
+    #[tokio::test]
+    async fn invalid_reads_fail_before_transport() {
+        let (addr, server, requests) = mock_server_with_requests(vec![success(json!({}))]).await;
+        let client = client(addr);
+        let vars = client.spark().env_var;
+        for app in ["", "  ", ".", ".."] {
+            assert!(matches!(
+                vars.list(&ListEnvVarsQuery::new(app), &user_option()).await,
+                Err(LarkError::IllegalParam(_))
+            ));
+        }
+        for option in invalid_options() {
+            assert!(matches!(
+                vars.list(&ListEnvVarsQuery::new("app"), &option).await,
+                Err(LarkError::IllegalParam(_))
+            ));
+        }
+        assert!(requests.lock().unwrap().is_empty());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn list_redacts_typed_and_raw_errors_and_preserves_diagnostics() {
+        let (addr, server, requests) = mock_server_with_requests(vec![
+            http_response_with_headers(
+                200,
+                "Content-Type: application/json\r\nX-Request-Id: safe-id\r\n",
+                r#"{"code":400000072,"msg":"private-failure","data":{"env_vars":42}}"#,
+            ),
+            success(json!({"env_vars":[{"key":"TOKEN","value":{"nested":SECRET}}]})),
+            http_response(403, "private-denial"),
+            http_response(200, r#"{"code":123,"msg":"private-raw-error"}"#),
+        ])
+        .await;
+        let client = client(addr);
+        let vars = client.spark().env_var;
+        let query = ListEnvVarsQuery::new("private-app").include_values();
+        let err = vars.list(&query, &user_option()).await.unwrap_err();
+        assert!(!format!("{err:?} {err}").contains("private-"));
+        let LarkError::Api(e) = err else {
+            panic!("expected platform error")
+        };
+        assert_eq!(e.code, 400000072);
+        assert_eq!(e.error.unwrap().log_id.as_deref(), Some("safe-id"));
+        for _ in 0..2 {
+            let err = vars.list(&query, &user_option()).await.unwrap_err();
+            assert!(matches!(err, LarkError::Http(_)));
+            assert!(!format!("{err:?} {err}").contains(SECRET));
+            assert!(!format!("{err:?} {err}").contains("private-"));
+        }
+        let raw = ApiReq::new(
+            http::Method::POST,
+            "/open-apis/spark/v1/apps/ignored/%2e%2e/private-app/env_vars/?q=private-query",
+        );
+        let err = client
+            .raw_request_typed_with_token::<serde_json::Value>(
+                raw,
+                AccessTokenType::User,
+                &user_option(),
+            )
+            .await
+            .unwrap_err();
+        assert!(!format!("{err:?} {err}").contains("private-"));
+        assert!(matches!(err, LarkError::Api(e) if e.code == 123));
+        assert_eq!(requests.lock().unwrap().len(), 4);
+        check_logs(addr, "env_vars");
+        server.abort();
+    }
+}
