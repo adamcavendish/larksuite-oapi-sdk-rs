@@ -95,12 +95,12 @@ Contract sources: official larksuite/cli main commits
 ## Diagnostics for sensitive endpoints
 
 The SDK omits request and response bodies from debug logs for collaborators,
-automation triggers, OpenAPI keys, runtime logs, traces and source map
+automation triggers, OpenAPI keys, runtime logs, traces, metrics and source map
 lookups. Errors use fixed summaries and retain available platform codes
 and diagnostic IDs. Routing a request through a platform URL resolver
 preserves these protections.
 
-Successful log, trace and source map queries return the original data and
+Successful log, trace, metric and source map queries return the original data and
 response bytes. Avoid logging those results, including their `Debug` output.
 The typed collaborator, trigger and OpenAPI key methods redact results as
 described below. A successful `raw_request` or `raw_request_typed` still
@@ -150,6 +150,54 @@ JSON objects or key/value lists.
 
 The request and response formats follow the official CLI's
 [log and trace shortcuts](https://github.com/larksuite/cli/commit/75926f97).
+
+## Query runtime metrics
+
+Use `client.spark().app.query_metrics` with a user token that has
+`spark:app:read`. Supply an explicit time range in **Unix seconds**.
+The SDK sends decimal strings to `query_metrics_data` and omits environment
+fields. The endpoint queries the online app.
+
+```rust,no_run
+# use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+use larksuite_oapi_sdk_rs::service::spark::{SparkMetric, SparkMetricInterval, SparkMetricsQuery};
+
+# async fn example(client: &LarkClient, token: String) -> Result<(), LarkError> {
+let option = RequestOption { user_access_token: Some(token), ..Default::default() };
+let query = SparkMetricsQuery::new(
+    "app_x",
+    &[SparkMetric::RequestCount, SparkMetric::RequestErrorCount],
+    1_782_208_800,
+    1_782_212_400,
+)
+.pages(&["/orders"])
+.apis(&["/api/orders"])
+.down_sample(SparkMetricInterval::Minute);
+
+if let Some(data) = client.spark().app.query_metrics(&query, &option).await?.data {
+    for series in &data.series {
+        let name = series.metric_name.as_deref();
+        let samples = &series.points;
+    }
+    for point in &data.points {
+        let readings = (point.timestamp, &point.dimensions, &point.values);
+    }
+}
+# Ok(())
+# }
+```
+
+For latency use `LatencyP50` and `LatencyP99`. For resource usage use
+`CpuUsage` or `MemoryUsage`. If you omit `down_sample`, the SDK follows
+the [official CLI](https://github.com/larksuite/cli/blob/75926f97/shortcuts/apps/apps_metrics.go)
+and selects one minute for ranges up to six hours, one hour through seven
+days, and one day for longer ranges.
+
+Spark can return nested series or flat points. Match series by name when
+available. Flat points may contain a single `value`, a map or list in
+`values`, or inline readings in `extra`. The SDK preserves dimensions
+and leaves gaps unfilled, so an absent error count stays distinct from a
+measured zero. Platform error `400002655` indicates a missing app container.
 
 ## Resolve JavaScript stack traces
 

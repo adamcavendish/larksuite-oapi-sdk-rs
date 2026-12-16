@@ -31,6 +31,7 @@ pub(crate) enum SensitiveResource {
     SparkTraceSearch,
     SparkTrace,
     SparkStackTrace,
+    SparkMetrics,
     #[cfg(feature = "ws")]
     WsTenantToken,
 }
@@ -310,6 +311,7 @@ impl SensitiveResource {
                 "search_traces" => return Some(Self::SparkTraceSearch),
                 "trace" => return Some(Self::SparkTrace),
                 "resolve_stack_trace" => return Some(Self::SparkStackTrace),
+                "query_metrics_data" => return Some(Self::SparkMetrics),
                 _ => {}
             }
         }
@@ -393,6 +395,7 @@ impl SensitiveResource {
             Self::SparkTraceSearch => Some("/open-apis/spark/v1/apps/:app_id/search_traces"),
             Self::SparkTrace => Some("/open-apis/spark/v1/apps/:app_id/trace"),
             Self::SparkStackTrace => Some("/open-apis/spark/v1/apps/:app_id/resolve_stack_trace"),
+            Self::SparkMetrics => Some("/open-apis/spark/v1/apps/:app_id/query_metrics_data"),
             Self::CalendarSearch => {
                 Some("/open-apis/calendar/v4/calendars/:calendar_id/events/search_event")
             }
@@ -438,6 +441,7 @@ impl SensitiveResource {
             Self::SparkLogs => "Spark logs",
             Self::SparkTraceSearch | Self::SparkTrace => "Spark traces",
             Self::SparkStackTrace => "Spark stack trace",
+            Self::SparkMetrics => "Spark metrics",
             #[cfg(feature = "ws")]
             Self::WsTenantToken => "WebSocket tenant token bootstrap",
         }
@@ -453,6 +457,7 @@ impl SensitiveResource {
                 | Self::SparkTraceSearch
                 | Self::SparkTrace
                 | Self::SparkStackTrace
+                | Self::SparkMetrics
                 | Self::BaseSchema(_)
                 | Self::BaseRecords(_)
         ) || method == http::Method::GET
