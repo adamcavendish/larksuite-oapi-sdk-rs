@@ -37,6 +37,7 @@ Contact user searches, personal profile queries, Drive
 quota details, file title updates, new comments, Mindnote node reads and edits,
 [Minutes uploads](drive-files.md#generate-minutes-from-a-drive-file),
 [whiteboard exports](whiteboard-export.md),
+[Spark runtime logs and traces](spark-apps.md#search-online-logs-and-traces),
 Task agent writes, [Base v3 schema reads](base-v3-schema.md),
 [Base documents, sidebar blocks, roles and advanced permissions](base-v3-management.md),
 [attachments and shared records and forms](base-v3-management.md#record-attachments),
@@ -44,8 +45,8 @@ Task agent writes, [Base v3 schema reads](base-v3-schema.md),
 [view lifecycle and configuration writes](base-v3-views.md) and the
 [Base v3 record](base-v3-records.md) methods `batch_get`, `list_history`,
 `create`, `update`, `batch_create`, `batch_update` and `batch_delete`. SDK logs use
-path templates for the Calendar, Contact, Profile, Drive, Mindnote, Minutes, Board and
-Base routes listed here to protect path IDs, names and document tokens.
+path templates for the Calendar, Contact, Profile, Drive, Mindnote, Minutes,
+Board, Spark and Base routes listed here to protect path IDs, names and document tokens.
 These protections also apply to raw requests, including paths with literal
 or percent-encoded dot segments.
 
