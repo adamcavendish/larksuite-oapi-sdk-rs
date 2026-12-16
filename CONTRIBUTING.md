@@ -3,6 +3,11 @@
 Thanks for improving `larksuite-oapi-sdk-rs`. This project is a non-official
 Rust SDK for Lark / Feishu Open Platform APIs.
 
+Read the [Rust coding standards](contributing/rust-coding-standards.md) for
+module layout, public API design, request handling and tests. The
+[verification table](contributing/rust-coding-standards.md#verification)
+lists the checks for each kind of change.
+
 ## Before opening an issue
 
 Search existing issues first. For a bug report, include the crate version,
