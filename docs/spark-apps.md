@@ -95,11 +95,12 @@ Contract sources: official larksuite/cli main commits
 ## Diagnostics for sensitive endpoints
 
 The SDK omits request and response bodies from debug logs for collaborators,
-automation triggers, OpenAPI keys, runtime logs and traces. Errors use fixed
-summaries and retain available platform codes and diagnostic IDs. Routing a
-request through a platform URL resolver preserves these protections.
+automation triggers, OpenAPI keys, runtime logs, traces and source map
+lookups. Errors use fixed summaries and retain available platform codes
+and diagnostic IDs. Routing a request through a platform URL resolver
+preserves these protections.
 
-Successful log and trace queries return the original application data and
+Successful log, trace and source map queries return the original data and
 response bytes. Avoid logging those results, including their `Debug` output.
 The typed collaborator, trigger and OpenAPI key methods redact results as
 described below. A successful `raw_request` or `raw_request_typed` still
@@ -149,6 +150,43 @@ JSON objects or key/value lists.
 
 The request and response formats follow the official CLI's
 [log and trace shortcuts](https://github.com/larksuite/cli/commit/75926f97).
+
+## Resolve JavaScript stack traces
+
+Call `client.spark().app.resolve_stack_trace` with a user token that has
+`spark:app:read`. Supply the commit ID and source map prefix for the build
+that produced the error. For a log with `release_commit_id` and no prefix,
+the official CLI uses `client/assets/`. Pass that prefix explicitly if it
+matches your build. Use `.tenant_id(id)` when the log includes a tenant ID.
+
+```rust,no_run
+# use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+use larksuite_oapi_sdk_rs::service::spark::{SparkResolveStackTraceRequest, SparkStackFrame};
+
+# async fn example(client: &LarkClient, token: String, commit_id: &str) -> Result<(), LarkError> {
+let option = RequestOption { user_access_token: Some(token), ..Default::default() };
+let frames = [
+    SparkStackFrame::new("main.js", 3348, 540585).function("render"),
+    SparkStackFrame::new("chunk.js", 9, 88),
+];
+let request = SparkResolveStackTraceRequest::new("app_x", commit_id, "client/assets/", &frames);
+let response = client.spark().app.resolve_stack_trace(&request, &option).await?;
+if let Some(stack) = response.data {
+    for frame in stack.frames {
+        if let (Some(file), Some(line), Some(column)) = (frame.file_name, frame.line, frame.column) {
+            let location = format!("{file}:{line}:{column}");
+            // Display the location only in a private debugging view.
+        }
+    }
+}
+# Ok(())
+# }
+```
+
+Pass at least one generated frame with one-based line and column numbers.
+The SDK sends the bundle file name without the URL path, query or fragment.
+It preserves returned source paths and frame order. A failed lookup leaves
+the original log available to the caller.
 
 ## Read automation triggers
 

@@ -133,6 +133,7 @@ requests connect directly. WebSocket connections use their separate connector.
 | Control VC meeting bots | [VC meeting bots](docs/vc-bots.md) |
 | Filter or delete Spark apps | [Spark apps](docs/spark-apps.md) |
 | Search Spark runtime logs and inspect traces | [Spark logs and traces](docs/spark-apps.md#search-online-logs-and-traces) |
+| Map Spark JavaScript errors to source locations | [Spark stack traces](docs/spark-apps.md#resolve-javascript-stack-traces) |
 | Query or enable Spark business features | [Spark business features](docs/spark-features.md) |
 | Export Spark app source | [Spark app export](docs/spark-app-export.md) |
 | Browse shared Spark app source files | [Spark app source browsing](docs/spark-page-source.md) |
