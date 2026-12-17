@@ -695,3 +695,60 @@ async fn preview_result_distinguishes_empty_and_missing_candidates_without_polli
     }
     server.abort();
 }
+
+#[tokio::test]
+async fn secure_labels_keep_user_order_decimal_ids_and_opaque_cursors() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({
+            "items": [{"id":"7217780879644737540","name":"L1"}, {"id":"0007"}, {"name":"L2"}],
+            "has_more": true, "page_token": "next+/= #"
+        })),
+        success(json!({"items":[],"has_more":false})),
+        success(json!({})),
+    ])
+    .await;
+    let client = client_for(addr);
+    let labels = client.drive_v2().secure_labels();
+    let option = user();
+    let query = ListSecureLabelsQuery::new();
+    let data = labels.list(&query, &option).await.unwrap().data.unwrap();
+    assert_eq!(data.has_more, Some(true));
+    let items = data.items.unwrap();
+    assert_eq!(items.len(), 3);
+    assert_eq!(items[0].id.as_deref(), Some("7217780879644737540"));
+    assert_eq!(items[0].name.as_deref(), Some("L1"));
+    assert_eq!(items[1].id.as_deref(), Some("0007"));
+    assert!(items[1].name.is_none() && items[2].id.is_none());
+    let next = query.lang("ja").page(
+        PageQuery::new()
+            .page_size(1)
+            .page_token(data.page_token.as_deref()),
+    );
+    let data = labels.list(&next, &option).await.unwrap().data.unwrap();
+    assert_eq!(data.has_more, Some(false));
+    assert!(data.items.unwrap().is_empty() && data.page_token.is_none());
+    let empty = query.lang("en").page(PageQuery::new().page_token(""));
+    let data = labels.list(&empty, &option).await.unwrap().data.unwrap();
+    assert!(data.items.is_none() && data.has_more.is_none());
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    check(
+        &requests[0],
+        "GET /open-apis/drive/v2/my_secure_labels?page_size=10",
+        "user",
+        None,
+    );
+    check(
+        &requests[1],
+        "GET /open-apis/drive/v2/my_secure_labels?lang=ja&page_size=1&page_token=next%2B%2F%3D+%23",
+        "user",
+        None,
+    );
+    check(
+        &requests[2],
+        "GET /open-apis/drive/v2/my_secure_labels?lang=en&page_size=10",
+        "user",
+        None,
+    );
+    server.abort();
+}

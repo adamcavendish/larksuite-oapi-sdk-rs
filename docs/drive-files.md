@@ -66,6 +66,66 @@ Each method sends one write without first reading history. The SDK does
 not retry it or follow redirects. If a timeout leaves the outcome uncertain,
 check the current file and its history before deciding whether to try again.
 
+## Secure labels
+
+Use `client.drive_v2().secure_labels()` with a user access token. Listing
+requires `docs:secure_label:readonly`. Updating requires
+`docs:secure_label:write_only` and permission to change the target's label.
+You can update a known label ID without calling the list API first.
+
+### List available labels
+
+`list` returns one page of labels available to the current user. The default
+page size is 10 and the valid range is 1–10. Omit the language to use the
+service default or select `zh`, `en` or `ja`. Use the exact `page_token` from
+the response to continue with the same language.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+use larksuite_oapi_sdk_rs::service::common::PageQuery;
+use larksuite_oapi_sdk_rs::service::drive::v2::ListSecureLabelsQuery;
+
+# async fn example(client: &LarkClient, option: &RequestOption) -> Result<(), LarkError> {
+let labels = client.drive_v2().secure_labels();
+let query = ListSecureLabelsQuery::new().lang("en");
+if let Some(page) = labels.list(&query, option).await?.data {
+    let choices: Vec<_> = page.items.unwrap_or_default().into_iter()
+        .filter_map(|label| Some((label.id?, label.name?)))
+        .collect();
+    if page.has_more != Some(false)
+        && let Some(cursor) = page.page_token.as_deref().filter(|s| !s.is_empty())
+    {
+        let next = query.page(PageQuery::new().page_token(cursor));
+        let second_page = labels.list(&next, option).await?;
+    }
+}
+# Ok(())
+# }
+```
+
+### Update a label
+
+Confirm the target and choose the label's decimal `id`. Keep the ID as a
+string, including leading zeros. Display names are localized and cannot be
+used as IDs. Pass a bare file token and one of `doc`, `docx`, `sheet`, `file`,
+`wiki`, `bitable`, `mindnote` or `slides`. The SDK does not resolve URLs.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+
+# async fn set_label(client: &LarkClient, file_token: &str, label_id: &str, option: &RequestOption) -> Result<(), LarkError> {
+client.drive_v2().secure_labels()
+    .update(file_token, "docx", label_id, option)
+    .await?;
+# Ok(())
+# }
+```
+
+An update sends a single PATCH without retries or redirects. If Drive returns
+`LarkError::Api` with code `1063013`, the downgrade needs approval in the
+document. Complete that process before considering another update. After a
+timeout, verify the file's current label before retrying.
+
 ## Renaming a file
 
 Call `client.drive().file.update_title(file_token, file_type, new_title, &option)`

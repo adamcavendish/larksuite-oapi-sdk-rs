@@ -195,6 +195,12 @@ async fn drive_writes_do_not_retry_redirect_or_refresh_a_rejected_credential() {
                 .delete_version("doc", "002", &option)
                 .await
                 .unwrap_err(),
+            client
+                .drive_v2()
+                .secure_labels()
+                .update("doc", "docx", "007", &user())
+                .await
+                .unwrap_err(),
         ] {
             assert!(!format!("{error:?}").contains("private-echo"));
             match status {
@@ -213,7 +219,7 @@ async fn drive_writes_do_not_retry_redirect_or_refresh_a_rejected_credential() {
             }
         }
         let requests = requests.lock().unwrap();
-        assert_eq!(requests.len(), 5);
+        assert_eq!(requests.len(), 6);
         assert!(requests[0].starts_with("POST /open-apis/auth/v3/tenant_access_token/internal "));
         assert!(requests[1].starts_with("PATCH /open-apis/drive/v1/files/doc?type=docx "));
         assert!(requests[2].starts_with("POST /open-apis/drive/v1/files/doc/new_comments "));
@@ -228,6 +234,12 @@ async fn drive_writes_do_not_retry_redirect_or_refresh_a_rejected_credential() {
             "POST /open-apis/drive/v1/files/doc/version_del",
             "managed",
             Some(json!({"version":"002"})),
+        );
+        check(
+            &requests[5],
+            "PATCH /open-apis/drive/v2/files/doc/secure_label?type=docx",
+            "user",
+            Some(json!({"id":"007"})),
         );
         server.abort();
     }
@@ -308,5 +320,125 @@ async fn version_writes_send_exact_snapshot_ids_and_leave_document_versions_alon
         "tenant",
         None,
     );
+    server.abort();
+}
+
+#[tokio::test]
+async fn secure_label_updates_use_explicit_targets_without_a_list_request() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        http_response(200, r#"{"code":0}"#),
+        success(json!({})),
+    ])
+    .await;
+    let client = client_for(addr);
+    let labels = client.drive_v2().secure_labels();
+    let kinds = [
+        "docx", "wiki", "doc", "sheet", "file", "bitable", "mindnote", "slides",
+    ];
+    for kind in kinds {
+        assert!(
+            labels
+                .update("文", kind, " 7217780879644737539 ", &user())
+                .await
+                .unwrap()
+                .success()
+        );
+    }
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), kinds.len());
+    for (request, kind) in requests.iter().zip(kinds) {
+        check(
+            request,
+            &format!("PATCH /open-apis/drive/v2/files/%E6%96%87/secure_label?type={kind}"),
+            "user",
+            Some(json!({"id":"7217780879644737539"})),
+        );
+    }
+    server.abort();
+}
+
+#[tokio::test]
+async fn secure_labels_reject_invalid_queries_targets_and_credentials_before_io() {
+    let (addr, server, requests) = mock_server_with_requests(vec![success(json!({}))]).await;
+    let client = client_for(addr);
+    let labels = client.drive_v2().secure_labels();
+    let mut headers = http::HeaderMap::new();
+    headers.insert("authorization", "Bearer override".parse().unwrap());
+    let overridden = LarkClient::builder("app", "secret")
+        .base_url(format!("http://{addr}"))
+        .default_headers(headers)
+        .build()
+        .unwrap();
+    let query = ListSecureLabelsQuery::new();
+    for (client, option) in [
+        (&client, RequestOption::default()),
+        (&client, tenant()),
+        (
+            &client,
+            RequestOption {
+                tenant_access_token: Some("tenant".into()),
+                ..user()
+            },
+        ),
+        (
+            &client,
+            RequestOption {
+                app_access_token: Some("app".into()),
+                ..user()
+            },
+        ),
+        (&overridden, user()),
+    ] {
+        let resource = client.drive_v2().secure_labels();
+        assert!(matches!(
+            resource.list(&query, &option).await,
+            Err(LarkError::IllegalParam(_))
+        ));
+        assert!(matches!(
+            resource.update("doc", "docx", "7", &option).await,
+            Err(LarkError::IllegalParam(_))
+        ));
+    }
+    for invalid in [
+        query.page(PageQuery::new().page_size(0)),
+        query.page(PageQuery::new().page_size(11)),
+        query.lang("fr"),
+    ] {
+        assert!(matches!(
+            labels.list(&invalid, &user()).await,
+            Err(LarkError::IllegalParam(_))
+        ));
+    }
+    for token in [
+        "",
+        " ",
+        ".",
+        "..",
+        "a/b",
+        "a\\b",
+        "a%2Fb",
+        "a?b",
+        "a#b",
+        "https://example.org/docx/file",
+        "a\u{202e}b",
+    ] {
+        assert!(matches!(
+            labels.update(token, "file", "7", &user()).await,
+            Err(LarkError::IllegalParam(_))
+        ));
+    }
+    for kind in ["", "apps", "folder", "base"] {
+        assert!(matches!(
+            labels.update("doc", kind, "7", &user()).await,
+            Err(LarkError::IllegalParam(_))
+        ));
+    }
+    for id in ["", " ", "Public(D)", "７", "-1", "1.0", "1 2"] {
+        assert!(matches!(
+            labels.update("doc", "docx", id, &user()).await,
+            Err(LarkError::IllegalParam(_))
+        ));
+    }
+    assert!(requests.lock().unwrap().is_empty());
     server.abort();
 }

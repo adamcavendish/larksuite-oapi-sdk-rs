@@ -18,6 +18,7 @@ use common::{
 use larksuite_oapi_sdk_rs::service::calendar::{CalendarEventSearchQuery, SearchEventReqBody};
 use larksuite_oapi_sdk_rs::service::common::PageQuery;
 use larksuite_oapi_sdk_rs::service::contact::{SearchUserQuery, UserProfilesQuery};
+use larksuite_oapi_sdk_rs::service::drive::v2::ListSecureLabelsQuery;
 use larksuite_oapi_sdk_rs::service::drive::{
     CommentAnchor, CommentElement, CreateFileCommentV2ReqBody, FileComment, FileHistoryQuery,
 };
@@ -122,6 +123,7 @@ async fn invalid_inputs_and_credentials_never_reach_the_network() {
     let events = client.calendar().event;
     let drive = client.drive();
     let quota = client.drive_v2().quota_details();
+    let labels = client.drive_v2().secure_labels();
     let users = client.contact().user;
     let profiles = UserProfilesQuery::new(&["ou"]);
     let contacts = SearchUserQuery::new().query("Alice");
@@ -161,6 +163,14 @@ async fn invalid_inputs_and_credentials_never_reach_the_network() {
                 .await
                 .unwrap_err(),
             quota.get("me", &option).await.unwrap_err(),
+            labels
+                .list(&ListSecureLabelsQuery::new(), &option)
+                .await
+                .unwrap_err(),
+            labels
+                .update("doc", "docx", "7", &option)
+                .await
+                .unwrap_err(),
             drive
                 .media
                 .preview_result("doc", None, &option)
