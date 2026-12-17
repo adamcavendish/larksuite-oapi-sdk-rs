@@ -185,6 +185,16 @@ async fn drive_writes_do_not_retry_redirect_or_refresh_a_rejected_credential() {
                 )
                 .await
                 .unwrap_err(),
+            drive
+                .file
+                .revert_version("doc", "001", &option)
+                .await
+                .unwrap_err(),
+            drive
+                .file
+                .delete_version("doc", "002", &option)
+                .await
+                .unwrap_err(),
         ] {
             assert!(!format!("{error:?}").contains("private-echo"));
             match status {
@@ -203,10 +213,22 @@ async fn drive_writes_do_not_retry_redirect_or_refresh_a_rejected_credential() {
             }
         }
         let requests = requests.lock().unwrap();
-        assert_eq!(requests.len(), 3);
+        assert_eq!(requests.len(), 5);
         assert!(requests[0].starts_with("POST /open-apis/auth/v3/tenant_access_token/internal "));
         assert!(requests[1].starts_with("PATCH /open-apis/drive/v1/files/doc?type=docx "));
         assert!(requests[2].starts_with("POST /open-apis/drive/v1/files/doc/new_comments "));
+        check(
+            &requests[3],
+            "POST /open-apis/drive/v1/files/doc/revert",
+            "managed",
+            Some(json!({"version":"001"})),
+        );
+        check(
+            &requests[4],
+            "POST /open-apis/drive/v1/files/doc/version_del",
+            "managed",
+            Some(json!({"version":"002"})),
+        );
         server.abort();
     }
 }
@@ -231,5 +253,60 @@ async fn comment_links_limit_unicode_characters_before_sending() {
     let requests = requests.lock().unwrap();
     assert_eq!(requests.len(), 1);
     assert!(requests[0].contains(&limit));
+    server.abort();
+}
+
+#[tokio::test]
+async fn version_writes_send_exact_snapshot_ids_and_leave_document_versions_alone() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({})),
+        http_response(200, r#"{"code":0}"#),
+        success(json!({})),
+    ])
+    .await;
+    let client = client_for(addr);
+    let drive = client.drive();
+    let file = "文/%?#";
+    assert!(
+        drive
+            .file
+            .revert_version(file, "7633658129540910621", &user())
+            .await
+            .unwrap()
+            .success()
+    );
+    assert!(
+        drive
+            .file
+            .delete_version(file, "0000000000000000012", &tenant())
+            .await
+            .unwrap()
+            .success()
+    );
+    drive
+        .file_version
+        .delete("doc", "v7", "docx", None, &tenant())
+        .await
+        .unwrap();
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    check(
+        &requests[0],
+        "POST /open-apis/drive/v1/files/%E6%96%87%2F%25%3F%23/revert",
+        "user",
+        Some(json!({"version":"7633658129540910621"})),
+    );
+    check(
+        &requests[1],
+        "POST /open-apis/drive/v1/files/%E6%96%87%2F%25%3F%23/version_del",
+        "tenant",
+        Some(json!({"version":"0000000000000000012"})),
+    );
+    check(
+        &requests[2],
+        "DELETE /open-apis/drive/v1/files/doc/versions/v7?obj_type=docx",
+        "tenant",
+        None,
+    );
     server.abort();
 }

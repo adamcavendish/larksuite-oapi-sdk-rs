@@ -1,12 +1,12 @@
 use serde::de::IgnoredAny;
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use super::FileResource;
 use crate::constants::AccessTokenType;
 use crate::error::LarkError;
 use crate::req::RequestOption;
 use crate::service::common::{
-    DownloadResp, RestRequest, validate_path_id, validate_user_or_tenant,
+    DownloadResp, EmptyResp, RestRequest, validate_path_id, validate_user_or_tenant,
     validate_user_or_tenant_json,
 };
 use crate::transport::SensitiveResource;
@@ -61,7 +61,7 @@ fn decimal_string<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::
 #[derive(Debug, Clone, Deserialize)]
 #[non_exhaustive]
 pub struct FileHistoryItem {
-    /// Version identifier accepted by [FileResource::download_version].
+    /// Version identifier for downloading, restoring or deleting this snapshot.
     #[serde(default, deserialize_with = "decimal_string")]
     pub version: Option<String>,
     /// File name at the time of this change.
@@ -79,7 +79,7 @@ pub struct FileHistoryItem {
     pub type_: Option<i64>,
     /// Whether this version has been deleted.
     pub is_deleted: Option<bool>,
-    /// Display sequence number. Use `version` for downloads.
+    /// Display sequence number. Use `version` to select a snapshot.
     pub tag: Option<i64>,
 }
 
@@ -95,6 +95,20 @@ pub struct FileHistoryRespData {
 
 fn valid_decimal(value: &str) -> bool {
     (1..=19).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn validate_version(version: &str) -> Result<(), LarkError> {
+    if !valid_decimal(version) {
+        return Err(LarkError::IllegalParam(
+            "version must contain 1–19 digits".into(),
+        ));
+    }
+    Ok(())
+}
+
+#[derive(Serialize)]
+struct VersionBody<'a> {
+    version: &'a str,
 }
 
 impl FileHistoryRespData {
@@ -160,11 +174,7 @@ impl FileResource<'_> {
         option: &RequestOption,
     ) -> Result<DownloadResp, LarkError> {
         validate_user_or_tenant(self.config, option)?;
-        if !valid_decimal(version) {
-            return Err(LarkError::IllegalParam(
-                "version must contain 1–19 digits".into(),
-            ));
-        }
+        validate_version(version)?;
         let download = self
             .download_file(file_token, Some(version), option)
             .await?;
@@ -175,5 +185,65 @@ impl FileResource<'_> {
             return Err(SensitiveResource::DriveDownload.redact_error(response, error));
         }
         Ok(download)
+    }
+
+    /// Restore the current file to a snapshot using a user or tenant token
+    /// with `drive:file:upload`. Pass the exact [FileHistoryItem::version].
+    /// The write is sent once. After a timeout, check history before retrying.
+    pub async fn revert_version(
+        &self,
+        file_token: &str,
+        version: &str,
+        option: &RequestOption,
+    ) -> Result<EmptyResp, LarkError> {
+        self.change_version(
+            "/open-apis/drive/v1/files/:file_token/revert",
+            file_token,
+            version,
+            option,
+        )
+        .await
+    }
+
+    /// Permanently delete one historical snapshot using a user or tenant token
+    /// with `drive:file:upload`. Pass the exact [FileHistoryItem::version].
+    /// The write is sent once, without a preliminary lookup or confirmation.
+    pub async fn delete_version(
+        &self,
+        file_token: &str,
+        version: &str,
+        option: &RequestOption,
+    ) -> Result<EmptyResp, LarkError> {
+        self.change_version(
+            "/open-apis/drive/v1/files/:file_token/version_del",
+            file_token,
+            version,
+            option,
+        )
+        .await
+    }
+
+    async fn change_version(
+        &self,
+        path: &'static str,
+        file_token: &str,
+        version: &str,
+        option: &RequestOption,
+    ) -> Result<EmptyResp, LarkError> {
+        validate_user_or_tenant_json(self.config, option)?;
+        validate_path_id("file_token", file_token)?;
+        validate_version(version)?;
+        RestRequest::new(
+            self.config,
+            http::Method::POST,
+            path,
+            vec![AccessTokenType::User, AccessTokenType::Tenant],
+            option,
+        )
+        .path_param("file_token", file_token)
+        .json_body(&VersionBody { version })?
+        .without_replay()
+        .send_empty()
+        .await
     }
 }

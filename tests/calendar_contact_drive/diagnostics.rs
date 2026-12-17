@@ -423,3 +423,72 @@ async fn file_history_and_downloads_hide_tokens_metadata_and_bytes() {
     }
     server.abort();
 }
+
+#[tokio::test]
+async fn version_writes_hide_tokens_and_versions_but_keep_diagnostic_ids() {
+    static LOGS: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+    let _guard = capture_logs(&LOGS);
+    let rejected = |status| {
+        http_response_with_headers(
+            status,
+            "Content-Type: application/json\r\nX-Request-Id: safe-id\r\n",
+            r#"{"code":1061004,"msg":"private-echo","data":"private-result"}"#,
+        )
+    };
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        rejected(403),
+        rejected(429),
+        rejected(200),
+        rejected(200),
+    ])
+    .await;
+    let client = LarkClient::builder("app", "secret")
+        .base_url(format!("http://{addr}"))
+        .log_req_at_debug()
+        .build()
+        .unwrap();
+    let files = client.drive().file;
+    let version = "7633658129540910621";
+    let error = files
+        .revert_version("private-file", version, &user())
+        .await
+        .unwrap_err();
+    assert!(!format!("{error:?} {error}").contains("private-"));
+    let LarkError::Api(error) = error else {
+        panic!("expected a platform error")
+    };
+    assert_eq!(error.code, 1061004);
+    assert_eq!(error.error.unwrap().log_id.as_deref(), Some("safe-id"));
+
+    let error = files
+        .delete_version("private-file", version, &tenant())
+        .await
+        .unwrap_err();
+    assert!(!format!("{error:?} {error}").contains("private-"));
+    assert!(
+        matches!(error, LarkError::RateLimited(message) if message.contains("safe-id") && message.contains("1061004"))
+    );
+
+    for path in [
+        "/gateway/open-apis/drive/v1/files/private-raw/./revert",
+        "/gateway/open-apis/drive/v1/files/private-raw/extra/%2e%2e/version_del/",
+    ] {
+        let mut raw = ApiReq::new(http::Method::POST, path);
+        raw.body = Some(ReqBody::json(&json!({"version":version})).unwrap());
+        let error = client
+            .raw_request_typed_with_token::<Value>(raw, AccessTokenType::User, &user())
+            .await
+            .unwrap_err();
+        assert!(!format!("{error:?} {error}").contains("private-"));
+        assert!(matches!(error, LarkError::Api(e) if e.code == 1061004));
+    }
+    assert_eq!(requests.lock().unwrap().len(), 4);
+    let captured = LOGS.lock().unwrap();
+    let logs = String::from_utf8_lossy(&captured);
+    assert_eq!(logs.matches("lark.request method=POST").count(), 4);
+    assert!(logs.contains("/open-apis/drive/v1/files/:file_token/revert"));
+    assert!(logs.contains("/open-apis/drive/v1/files/:file_token/version_del"));
+    assert!(!logs.contains("private-"));
+    assert!(!logs.contains(version));
+    server.abort();
+}

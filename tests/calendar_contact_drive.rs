@@ -166,6 +166,16 @@ async fn invalid_inputs_and_credentials_never_reach_the_network() {
                 .history(&FileHistoryQuery::new("doc"), &option)
                 .await
                 .unwrap_err(),
+            drive
+                .file
+                .revert_version("doc", "7", &option)
+                .await
+                .unwrap_err(),
+            drive
+                .file
+                .delete_version("doc", "7", &option)
+                .await
+                .unwrap_err(),
             events.search_event(&search, &option).await.unwrap_err(),
             events.share_info("cal", "evt", &option).await.unwrap_err(),
             drive
