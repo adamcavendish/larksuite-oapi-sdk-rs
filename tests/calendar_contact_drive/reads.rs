@@ -425,7 +425,23 @@ async fn invalid_history_and_version_inputs_fail_before_managed_token_lookup() {
     let files = client.drive().file;
     let option = RequestOption::default();
     let query = FileHistoryQuery::new("file");
+    assert!(matches!(
+        client
+            .drive()
+            .media
+            .preview_result("file", Some("  "), &option)
+            .await,
+        Err(LarkError::IllegalParam(_))
+    ));
     for token in ["", " ", ".", ".."] {
+        assert!(matches!(
+            client
+                .drive()
+                .media
+                .preview_result(token, None, &option)
+                .await,
+            Err(LarkError::IllegalParam(_))
+        ));
         assert!(matches!(
             files.history(&FileHistoryQuery::new(token), &option).await,
             Err(LarkError::IllegalParam(_))
@@ -525,5 +541,157 @@ async fn history_version_round_trips_with_one_managed_tenant_token() {
         "managed",
         None,
     );
+    server.abort();
+}
+
+#[tokio::test]
+async fn preview_result_preserves_candidate_order_codes_and_reasons_without_downloading() {
+    let (addr, server, requests) = mock_server_with_requests(vec![success(json!({
+        "version": "0007",
+        "preview_results": [
+            {"preview_type": 0, "preview_status": 0, "type": "pdf", "status": "other"},
+            {"preview_type": "14", "preview_status": "1", "reason": "processing", "message": "other"},
+            {"type_code": 16, "status_code": 7, "status_msg": "unsupported"},
+            {"type": "future", "status": -1, "detail": "unknown"},
+            {"preview_type": 99, "preview_status": null},
+            {"preview_type": null, "preview_status": "future"}
+        ]
+    }))]).await;
+    let client = client_for(addr);
+    let response = client
+        .drive()
+        .media
+        .preview_result("file/文%?", Some(" 0007 "), &user())
+        .await
+        .unwrap();
+    assert!(response.success());
+    let data = response.data.unwrap();
+    assert_eq!(data.version.as_deref(), Some("0007"));
+    let candidates = data.preview_results.unwrap();
+    let expected = [
+        (Some("0"), Some("0"), None, true),
+        (Some("14"), Some("1"), Some("processing"), false),
+        (Some("16"), Some("7"), Some("unsupported"), false),
+        (Some("future"), Some("-1"), Some("unknown"), false),
+        (Some("99"), None, None, false),
+        (None, Some("future"), None, false),
+    ];
+    assert_eq!(candidates.len(), expected.len());
+    for (item, expected) in candidates.iter().zip(expected) {
+        assert_eq!(
+            (
+                item.preview_type.as_deref(),
+                item.preview_status.as_deref(),
+                item.reason.as_deref(),
+                item.is_ready()
+            ),
+            expected
+        );
+    }
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    check(
+        &requests[0],
+        "POST /open-apis/drive/v1/medias/file%2F%E6%96%87%25%3F/preview_result",
+        "user",
+        Some(json!({"version":"0007"})),
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn preview_result_pins_the_resolved_version_for_an_explicit_download() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        http_response(
+            200,
+            r#"{"code":0,"tenant_access_token":"managed","expire":7200}"#,
+        ),
+        success(json!({
+            "version":7633658129540910621_u64,
+            "preview_results":[{"preview_type":"0","preview_status":"0"}]
+        })),
+        http_response_with_headers(200, "Content-Type: application/pdf\r\n", "%PDF"),
+    ])
+    .await;
+    let client = client_for(addr);
+    let media = client.drive().media;
+    let option = RequestOption::default();
+    let data = media
+        .preview_result("file", None, &option)
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    assert_eq!(requests.lock().unwrap().len(), 2);
+    let candidates = data.preview_results.unwrap();
+    assert!(candidates[0].is_ready());
+    let kind = candidates[0].preview_type.as_deref().unwrap();
+    let download = media
+        .preview_download("file", kind, data.version.as_deref(), &option)
+        .await
+        .unwrap();
+    assert_eq!(download.data, b"%PDF");
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    assert!(requests[0].starts_with("POST /open-apis/auth/v3/tenant_access_token/internal "));
+    check(
+        &requests[1],
+        "POST /open-apis/drive/v1/medias/file/preview_result",
+        "managed",
+        Some(json!({})),
+    );
+    check(
+        &requests[2],
+        "GET /open-apis/drive/v1/medias/file/preview_download?preview_type=0&version=7633658129540910621",
+        "managed",
+        None,
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn preview_result_distinguishes_empty_and_missing_candidates_without_polling() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({"preview_results":[]})),
+        success(json!({})),
+        http_response(200, r#"{"code":0}"#),
+    ])
+    .await;
+    let client = client_for(addr);
+    let media = client.drive().media;
+    let option = tenant();
+    let empty = media
+        .preview_result("file", None, &option)
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    assert!(empty.version.is_none());
+    assert!(empty.preview_results.unwrap().is_empty());
+    let missing = media
+        .preview_result("file", None, &option)
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    assert!(missing.preview_results.is_none());
+    assert!(
+        media
+            .preview_result("file", None, &option)
+            .await
+            .unwrap()
+            .data
+            .is_none()
+    );
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    for request in requests.iter() {
+        check(
+            request,
+            "POST /open-apis/drive/v1/medias/file/preview_result",
+            "tenant",
+            Some(json!({})),
+        );
+    }
     server.abort();
 }

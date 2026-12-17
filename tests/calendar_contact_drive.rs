@@ -162,6 +162,11 @@ async fn invalid_inputs_and_credentials_never_reach_the_network() {
                 .unwrap_err(),
             quota.get("me", &option).await.unwrap_err(),
             drive
+                .media
+                .preview_result("doc", None, &option)
+                .await
+                .unwrap_err(),
+            drive
                 .file
                 .history(&FileHistoryQuery::new("doc"), &option)
                 .await

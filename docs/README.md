@@ -83,8 +83,8 @@ examples, features, and coverage.
   messages, countdowns, active meetings, invitations and ending a meeting as host.
 - [Unified KMS](unified-kms.md) covers tenant-scoped autonomous-key lifecycle,
   deletion plans, recovery, and import material.
-- [Drive media preview downloads](drive-media-preview.md) covers selecting and
-  downloading a Drive preview artifact with user or tenant credentials.
+- [Drive media previews](drive-media-preview.md) covers discovering ready
+  artifacts and downloading the selected file version.
 - [Drive token lookup](drive-token-lookup.md) covers underlying object metadata
   resolution without implicit download or export.
 - [Drive files and storage](drive-files.md) covers file history, version downloads,

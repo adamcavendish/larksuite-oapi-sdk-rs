@@ -11,8 +11,10 @@ use crate::service::common::{
 
 mod file_edits;
 mod file_history;
+mod media_preview;
 pub use file_edits::*;
 pub use file_history::{FileHistoryItem, FileHistoryQuery, FileHistoryResp, FileHistoryRespData};
+pub use media_preview::{PreviewCandidate, PreviewResultResp, PreviewResultRespData};
 
 // ── Domain types ──
 
@@ -2434,7 +2436,7 @@ impl<'a> MediaResource<'a> {
     ///
     /// `preview_type` is the platform-provided preview artifact code (for
     /// example, `"16"` selects the source-file artifact in the official CLI).
-    /// Use the Drive preview-result endpoint when the available artifact codes
+    /// Use [Self::preview_result] when the available artifact codes
     /// must be discovered first. The response is binary and preserves the file
     /// name supplied by `Content-Disposition` when present.
     pub async fn preview_download(

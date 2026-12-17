@@ -37,6 +37,7 @@ Contact user searches, [IM chat member lists](im-chat-and-feed-groups.md#listing
 [OKR comments](okr-comments.md), [personal flags](im-chat-and-feed-groups.md#personal-flags),
 [feed shortcuts](im-chat-and-feed-groups.md#feed-shortcuts), personal profile queries,
 [Drive file history and downloads](drive-files.md#file-history-and-version-downloads),
+[media preview results and downloads](drive-media-preview.md),
 [version restores and deletions](drive-files.md#restoring-and-deleting-file-versions),
 Drive quota details, file title updates, new comments, Mindnote node reads and edits,
 [Minutes uploads](drive-files.md#generate-minutes-from-a-drive-file),

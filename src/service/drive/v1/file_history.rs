@@ -44,7 +44,7 @@ impl<'a> FileHistoryQuery<'a> {
 }
 
 // Preserve long decimal identifiers without a floating-point conversion.
-fn decimal_string<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+pub(super) fn decimal_string<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
     #[derive(Deserialize)]
     #[serde(untagged)]
     enum Decimal {
