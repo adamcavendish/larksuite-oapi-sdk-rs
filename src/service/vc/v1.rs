@@ -6,6 +6,9 @@ use crate::error::LarkError;
 use crate::req::RequestOption;
 use crate::service::common::{EmptyResp, PageQuery, RestRequest};
 
+mod bot_controls;
+pub use bot_controls::{BotInvite, BotInviteData, BotInviteResp, BotInviteResult};
+
 // ── Domain types ──
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -3951,13 +3954,11 @@ impl<'a> ParticipantQualityListResource<'a> {
     }
 }
 
-// ── ResourceReservationListResource ──
-
-/// Bot operations for joining meetings and reading or sending in-meeting data.
+/// Bot operations for joining and controlling meetings.
 ///
-/// The platform accepts both user and tenant access tokens. Request bodies are
-/// `Serialize`-generic so new bot join and message options need not wait for a
-/// crate release.
+/// [`Self::invite`] and [`Self::end`] require a tenant token. The other
+/// operations accept user or tenant tokens. Join and message bodies accept
+/// any serializable value.
 pub struct BotResource<'a> {
     config: &'a Config,
 }
