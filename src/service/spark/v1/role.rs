@@ -1,4 +1,4 @@
-//! Read Spark app roles independently of the app's direct collaborators.
+//! Manage Spark app roles independently of the app's direct collaborators.
 
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -12,6 +12,12 @@ use crate::resp::{ApiResp, CodeError};
 use crate::service::common::{RestRequest, validate_user_json};
 use crate::transport::SensitiveResource::{
     self, SparkRoleDetail, SparkRoleList, SparkRoleMembers, SparkUserRoles,
+};
+
+mod writes;
+pub use writes::{
+    CreateRole, RemoveRoleMembers, RoleDeletion, RoleMemberBatch, RoleMemberChange,
+    RoleWriteResult, UpdateRole,
 };
 
 /// One server page of application roles.
@@ -123,7 +129,8 @@ pub struct RoleMembers {
     pub chats: Option<Vec<String>>,
 }
 
-/// Read application roles with a user access token and `spark:app:read`.
+/// Manage Spark app roles with a user access token. Reads require
+/// `spark:app:read` and writes require `spark:app:write`.
 pub struct RoleResource<'a> {
     pub(super) config: &'a Config,
 }
@@ -330,30 +337,52 @@ fn roles(items: Option<Value>) -> Option<Vec<SparkRole>> {
     items.into_iter().map(parse_role).collect()
 }
 
-fn parse_role(value: Value) -> Option<SparkRole> {
-    let Value::Object(mut fields) = value else {
-        return None;
-    };
-    let string = |value| match value {
-        Value::String(s) => Some(s),
-        _ => None,
-    };
-    let role_id = string(fields.remove("role_id")?)?;
-    let name = string(fields.remove("name")?)?;
-    if role_id.trim().is_empty() || name.trim().is_empty() {
-        return None;
+// Writes may acknowledge only an ID. Read responses also require a name.
+struct RoleFields {
+    role_id: String,
+    name: Option<String>,
+    description: Option<String>,
+    member_count: Option<u64>,
+}
+
+impl RoleFields {
+    fn parse(fields: &mut Map<String, Value>) -> Option<Self> {
+        let Value::String(role_id) = fields.remove("role_id")? else {
+            return None;
+        };
+        if role_id.trim().is_empty() {
+            return None;
+        }
+        let name = match fields.remove("name") {
+            Some(Value::String(name)) if !name.trim().is_empty() => Some(name),
+            None => None,
+            _ => return None,
+        };
+        let description = match fields.remove("description") {
+            Some(Value::String(text)) => Some(text),
+            None => None,
+            _ => return None,
+        };
+        let member_count = match fields.remove("member_count") {
+            Some(value) => Some(count(&value)?),
+            None => None,
+        };
+        Some(Self {
+            role_id,
+            name,
+            description,
+            member_count,
+        })
     }
+}
+
+fn parse_role(mut value: Value) -> Option<SparkRole> {
+    let role = RoleFields::parse(value.as_object_mut()?)?;
     Some(SparkRole {
-        role_id,
-        name,
-        description: match fields.remove("description") {
-            Some(value) => Some(string(value)?),
-            None => None,
-        },
-        member_count: match fields.get("member_count") {
-            Some(value) => Some(count(value)?),
-            None => None,
-        },
+        role_id: role.role_id,
+        name: role.name?,
+        description: role.description,
+        member_count: role.member_count,
     })
 }
 
@@ -384,20 +413,24 @@ fn members(
             return Ok(Some(Vec::new()));
         }
         let invalid = || invalid_response(SparkRoleMembers, response, "invalid role member group");
-        let Some(Value::Array(ids)) = data.remove(key) else {
-            return Err(invalid());
-        };
-        ids.into_iter()
-            .map(|id| match id {
-                Value::String(id) if valid_id(&id, prefix) => Ok(id),
-                _ => Err(invalid()),
-            })
-            .collect::<Result<_, _>>()
-            .map(Some)
+        let ids = data.remove(key).and_then(|value| member_ids(value, prefix));
+        ids.map(Some).ok_or_else(invalid)
     };
     Ok(RoleMembers {
         users: group("user", "users", "ou_")?,
         departments: group("department", "departments", "od-")?,
         chats: group("chat", "chats", "oc_")?,
     })
+}
+
+fn member_ids(value: Value, prefix: &str) -> Option<Vec<String>> {
+    let Value::Array(ids) = value else {
+        return None;
+    };
+    ids.into_iter()
+        .map(|id| match id {
+            Value::String(id) if valid_id(&id, prefix) => Some(id),
+            _ => None,
+        })
+        .collect()
 }
