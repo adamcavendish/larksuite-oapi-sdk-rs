@@ -6,6 +6,49 @@ and feed group methods operate on the user identified by
 path segments. These JSON methods reject custom `Authorization` headers
 and file download mode.
 
+## Listing users and bots in a chat
+
+Use `chat_members.list` with a user or tenant token and `im:chat.members:read`.
+The caller must belong to the chat. Each call returns one page. The default
+query requests all member types, open IDs and a page size of 20. Use
+`member_types([ChatMemberType::Bot])` for bots alone.
+
+Process both arrays on every page. A page with no users can still contain
+bots. The server can cap either list and report `truncations` only on the
+last page, even when `has_more` is false. Further requests cannot recover
+the withheld members. The totals can therefore exceed the counts you read.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+use larksuite_oapi_sdk_rs::service::common::PageQuery;
+use larksuite_oapi_sdk_rs::service::im::{ChatMemberType, ListChatMembersQuery};
+
+# async fn list(client: &LarkClient, option: &RequestOption) -> Result<(), LarkError> {
+let members = client.im().chat_members;
+let query = ListChatMembersQuery::new("oc_example")
+    .member_types([ChatMemberType::User, ChatMemberType::Bot]);
+let mut cursor = None;
+loop {
+    let page = PageQuery::new().page_size(50).page_token(cursor.as_deref());
+    let response = members.list(&query.page(page), option).await?;
+    let Some(data) = response.data else { break };
+    let users = data.users.as_deref().unwrap_or_default();
+    let bots = data.bots.as_deref().unwrap_or_default();
+    println!("Page contained {} users and {} bots", users.len(), bots.len());
+    for cap in data.truncations.as_deref().unwrap_or_default() {
+        eprintln!("Incomplete list for {:?} (limit {:?})", cap.member_type, cap.limit);
+    }
+    let Some(next) = data.next_page_token() else { break };
+    if Some(next) == cursor.as_deref() {
+        eprintln!("Incomplete list because the cursor stalled");
+        break;
+    }
+    cursor = Some(next.to_owned());
+}
+# Ok(())
+# }
+```
+
 ## Looking up bots and shared folders
 
 Both reads accept a user or tenant token, including an SDK-managed tenant token.
