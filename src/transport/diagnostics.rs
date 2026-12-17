@@ -18,6 +18,7 @@ pub(crate) enum SensitiveResource {
     DriveTitle,
     DriveHistory,
     DriveDownload,
+    DriveVersionWrite(&'static str),
     DriveComment,
     DriveQuota,
     MindnoteNodes,
@@ -335,15 +336,24 @@ impl SensitiveResource {
                 _ => {}
             }
         }
-        if method == http::Method::GET
-            && let Some((_, action)) = path
-                .trim_end_matches('/')
-                .rsplit_once("/open-apis/drive/v1/files/")
-                .and_then(|(_, tail)| tail.split_once('/'))
+        if let Some((_, action)) = path
+            .trim_end_matches('/')
+            .rsplit_once("/open-apis/drive/v1/files/")
+            .and_then(|(_, tail)| tail.split_once('/'))
         {
-            match action {
-                "history" => return Some(Self::DriveHistory),
-                "download" => return Some(Self::DriveDownload),
+            match (method, action) {
+                (&http::Method::GET, "history") => return Some(Self::DriveHistory),
+                (&http::Method::GET, "download") => return Some(Self::DriveDownload),
+                (&http::Method::POST, "revert") => {
+                    return Some(Self::DriveVersionWrite(
+                        "/open-apis/drive/v1/files/:file_token/revert",
+                    ));
+                }
+                (&http::Method::POST, "version_del") => {
+                    return Some(Self::DriveVersionWrite(
+                        "/open-apis/drive/v1/files/:file_token/version_del",
+                    ));
+                }
                 _ => {}
             }
         }
@@ -464,6 +474,7 @@ impl SensitiveResource {
             Self::MinutesUpload => Some("/open-apis/minutes/v1/minutes/upload"),
             Self::WhiteboardExport => Some("/open-apis/board/v1/whiteboards/:whiteboard_id/export"),
             Self::CalendarFreeBusy(template)
+            | Self::DriveVersionWrite(template)
             | Self::ImFeed(template)
             | Self::BaseSchema(template)
             | Self::BaseRecords(template) => Some(template),
@@ -483,6 +494,7 @@ impl SensitiveResource {
             Self::DriveTitle => "Drive file title",
             Self::DriveHistory => "Drive file history",
             Self::DriveDownload => "Drive file download",
+            Self::DriveVersionWrite(_) => "Drive file version change",
             Self::DriveComment => "Drive comment",
             Self::DriveQuota => "Drive quota",
             Self::MindnoteNodes => "Mindnote nodes",
@@ -513,6 +525,7 @@ impl SensitiveResource {
         matches!(
             self,
             Self::Collaborator
+                | Self::DriveVersionWrite(_)
                 | Self::MinutesUpload
                 | Self::WhiteboardExport
                 | Self::SparkEnvVarList

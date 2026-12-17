@@ -41,6 +41,31 @@ optional server filename. A non-success HTTP status fails the versioned
 download. The SDK never falls back to the latest file or writes to disk.
 Use `file.download(token, option)` to fetch the latest file explicitly.
 
+## Restoring and deleting file versions
+
+Both operations require a user or tenant token with `drive:file:upload` and
+write access to the uploaded file. Pass the exact 1–19 digit `version` string
+from `file.history`, including any leading zeros. The display `tag` can also
+look like a valid number, so check which field you selected.
+
+- `file.revert_version` replaces the current file contents with the selected snapshot.
+- `file.delete_version` **permanently deletes** the selected snapshot. Confirm
+  the file and version in your application before calling it. The separate
+  `file_version.delete` method uses a document version ID and object type.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+
+# async fn restore(client: &LarkClient, token: &str, version: &str, option: &RequestOption) -> Result<(), LarkError> {
+client.drive().file.revert_version(token, version, option).await?;
+# Ok(())
+# }
+```
+
+Each method sends one write without first reading history. The SDK does
+not retry it or follow redirects. If a timeout leaves the outcome uncertain,
+check the current file and its history before deciding whether to try again.
+
 ## Renaming a file
 
 Call `client.drive().file.update_title(file_token, file_type, new_title, &option)`

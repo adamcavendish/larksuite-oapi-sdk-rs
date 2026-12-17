@@ -434,6 +434,14 @@ async fn invalid_history_and_version_inputs_fail_before_managed_token_lookup() {
             files.download_version(token, "7", &option).await,
             Err(LarkError::IllegalParam(_))
         ));
+        assert!(matches!(
+            files.revert_version(token, "7", &option).await,
+            Err(LarkError::IllegalParam(_))
+        ));
+        assert!(matches!(
+            files.delete_version(token, "7", &option).await,
+            Err(LarkError::IllegalParam(_))
+        ));
     }
     for size in [0, 201] {
         assert!(matches!(
@@ -456,6 +464,14 @@ async fn invalid_history_and_version_inputs_fail_before_managed_token_lookup() {
         ));
         assert!(matches!(
             files.download_version("file", value, &option).await,
+            Err(LarkError::IllegalParam(_))
+        ));
+        assert!(matches!(
+            files.revert_version("file", value, &option).await,
+            Err(LarkError::IllegalParam(_))
+        ));
+        assert!(matches!(
+            files.delete_version("file", value, &option).await,
             Err(LarkError::IllegalParam(_))
         ));
     }
