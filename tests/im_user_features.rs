@@ -9,8 +9,9 @@ use common::{
     check, http_response, http_response_with_headers, mock_server_with_requests, success,
 };
 use larksuite_oapi_sdk_rs::service::common::PageQuery;
+use larksuite_oapi_sdk_rs::service::im::v2::FeedShortcutPosition;
 use larksuite_oapi_sdk_rs::service::im::{
-    ChatMemberType, ChatUserSettingUpdate, CreateFeedGroup, FeedGroupListQuery,
+    ChatMemberType, ChatUserSettingUpdate, CreateFeedGroup, FeedGroupListQuery, FlagTarget,
     ListChatMembersQuery, MessageFolderSource, UpdateFeedGroup,
 };
 use larksuite_oapi_sdk_rs::{AccessTokenType, ApiReq, LarkClient, LarkError, RequestOption};
@@ -517,11 +518,26 @@ async fn preferences_distinguish_false_from_omitted_and_report_partial_failures(
     server.abort();
 }
 
-async fn write_errors(client: &LarkClient, option: &RequestOption) -> [LarkError; 8] {
+async fn write_errors(client: &LarkClient, option: &RequestOption) -> [LarkError; 12] {
     let im = client.im();
     let groups = im.feed_groups();
     let updates = [ChatUserSettingUpdate::new("oc").is_muted(true)];
+    let flags = im.flags();
+    let shortcuts = client.im_v2().feed_shortcuts();
     [
+        flags
+            .create(FlagTarget::Message("om_a"), option)
+            .await
+            .unwrap_err(),
+        flags
+            .cancel(FlagTarget::TopicThread("om_a"), option)
+            .await
+            .unwrap_err(),
+        shortcuts
+            .create(&["oc_a"], FeedShortcutPosition::Head, option)
+            .await
+            .unwrap_err(),
+        shortcuts.remove(&["oc_a"], option).await.unwrap_err(),
         im.chat
             .update_nickname("oc", "name", option)
             .await
@@ -575,7 +591,7 @@ async fn im_writes_never_replay_and_surface_platform_errors() {
                 assert!(matches!(err, LarkError::Api(error) if error.code == 9499));
             }
         }
-        assert_eq!(requests.lock().unwrap().len(), 8);
+        assert_eq!(requests.lock().unwrap().len(), 12);
         server.abort();
     }
 }
@@ -614,6 +630,16 @@ async fn user_only_methods_reject_invalid_credentials_and_download_mode_locally(
         },
     ] {
         for err in write_errors(&client, &option).await.into_iter().chain([
+            im.flags()
+                .list(PageQuery::new(), &option)
+                .await
+                .unwrap_err(),
+            client
+                .im_v2()
+                .feed_shortcuts()
+                .list(None, &option)
+                .await
+                .unwrap_err(),
             im.chat.get_nickname("oc", &option).await.unwrap_err(),
             im.chat
                 .batch_query_user_settings(&["oc"], &option)
@@ -717,5 +743,364 @@ async fn invalid_paths_batches_and_patches_do_not_send_requests() {
         assert!(matches!(err, LarkError::IllegalParam(_)));
     }
     assert!(requests.lock().unwrap().is_empty());
+    server.abort();
+}
+
+#[tokio::test]
+async fn flags_keep_cancellations_and_messages_without_extra_requests() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({
+            "flag_items": [],
+            "delete_flag_items": [{"item_id":"om_gone","item_type":"0","flag_type":"2",
+                "create_time":"100","update_time":"200"}],
+            "has_more":true,"page_token":"token+/= #"
+        })),
+        success(json!({
+            "flag_items":[{"item_id":"om_a","item_type":"11","flag_type":"1"},
+                          {"item_id":"om_b","item_type":"99","flag_type":"42"}],
+            "messages":[{"message_id":"om_a","content":"hello","body":{"content":"nested"}}],
+            "has_more":false,"page_token":"end"
+        })),
+    ])
+    .await;
+    let client = client_for(addr);
+    let flags = client.im().flags();
+    let first = flags
+        .list(PageQuery::new(), &user())
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    assert!(first.flag_items.as_ref().unwrap().is_empty());
+    let deleted = &first.delete_flag_items.as_ref().unwrap()[0];
+    assert_eq!(deleted.item_id.as_deref(), Some("om_gone"));
+    assert_eq!(deleted.update_time.as_deref(), Some("200"));
+    assert_eq!(first.next_page_token(), Some("token+/= #"));
+    let query = PageQuery::new()
+        .page_size(1)
+        .page_token(first.next_page_token());
+    let last = flags.list(query, &user()).await.unwrap().data.unwrap();
+    assert_eq!(last.next_page_token(), None);
+    assert_eq!(last.page_token.as_deref(), Some("end"));
+    let items = last.flag_items.unwrap();
+    assert_eq!(items[0].item_type.as_deref(), Some("11"));
+    assert_eq!(items[1].flag_type.as_deref(), Some("42"));
+    let messages = last.messages.unwrap();
+    assert_eq!(messages[0].message_id.as_deref(), Some("om_a"));
+    assert_eq!(
+        messages[0].content.as_ref().unwrap().as_str(),
+        Some("hello")
+    );
+    assert_eq!(messages[0].fields["body"]["content"], "nested");
+
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    check(
+        &requests[0],
+        "GET /open-apis/im/v1/flags?page_size=50&page_token=",
+        "im-user",
+        None,
+    );
+    check(
+        &requests[1],
+        "GET /open-apis/im/v1/flags?page_size=1&page_token=token%2B%2F%3D+%23",
+        "im-user",
+        None,
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn flag_writes_target_exactly_one_layer_using_string_codes() {
+    let (addr, server, requests) = mock_server_with_requests(vec![success(json!({}))]).await;
+    let client = client_for(addr);
+    let flags = client.im().flags();
+    for (index, (target, item_type, flag_type)) in [
+        (FlagTarget::Message("om_a"), "0", "2"),
+        (FlagTarget::TopicThread("om_a"), "4", "1"),
+        (FlagTarget::MessageThread("om_a"), "11", "1"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        flags.create(target, &user()).await.unwrap();
+        flags.cancel(target, &user()).await.unwrap();
+        let body =
+            json!({"flag_items":[{"item_id":"om_a","item_type":item_type,"flag_type":flag_type}]});
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), (index + 1) * 2);
+        check(
+            &requests[index * 2],
+            "POST /open-apis/im/v1/flags",
+            "im-user",
+            Some(body.clone()),
+        );
+        check(
+            &requests[index * 2 + 1],
+            "POST /open-apis/im/v1/flags/cancel",
+            "im-user",
+            Some(body),
+        );
+    }
+    server.abort();
+}
+
+#[tokio::test]
+async fn shortcuts_omit_the_first_cursor_and_surface_stale_versions() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(
+            json!({"shortcuts":[{"feed_card_id":"oc_a","type":1},{"type":99}],
+            "has_more":true,"page_token":"v+/="}),
+        ),
+        http_response(200, r#"{"code":9499,"msg":"stale cursor"}"#),
+        success(json!({"shortcuts":[],"has_more":false,"page_token":"end"})),
+    ])
+    .await;
+    let client = client_for(addr);
+    let shortcuts = client.im_v2().feed_shortcuts();
+    let first = shortcuts.list(None, &user()).await.unwrap().data.unwrap();
+    let items = first.shortcuts.as_ref().unwrap();
+    assert_eq!(items[0].feed_card_id.as_deref(), Some("oc_a"));
+    assert_eq!(items[1].type_, Some(99));
+    let error = shortcuts
+        .list(first.next_page_token(), &user())
+        .await
+        .unwrap_err();
+    assert!(matches!(error, LarkError::Api(e) if e.code == 9499));
+    assert_eq!(requests.lock().unwrap().len(), 2);
+    let fresh = shortcuts
+        .list(Some(""), &user())
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    assert_eq!(fresh.next_page_token(), None);
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    check(
+        &requests[0],
+        "GET /open-apis/im/v2/feed_shortcuts",
+        "im-user",
+        None,
+    );
+    check(
+        &requests[1],
+        "GET /open-apis/im/v2/feed_shortcuts?page_token=v%2B%2F%3D",
+        "im-user",
+        None,
+    );
+    check(
+        &requests[2],
+        "GET /open-apis/im/v2/feed_shortcuts",
+        "im-user",
+        None,
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn shortcut_writes_preserve_order_explicit_tail_and_item_failures() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(
+            json!({"failed_shortcuts":[{"shortcut":{"feed_card_id":"oc_a","type":1},"reason":2}]}),
+        ),
+        success(json!(null)),
+        success(json!({"failed_shortcuts":[{"shortcut":{"feed_card_id":"oc_b"},"reason":77}]})),
+    ])
+    .await;
+    let client = client_for(addr);
+    let shortcuts = client.im_v2().feed_shortcuts();
+    let ids = ["oc_b", "oc_a", "oc_b"];
+    let added = shortcuts
+        .create(&ids, FeedShortcutPosition::Tail, &user())
+        .await
+        .unwrap();
+    assert!(added.success());
+    let failed = added.data.unwrap().failed_shortcuts.unwrap();
+    assert_eq!(failed[0].reason, Some(2));
+    assert_eq!(
+        failed[0].shortcut.as_ref().unwrap().feed_card_id.as_deref(),
+        Some("oc_a")
+    );
+    let head = shortcuts
+        .create(&["oc_a"], FeedShortcutPosition::Head, &user())
+        .await
+        .unwrap();
+    assert!(head.data.is_none());
+    let removed = shortcuts.remove(&ids, &user()).await.unwrap();
+    let failed = removed.data.unwrap().failed_shortcuts.unwrap();
+    assert_eq!(failed[0].reason, Some(77));
+    assert!(failed[0].shortcut.as_ref().unwrap().type_.is_none());
+
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    let items = json!([{"feed_card_id":"oc_b","type":1},{"feed_card_id":"oc_a","type":1}]);
+    check(
+        &requests[0],
+        "POST /open-apis/im/v2/feed_shortcuts",
+        "im-user",
+        Some(json!({"shortcuts":items,"is_header":false})),
+    );
+    check(
+        &requests[1],
+        "POST /open-apis/im/v2/feed_shortcuts",
+        "im-user",
+        Some(json!({"shortcuts":[{"feed_card_id":"oc_a","type":1}],"is_header":true})),
+    );
+    check(
+        &requests[2],
+        "POST /open-apis/im/v2/feed_shortcuts/remove",
+        "im-user",
+        Some(json!({"shortcuts":items})),
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn personal_feed_validation_rejects_bad_ids_limits_and_default_authorization() {
+    let (addr, server, requests) = mock_server_with_requests(vec![success(json!({}))]).await;
+    let client = client_for(addr);
+    let flags = client.im().flags();
+    let shortcuts = client.im_v2().feed_shortcuts();
+    let option = user();
+    let ids = [
+        "oc_0", "oc_1", "oc_2", "oc_3", "oc_4", "oc_5", "oc_6", "oc_7", "oc_8", "oc_9", "oc_10",
+    ];
+    for error in [
+        flags
+            .list(PageQuery::new().page_size(0), &option)
+            .await
+            .unwrap_err(),
+        flags
+            .list(PageQuery::new().page_size(51), &option)
+            .await
+            .unwrap_err(),
+        flags
+            .create(FlagTarget::TopicThread("omt_private"), &option)
+            .await
+            .unwrap_err(),
+        flags
+            .cancel(FlagTarget::Message("om_"), &option)
+            .await
+            .unwrap_err(),
+        shortcuts.remove(&[], &option).await.unwrap_err(),
+        shortcuts
+            .create(&["oc_a", "private-id"], FeedShortcutPosition::Head, &option)
+            .await
+            .unwrap_err(),
+        shortcuts.remove(&ids, &option).await.unwrap_err(),
+    ] {
+        assert!(matches!(error, LarkError::IllegalParam(_)));
+        assert!(!error.to_string().contains("private"));
+    }
+    let mut headers = http::HeaderMap::new();
+    headers.insert("Authorization", "Bearer other".parse().unwrap());
+    let overridden = LarkClient::builder("app", "secret")
+        .base_url(format!("http://{addr}"))
+        .default_headers(headers)
+        .build()
+        .unwrap();
+    assert!(matches!(
+        overridden
+            .im()
+            .flags()
+            .list(PageQuery::new(), &option)
+            .await,
+        Err(LarkError::IllegalParam(_))
+    ));
+    assert!(matches!(
+        overridden
+            .im_v2()
+            .feed_shortcuts()
+            .remove(&["oc_a"], &option)
+            .await,
+        Err(LarkError::IllegalParam(_))
+    ));
+    assert!(requests.lock().unwrap().is_empty());
+    shortcuts.remove(&ids[..10], &option).await.unwrap();
+    assert_eq!(requests.lock().unwrap().len(), 1);
+    server.abort();
+}
+
+#[tokio::test]
+async fn personal_feed_diagnostics_hide_message_content_and_shortcut_ids() {
+    static LOGS: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+    let _guard = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(|| LOGS.make_writer())
+            .finish(),
+    );
+    let rejected = http_response_with_headers(
+        200,
+        "Content-Type: application/json\r\nX-Request-Id: safe-id\r\n",
+        r#"{"code":99991663,"msg":"private-echo","data":"bad"}"#,
+    );
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({"messages":[{"content":"private-message"}]})),
+        success(json!({"shortcuts":[{"feed_card_id":"oc_private-chat"}]})),
+        rejected.clone(),
+        rejected.clone(),
+        rejected.clone(),
+        rejected,
+        success(json!({"flag_items":[{"item_id":"om_private-raw"}]})),
+        success(json!({"failed_shortcuts":[{"shortcut":{"feed_card_id":"oc_private-raw"}}]})),
+    ])
+    .await;
+    let client = LarkClient::builder("app", "secret")
+        .base_url(format!("http://{addr}"))
+        .log_req_at_debug()
+        .build()
+        .unwrap();
+    let flags = client.im().flags();
+    let shortcuts = client.im_v2().feed_shortcuts();
+    let option = user();
+    flags
+        .list(PageQuery::new().page_token("private-cursor"), &option)
+        .await
+        .unwrap();
+    shortcuts
+        .list(Some("private-cursor"), &option)
+        .await
+        .unwrap();
+    let target = FlagTarget::Message("om_private-id");
+    let ids = ["oc_private-id"];
+    for error in [
+        flags.create(target, &option).await.unwrap_err(),
+        flags.cancel(target, &option).await.unwrap_err(),
+        shortcuts
+            .create(&ids, FeedShortcutPosition::Head, &option)
+            .await
+            .unwrap_err(),
+        shortcuts.remove(&ids, &option).await.unwrap_err(),
+    ] {
+        assert!(!format!("{error:?} {error}").contains("private-"));
+        let LarkError::Api(error) = error else {
+            panic!("expected a token rejection")
+        };
+        assert_eq!(error.code, 99991663);
+        assert_eq!(error.error.unwrap().log_id.as_deref(), Some("safe-id"));
+    }
+    for (method, path) in [
+        (http::Method::GET, "/gateway/open-apis/im/v1/./flags"),
+        (
+            http::Method::POST,
+            "/gateway/open-apis/im/v2/feed_shortcuts/extra/%2e%2e/remove/",
+        ),
+    ] {
+        let response = client
+            .raw_request_with_token(ApiReq::new(method, path), AccessTokenType::User, &option)
+            .await
+            .unwrap();
+        assert!(String::from_utf8_lossy(&response.raw_body).contains("private-raw"));
+    }
+    assert_eq!(requests.lock().unwrap().len(), 8);
+    let captured = LOGS.lock().unwrap();
+    let logs = String::from_utf8_lossy(&captured);
+    assert_eq!(logs.matches("lark.request method=").count(), 8);
+    assert!(logs.contains("/open-apis/im/v1/flags/cancel"));
+    assert!(logs.contains("/open-apis/im/v2/feed_shortcuts/remove"));
+    assert!(!logs.contains("private-"));
     server.abort();
 }

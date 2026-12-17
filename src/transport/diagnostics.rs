@@ -13,6 +13,7 @@ pub(crate) enum SensitiveResource {
     CalendarFreeBusy(&'static str),
     ContactUserSearch,
     ImChatMemberList,
+    ImFeed(&'static str),
     UserProfiles,
     DriveTitle,
     DriveComment,
@@ -348,6 +349,18 @@ impl SensitiveResource {
             return Some(Self::CalendarFreeBusy(template));
         }
         match route {
+            "im/v1/flags" if matches!(*method, http::Method::GET | http::Method::POST) => {
+                return Some(Self::ImFeed("/open-apis/im/v1/flags"));
+            }
+            "im/v1/flags/cancel" if method == http::Method::POST => {
+                return Some(Self::ImFeed("/open-apis/im/v1/flags/cancel"));
+            }
+            "im/v2/feed_shortcuts" if matches!(*method, http::Method::GET | http::Method::POST) => {
+                return Some(Self::ImFeed("/open-apis/im/v2/feed_shortcuts"));
+            }
+            "im/v2/feed_shortcuts/remove" if method == http::Method::POST => {
+                return Some(Self::ImFeed("/open-apis/im/v2/feed_shortcuts/remove"));
+            }
             "approval/v4/instances/initiate" => return Some(Self::ApprovalInitiation),
             "contact/v3/users/search" if method == http::Method::POST => {
                 return Some(Self::ContactUserSearch);
@@ -435,6 +448,7 @@ impl SensitiveResource {
             Self::MinutesUpload => Some("/open-apis/minutes/v1/minutes/upload"),
             Self::WhiteboardExport => Some("/open-apis/board/v1/whiteboards/:whiteboard_id/export"),
             Self::CalendarFreeBusy(template)
+            | Self::ImFeed(template)
             | Self::BaseSchema(template)
             | Self::BaseRecords(template) => Some(template),
             _ => None,
@@ -448,6 +462,7 @@ impl SensitiveResource {
             Self::CalendarFreeBusy(_) => "Calendar scheduling",
             Self::ContactUserSearch => "Contact user search",
             Self::ImChatMemberList => "IM chat member list",
+            Self::ImFeed(_) => "IM feed",
             Self::UserProfiles => "User profiles",
             Self::DriveTitle => "Drive file title",
             Self::DriveComment => "Drive comment",

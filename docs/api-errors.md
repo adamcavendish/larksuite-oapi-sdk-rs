@@ -34,8 +34,9 @@ HTTP debug logs omit request and response bodies for user approval submissions,
 calendar event card searches and share links,
 [time suggestions, room searches and availability checks](events-and-channels.md#scheduling-meetings-and-checking-rooms),
 Contact user searches, [IM chat member lists](im-chat-and-feed-groups.md#listing-users-and-bots-in-a-chat),
-personal profile queries, Drive
-quota details, file title updates, new comments, Mindnote node reads and edits,
+[personal flags](im-chat-and-feed-groups.md#personal-flags),
+[feed shortcuts](im-chat-and-feed-groups.md#feed-shortcuts), personal profile queries,
+Drive quota details, file title updates, new comments, Mindnote node reads and edits,
 [Minutes uploads](drive-files.md#generate-minutes-from-a-drive-file),
 [whiteboard exports](whiteboard-export.md),
 [Spark environment variable reads](spark-apps.md#list-environment-variables)
