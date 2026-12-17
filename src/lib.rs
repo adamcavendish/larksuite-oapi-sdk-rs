@@ -43,6 +43,9 @@ mod guide_doctests {
     #[doc = include_str!("../docs/im-chat-and-feed-groups.md")]
     mod im_chat_and_feed_groups {}
 
+    #[doc = include_str!("../docs/okr-comments.md")]
+    mod okr_comments {}
+
     #[doc = include_str!("../docs/spark-apps.md")]
     mod spark_apps {}
 

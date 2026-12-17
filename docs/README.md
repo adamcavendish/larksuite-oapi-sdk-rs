@@ -99,5 +99,7 @@ examples, features, and coverage.
   updates, and version-history operations with user or bot credentials.
 - [Slides AI presentation content](slides-ai.md) covers XML presentation,
   slide image, and version-history operations with user or bot credentials.
+- [OKR comments](okr-comments.md) covers selections, replies, edits, thread
+  resolution and comment deletion.
 - [OKR draft reads](okr-drafts.md) covers explicit draft views and pagination.
 - [Examples](../examples/README.md) contains runnable service workflows.

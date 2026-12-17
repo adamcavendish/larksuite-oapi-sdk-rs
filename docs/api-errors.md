@@ -34,7 +34,7 @@ HTTP debug logs omit request and response bodies for user approval submissions,
 calendar event card searches and share links,
 [time suggestions, room searches and availability checks](events-and-channels.md#scheduling-meetings-and-checking-rooms),
 Contact user searches, [IM chat member lists](im-chat-and-feed-groups.md#listing-users-and-bots-in-a-chat),
-[personal flags](im-chat-and-feed-groups.md#personal-flags),
+[OKR comments](okr-comments.md), [personal flags](im-chat-and-feed-groups.md#personal-flags),
 [feed shortcuts](im-chat-and-feed-groups.md#feed-shortcuts), personal profile queries,
 [Drive file history and downloads](drive-files.md#file-history-and-version-downloads),
 [version restores and deletions](drive-files.md#restoring-and-deleting-file-versions),
@@ -54,7 +54,7 @@ Task agent writes, [Base v3 schema reads](base-v3-schema.md),
 [view lifecycle and configuration writes](base-v3-views.md) and the
 [Base v3 record](base-v3-records.md) methods `batch_get`, `list_history`,
 `create`, `update`, `batch_create`, `batch_update` and `batch_delete`. SDK logs use
-path templates for the Calendar, Contact, IM, Profile, Drive, Mindnote, Minutes,
+path templates for the Calendar, Contact, IM, OKR, Profile, Drive, Mindnote, Minutes,
 Board, Spark and Base routes listed here to protect path IDs, names and document tokens.
 These protections also apply to raw requests, including paths with literal
 or percent-encoded dot segments.
