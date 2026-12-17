@@ -10,6 +10,9 @@ use crate::service::common::{
     EmptyResp, PageIteratorPage, PageIteratorState, RestRequest, impl_page_iterator_controls,
 };
 
+mod comments;
+pub use comments::*;
+
 fn request<'a>(
     config: &'a Config,
     method: http::Method,

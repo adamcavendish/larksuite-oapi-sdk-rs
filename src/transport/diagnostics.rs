@@ -14,6 +14,7 @@ pub(crate) enum SensitiveResource {
     ContactUserSearch,
     ImChatMemberList,
     ImFeed(&'static str),
+    OkrComment(&'static str),
     UserProfiles,
     DriveTitle,
     DriveHistory,
@@ -300,6 +301,32 @@ impl SensitiveResource {
         if let Some(resource) = base_resource(path, method) {
             return Some(resource);
         }
+        if let Some((_, tail)) = path.trim_end_matches('/').rsplit_once("/open-apis/okr/v2/") {
+            let mut segments = tail.split('/');
+            if segments.next() == Some("comments") {
+                let id = segments.next().filter(|id| !id.is_empty());
+                let action = segments.next();
+                let template = match (method, id, action, segments.next()) {
+                    (&http::Method::GET | &http::Method::POST, None, None, None) => {
+                        "/open-apis/okr/v2/comments"
+                    }
+                    (
+                        &http::Method::GET | &http::Method::PATCH | &http::Method::DELETE,
+                        Some(_),
+                        None,
+                        None,
+                    ) => "/open-apis/okr/v2/comments/:comment_id",
+                    (&http::Method::POST, Some(_), Some("solve"), None) => {
+                        "/open-apis/okr/v2/comments/:comment_id/solve"
+                    }
+                    (&http::Method::POST, Some(_), Some("reopen"), None) => {
+                        "/open-apis/okr/v2/comments/:comment_id/reopen"
+                    }
+                    _ => return None,
+                };
+                return Some(Self::OkrComment(template));
+            }
+        }
         if method == http::Method::GET
             && let Some((_, "members/list")) = path
                 .trim_end_matches('/')
@@ -476,6 +503,7 @@ impl SensitiveResource {
             Self::CalendarFreeBusy(template)
             | Self::DriveVersionWrite(template)
             | Self::ImFeed(template)
+            | Self::OkrComment(template)
             | Self::BaseSchema(template)
             | Self::BaseRecords(template) => Some(template),
             _ => None,
@@ -490,6 +518,7 @@ impl SensitiveResource {
             Self::ContactUserSearch => "Contact user search",
             Self::ImChatMemberList => "IM chat member list",
             Self::ImFeed(_) => "IM feed",
+            Self::OkrComment(_) => "OKR comment",
             Self::UserProfiles => "User profiles",
             Self::DriveTitle => "Drive file title",
             Self::DriveHistory => "Drive file history",
@@ -525,6 +554,7 @@ impl SensitiveResource {
         matches!(
             self,
             Self::Collaborator
+                | Self::OkrComment(_)
                 | Self::DriveVersionWrite(_)
                 | Self::MinutesUpload
                 | Self::WhiteboardExport
