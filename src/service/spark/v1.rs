@@ -23,6 +23,7 @@ mod lark_integration;
 mod openapi_key;
 mod page_source;
 mod release;
+mod role;
 mod runtime;
 mod sensitive_response;
 mod session;
@@ -40,6 +41,7 @@ pub use lark_integration::*;
 pub use openapi_key::*;
 pub use page_source::*;
 pub use release::*;
+pub use role::*;
 pub use runtime::*;
 pub use session::*;
 pub use sql::*;
@@ -1869,6 +1871,8 @@ pub struct V1<'a> {
     pub openapi_key: OpenApiKeyResource<'a>,
     pub automation: AutomationResource<'a>,
     pub collaborator: CollaboratorResource<'a>,
+    /// Application roles and their membership.
+    pub role: RoleResource<'a>,
     pub lark_integration: LarkIntegrationResource<'a>,
     pub app_enum: AppEnumResource<'a>,
     pub app_storage: AppStorageResource<'a>,
@@ -1889,6 +1893,7 @@ impl<'a> V1<'a> {
             openapi_key: OpenApiKeyResource { config },
             automation: AutomationResource { config },
             collaborator: CollaboratorResource { config },
+            role: RoleResource { config },
             lark_integration: LarkIntegrationResource { config },
             app_enum: AppEnumResource { config },
             app_storage: AppStorageResource { config },

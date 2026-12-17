@@ -803,3 +803,490 @@ mod env_var {
         server.abort();
     }
 }
+
+mod roles {
+    use std::sync::Mutex;
+
+    use larksuite_oapi_sdk_rs::service::spark::{ListRolesQuery, RoleMemberFilter as Filter};
+    use larksuite_oapi_sdk_rs::{
+        AccessTokenType, ApiReq, JsonValue, LarkClient, LarkError, ReqBody, RequestOption,
+    };
+    use serde_json::json;
+    use tracing_subscriber::fmt::MakeWriter;
+
+    use super::common::{
+        check, http_response, http_response_with_headers, mock_server_with_requests, success,
+    };
+    use super::{client, user_option};
+
+    #[tokio::test]
+    async fn role_pages_use_limit_and_offset_and_leave_name_resolution_to_callers() {
+        let role = json!({"role_id":"role-1","name":"Admin","description":"","member_count":0});
+        let (addr, server, requests) = mock_server_with_requests(vec![
+            success(json!({"items":[role,{"role_id":"r2","name":"Other"}],"has_more":true,"total":"21"})),
+            success(json!({"items":[role],"has_more":false,"total":21})),
+            success(json!({"role":role})),
+            success(json!({"roles":[role]})),
+            success(json!({"roles":[]})),
+        ]).await;
+        let client = client(addr);
+        let roles = client.spark().role;
+        let option = user_option();
+        let query = ListRolesQuery::new("app_示例");
+        let first = roles.list(&query, &option).await.unwrap();
+        assert_eq!(first.total, 21);
+        assert!(first.has_more);
+        assert_eq!(first.next_offset, Some(20));
+        assert_eq!(first.items[0].member_count, Some(0));
+        assert_eq!(first.items[0].description.as_deref(), Some(""));
+        assert_eq!(first.items[1].name, "Other");
+        assert_eq!(first.items[1].member_count, None);
+        assert_eq!(first.items[1].description, None);
+        let query = query
+            .offset(first.next_offset.unwrap())
+            .limit(100)
+            .name("A + B");
+        let last = roles.list(&query, &option).await.unwrap();
+        assert_eq!(last.next_offset, None);
+        assert_eq!(last.items[0].name, "Admin");
+        let detail = roles.get("app_a", "role-1", &option).await.unwrap();
+        assert_eq!(detail, first.items[0]);
+        assert_eq!(
+            roles.list_for_user("app_a", "ou_1", &option).await.unwrap(),
+            vec![detail]
+        );
+        assert!(
+            roles
+                .list_for_user("app_a", "ou_2", &option)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 5);
+        check(
+            &requests[0],
+            "GET /open-apis/spark/v1/apps/app_%E7%A4%BA%E4%BE%8B/roles?limit=20&offset=0",
+            "apps-user",
+            None,
+        );
+        check(
+            &requests[1],
+            "GET /open-apis/spark/v1/apps/app_%E7%A4%BA%E4%BE%8B/roles?limit=100&name=A+%2B+B&offset=20",
+            "apps-user",
+            None,
+        );
+        check(
+            &requests[2],
+            "GET /open-apis/spark/v1/apps/app_a/roles/role-1",
+            "apps-user",
+            None,
+        );
+        for (request, user) in requests[3..].iter().zip(["ou_1", "ou_2"]) {
+            check(
+                request,
+                "POST /open-apis/spark/v1/apps/app_a/user_role_list",
+                "apps-user",
+                Some(json!({"target_user_id":user})),
+            );
+        }
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn filtered_groups_distinguish_unknown_from_verified_empty() {
+        let (addr, server, requests) = mock_server_with_requests(vec![
+            success(json!({"users":["ou_1"],"departments":["od-1"],"chats":["oc_1"]})),
+            success(json!({"users":["ou_1"],"chats":["oc_other"]})),
+            success(json!({"departments":[]})),
+            success(json!({})),
+            success(json!({})),
+        ])
+        .await;
+        let client = client(addr);
+        let roles = client.spark().role;
+        let option = user_option();
+        let read = |filter| roles.list_members("app_a", "r", filter, &option);
+        let all = read(Filter::All).await.unwrap();
+        assert_eq!(all.users.unwrap(), ["ou_1"]);
+        assert_eq!(all.departments.unwrap(), ["od-1"]);
+        assert_eq!(all.chats.unwrap(), ["oc_1"]);
+        let users = read(Filter::User).await.unwrap();
+        assert_eq!(users.users.unwrap(), ["ou_1"]);
+        assert!(users.chats.is_none() && users.departments.is_none());
+        let departments = read(Filter::Department).await.unwrap();
+        assert_eq!(departments.departments, Some(vec![]));
+        assert!(departments.chats.is_none() && departments.users.is_none());
+        let chats = read(Filter::Chat).await.unwrap();
+        assert_eq!(chats.chats, Some(vec![]));
+        assert!(chats.users.is_none() && chats.departments.is_none());
+        let empty = read(Filter::All).await.unwrap();
+        assert_eq!(empty.users, Some(vec![]));
+        assert_eq!(empty.departments, Some(vec![]));
+        assert_eq!(empty.chats, Some(vec![]));
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 5);
+        for (request, suffix) in requests.iter().zip([
+            "",
+            "?member_type=user",
+            "?member_type=department",
+            "?member_type=chat",
+            "",
+        ]) {
+            check(
+                request,
+                &format!("GET /open-apis/spark/v1/apps/app_a/roles/r/member_list{suffix}"),
+                "apps-user",
+                None,
+            );
+        }
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn chat_compatibility_lookup_is_opt_in_and_only_returns_chats() {
+        for (status, code, msg) in [
+            (200, 3344040, "type"),
+            (400, 400004040, "parameter"),
+            (200, 2, "Invalid MEMBER_TYPE"),
+        ] {
+            let (addr, server, requests) = mock_server_with_requests(vec![
+                http_response(
+                    status,
+                    &json!({"code":code,"msg":msg,"data":false}).to_string(),
+                ),
+                success(json!({"users":["ou_unrequested"],"departments":[],"chats":["oc_1"]})),
+            ])
+            .await;
+            let result = client(addr)
+                .spark()
+                .role
+                .list_members("app_a", "r", Filter::ChatWithFallback, &user_option())
+                .await
+                .unwrap();
+            assert_eq!(result.chats.unwrap(), ["oc_1"]);
+            assert!(result.users.is_none() && result.departments.is_none());
+            let requests = requests.lock().unwrap();
+            assert_eq!(requests.len(), 2);
+            check(
+                &requests[0],
+                "GET /open-apis/spark/v1/apps/app_a/roles/r/member_list?member_type=chat",
+                "apps-user",
+                None,
+            );
+            check(
+                &requests[1],
+                "GET /open-apis/spark/v1/apps/app_a/roles/r/member_list",
+                "apps-user",
+                None,
+            );
+            server.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn chat_fallback_never_loops_or_masks_unrelated_failures() {
+        for (filter, status, code, msg, expected) in [
+            (Filter::Chat, 200, 3344040, "unsupported", 1),
+            (Filter::User, 200, 400004040, "unsupported", 1),
+            (Filter::ChatWithFallback, 200, 2, "invalid role_id", 1),
+            (Filter::ChatWithFallback, 403, 3344040, "denied", 1),
+            (Filter::ChatWithFallback, 200, 99991663, "expired", 1),
+            (Filter::ChatWithFallback, 200, 3344040, "unsupported", 2),
+        ] {
+            let (addr, server, requests) =
+                mock_server_with_requests(vec![http_response_with_headers(
+                    status,
+                    "Content-Type: application/json\r\nX-Request-Id: safe-id\r\n",
+                    &json!({"code":code,"msg":msg,"data":false}).to_string(),
+                )])
+                .await;
+            let error = client(addr)
+                .spark()
+                .role
+                .list_members("app_a", "r", filter, &user_option())
+                .await
+                .unwrap_err();
+            let LarkError::Api(err) = error else {
+                panic!("expected API error")
+            };
+            assert_eq!(err.code, code);
+            assert_eq!(err.error.unwrap().log_id.as_deref(), Some("safe-id"));
+            assert_eq!(requests.lock().unwrap().len(), expected);
+            server.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn malformed_role_data_cannot_be_mistaken_for_an_empty_grant() {
+        let pages = [
+            json!({"items":[],"has_more":true}),
+            json!({"items":[],"has_more":0,"total":1}),
+            json!({"items":[],"has_more":false,"total":-1}),
+            json!({"items":null,"has_more":false,"total":0}),
+            json!({"items":[{"role_id":"1","name":" "}],"has_more":false,"total":1}),
+        ];
+        let details = [
+            json!({"role":{"role_id":"wrong","name":"foo"}}),
+            json!({"role":{"role_id":"r","name":"foo","description":false}}),
+            json!({"role":{"role_id":"r"}}),
+        ];
+        let matches = [
+            json!({}),
+            json!({"roles":null}),
+            json!({"roles":[{"name":"a"}]}),
+        ];
+        let groups = [
+            json!(null),
+            json!([]),
+            json!({"other":1}),
+            json!({"users":[]}),
+            json!({"users":[],"departments":null,"chats":[]}),
+            json!({"users":["ou_"],"departments":[],"chats":[]}),
+            json!({"users":[],"departments":["oc_1"],"chats":[]}),
+            json!({"users":[],"departments":[],"chats":[1]}),
+        ];
+        let responses = pages
+            .iter()
+            .chain(&details)
+            .chain(&matches)
+            .chain(&groups)
+            .cloned()
+            .map(success)
+            .chain([
+                success(json!({"users":[]})),
+                http_response(200, r#"{"code":0}"#),
+            ])
+            .collect();
+        let (addr, server, requests) = mock_server_with_requests(responses).await;
+        let client = client(addr);
+        let roles = client.spark().role;
+        let option = user_option();
+        for _ in &pages {
+            roles
+                .list(&ListRolesQuery::new("app_a"), &option)
+                .await
+                .unwrap_err();
+        }
+        for _ in &details {
+            roles.get("app_a", "r", &option).await.unwrap_err();
+        }
+        for _ in &matches {
+            roles
+                .list_for_user("app_a", "ou_1", &option)
+                .await
+                .unwrap_err();
+        }
+        for _ in &groups {
+            roles
+                .list_members("app_a", "r", Filter::All, &option)
+                .await
+                .unwrap_err();
+        }
+        for _ in 0..2 {
+            roles
+                .list_members("app_a", "r", Filter::ChatWithFallback, &option)
+                .await
+                .unwrap_err();
+        }
+        assert_eq!(
+            requests.lock().unwrap().len(),
+            pages.len() + details.len() + matches.len() + groups.len() + 2
+        );
+        server.abort();
+    }
+
+    async fn errors(client: &LarkClient, app: &str, option: &RequestOption) -> [LarkError; 4] {
+        let roles = client.spark().role;
+        [
+            roles
+                .list(&ListRolesQuery::new(app).name("hidden-name"), option)
+                .await
+                .unwrap_err(),
+            roles.get(app, "hidden-role", option).await.unwrap_err(),
+            roles
+                .list_members(app, "hidden-role", Filter::All, option)
+                .await
+                .unwrap_err(),
+            roles
+                .list_for_user(app, "ou_hidden-user", option)
+                .await
+                .unwrap_err(),
+        ]
+    }
+
+    #[tokio::test]
+    async fn invalid_credentials_ids_and_ranges_stop_before_io() {
+        let (addr, server, requests) = mock_server_with_requests(vec![success(json!({}))]).await;
+        let client = client(addr);
+        let mut headers = http::HeaderMap::new();
+        headers.insert("Authorization", "Bearer wrong".parse().unwrap());
+        let overridden = LarkClient::builder("app", "secret")
+            .base_url(format!("http://{addr}"))
+            .default_headers(headers.clone())
+            .build()
+            .unwrap();
+        for (client, option) in [
+            (&client, RequestOption::default()),
+            (
+                &client,
+                RequestOption {
+                    tenant_access_token: Some("tenant".into()),
+                    ..Default::default()
+                },
+            ),
+            (
+                &client,
+                RequestOption {
+                    user_access_token: Some(" ".into()),
+                    ..Default::default()
+                },
+            ),
+            (
+                &client,
+                RequestOption {
+                    headers: Some(headers),
+                    ..user_option()
+                },
+            ),
+            (
+                &client,
+                RequestOption {
+                    file_download: true,
+                    ..user_option()
+                },
+            ),
+            (&overridden, user_option()),
+        ] {
+            for error in errors(client, "app_a", &option).await {
+                assert!(matches!(error, LarkError::IllegalParam(_)));
+            }
+        }
+        let option = user_option();
+        for app in [
+            "", "cli_bad", "app_", "app_a/b", "app_a%2f", "app_a?x", "app_a b",
+        ] {
+            for error in errors(&client, app, &option).await {
+                assert!(matches!(error, LarkError::IllegalParam(_)));
+            }
+        }
+        let roles = client.spark().role;
+        let query = ListRolesQuery::new("app_a");
+        for query in [
+            query.limit(0),
+            query.limit(101),
+            query.offset(u64::MAX),
+            query.name(" "),
+        ] {
+            assert!(matches!(
+                roles.list(&query, &option).await,
+                Err(LarkError::IllegalParam(_))
+            ));
+        }
+        for id in ["", "..", "r/x", "bad%", &"x".repeat(65)] {
+            assert!(matches!(
+                roles.get("app_a", id, &option).await,
+                Err(LarkError::IllegalParam(_))
+            ));
+            assert!(matches!(
+                roles.list_members("app_a", id, Filter::All, &option).await,
+                Err(LarkError::IllegalParam(_))
+            ));
+        }
+        for user in [
+            "",
+            "ou_",
+            "email@example.org",
+            "oc_chat",
+            "ou_a b",
+            "ou_1/2",
+        ] {
+            assert!(matches!(
+                roles.list_for_user("app_a", user, &option).await,
+                Err(LarkError::IllegalParam(_))
+            ));
+        }
+        assert!(requests.lock().unwrap().is_empty());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn role_diagnostics_redact_typed_and_raw_requests_and_echoes() {
+        static LOGS: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+        let _guard = tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_max_level(tracing::Level::DEBUG)
+                .with_writer(|| LOGS.make_writer())
+                .finish(),
+        );
+        let (addr, server, requests) = mock_server_with_requests(vec![
+            success(json!({"items":"hidden-invalid"})),
+            http_response(
+                200,
+                r#"{"code":3344035,"msg":"hidden-error","data":false,"error":{"log_id":"safe-id"}}"#,
+            ),
+        ])
+        .await;
+        let client = LarkClient::builder("app", "secret")
+            .base_url(format!("http://{addr}"))
+            .log_req_at_debug()
+            .build()
+            .unwrap();
+        let option = user_option();
+        let [page, detail, members, user] = errors(&client, "app_hidden-app", &option).await;
+        assert!(!format!("{page:?} {page}").contains("hidden-"));
+        for error in [detail, members, user] {
+            assert!(!format!("{error:?} {error}").contains("hidden-"));
+            let LarkError::Api(e) = error else {
+                panic!("expected platform error")
+            };
+            assert_eq!(e.code, 3344035);
+            assert_eq!(e.error.unwrap().log_id.as_deref(), Some("safe-id"));
+        }
+        for (method, path) in [
+            (
+                http::Method::GET,
+                "/gateway/open-apis/spark/v1/apps/app_hidden-app/./roles/hidden-role/member_list",
+            ),
+            (
+                http::Method::POST,
+                "/gateway/open-apis/spark/v1/apps/app_hidden-app/extra/%2e%2e/user_role_list/",
+            ),
+        ] {
+            let mut req = ApiReq::new(method.clone(), path);
+            if method == http::Method::POST {
+                req.body = Some(ReqBody::json(&json!({"target_user_id":"ou_hidden-raw"})).unwrap());
+            }
+            let error = client
+                .raw_request_typed_with_token::<JsonValue>(req, AccessTokenType::User, &option)
+                .await
+                .unwrap_err();
+            assert!(!format!("{error:?} {error}").contains("hidden-"));
+        }
+        assert_eq!(requests.lock().unwrap().len(), 6);
+        let captured = LOGS.lock().unwrap();
+        let logs = String::from_utf8_lossy(&captured);
+        assert!(logs.contains("/apps/:app_id/roles/:role_id/member_list"));
+        assert!(logs.contains("/apps/:app_id/user_role_list"));
+        assert!(!logs.contains("hidden-"));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn neighboring_routes_keep_their_original_error() {
+        let (addr, server, _) =
+            mock_server_with_requests(vec![http_response(200, r#"{"code":123,"msg":"original"}"#)])
+                .await;
+        let req = ApiReq::new(
+            http::Method::GET,
+            "/open-apis/spark/v1/apps/app_a/roles/r/other",
+        );
+        let error = client(addr)
+            .raw_request_typed_with_token::<JsonValue>(req, AccessTokenType::User, &user_option())
+            .await
+            .unwrap_err();
+        assert!(matches!(error, LarkError::Api(e) if e.msg == "original"));
+        server.abort();
+    }
+}
