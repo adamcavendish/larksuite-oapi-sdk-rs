@@ -492,3 +492,88 @@ async fn version_writes_hide_tokens_and_versions_but_keep_diagnostic_ids() {
     assert!(!logs.contains(version));
     server.abort();
 }
+
+#[tokio::test]
+async fn preview_diagnostics_hide_tokens_versions_reasons_and_downloads() {
+    static LOGS: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+    let guard = capture_logs(&LOGS);
+    let rejected = |status| {
+        http_response_with_headers(
+            status,
+            "Content-Type: application/json\r\nX-Request-Id: safe-id\r\n",
+            r#"{"code":1061004,"msg":"private-echo","data":"wrong shape"}"#,
+        )
+    };
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({"preview_results":[{"preview_status":1,"reason":"private-reason"}]})),
+        http_response_with_headers(200, "Content-Type: application/pdf\r\n", "private-bytes"),
+        success(json!({"preview_results":[{"preview_type":{"id":"private-invalid"}}]})),
+        rejected(403),
+        rejected(200),
+    ])
+    .await;
+    let client = LarkClient::builder("app", "secret")
+        .base_url(format!("http://{addr}"))
+        .log_req_at_debug()
+        .build()
+        .unwrap();
+    let media = client.drive().media;
+    let version = "7633658129540910621";
+    let option = user();
+    media
+        .preview_result("private-file", Some(version), &option)
+        .await
+        .unwrap();
+    let download = media
+        .preview_download("private-file", "0", Some(version), &option)
+        .await
+        .unwrap();
+    assert_eq!(download.data, b"private-bytes");
+    let malformed = media
+        .preview_result("private-file", None, &option)
+        .await
+        .unwrap_err();
+    assert!(matches!(malformed, LarkError::Http(_)));
+    assert!(!format!("{malformed:?} {malformed}").contains("private-"));
+    let denied = media
+        .preview_result("private-file", Some(version), &option)
+        .await
+        .unwrap_err();
+    let mut errors = vec![denied];
+    for path in [
+        "/gateway/open-apis/drive/v1/medias/private-raw/./preview_result",
+        "/gateway/open-apis/drive/v1/medias/private-raw/extra/%2e%2e/preview_result/",
+    ] {
+        let mut raw = ApiReq::new(http::Method::POST, path);
+        raw.body = Some(ReqBody::json(&json!({"version":"private-version"})).unwrap());
+        errors.push(
+            client
+                .raw_request_typed_with_token::<Value>(raw, AccessTokenType::User, &option)
+                .await
+                .unwrap_err(),
+        );
+    }
+    for error in errors {
+        assert!(!format!("{error:?} {error}").contains("private-"));
+        let LarkError::Api(error) = error else {
+            panic!("expected a platform error")
+        };
+        assert_eq!(error.code, 1061004);
+        assert_eq!(error.error.unwrap().log_id.as_deref(), Some("safe-id"));
+    }
+    drop(guard);
+    let other = ApiReq::new(http::Method::POST, "/open-apis/drive/v1/medias/file/other");
+    let error = client
+        .raw_request_typed_with_token::<Value>(other, AccessTokenType::User, &option)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, LarkError::Api(e) if e.msg == "private-echo"));
+    assert_eq!(requests.lock().unwrap().len(), 7);
+    let captured = LOGS.lock().unwrap();
+    let logs = String::from_utf8_lossy(&captured);
+    assert_eq!(logs.matches("lark.request method=POST").count(), 5);
+    assert!(logs.contains("/medias/:file_token/preview_result"));
+    assert!(logs.contains("/medias/:file_token/preview_download"));
+    assert!(!logs.contains("private-") && !logs.contains(version));
+    server.abort();
+}

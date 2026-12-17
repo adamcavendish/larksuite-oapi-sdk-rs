@@ -17,6 +17,7 @@ pub(crate) enum SensitiveResource {
     OkrComment(&'static str),
     UserProfiles,
     DriveTitle,
+    DrivePreview(&'static str),
     DriveHistory,
     DriveDownload,
     DriveVersionWrite(&'static str),
@@ -406,6 +407,25 @@ impl SensitiveResource {
         }
         if let Some((_, action)) = path
             .trim_end_matches('/')
+            .rsplit_once("/open-apis/drive/v1/medias/")
+            .and_then(|(_, tail)| tail.split_once('/'))
+        {
+            match (method, action) {
+                (&http::Method::POST, "preview_result") => {
+                    return Some(Self::DrivePreview(
+                        "/open-apis/drive/v1/medias/:file_token/preview_result",
+                    ));
+                }
+                (&http::Method::GET, "preview_download") => {
+                    return Some(Self::DrivePreview(
+                        "/open-apis/drive/v1/medias/:file_token/preview_download",
+                    ));
+                }
+                _ => {}
+            }
+        }
+        if let Some((_, action)) = path
+            .trim_end_matches('/')
             .rsplit_once("/open-apis/drive/v1/files/")
             .and_then(|(_, tail)| tail.split_once('/'))
         {
@@ -560,6 +580,7 @@ impl SensitiveResource {
             Self::MinutesUpload => Some("/open-apis/minutes/v1/minutes/upload"),
             Self::WhiteboardExport => Some("/open-apis/board/v1/whiteboards/:whiteboard_id/export"),
             Self::CalendarFreeBusy(template)
+            | Self::DrivePreview(template)
             | Self::DriveVersionWrite(template)
             | Self::ImFeed(template)
             | Self::VcBotControl(template)
@@ -581,6 +602,7 @@ impl SensitiveResource {
             Self::OkrComment(_) => "OKR comment",
             Self::UserProfiles => "User profiles",
             Self::DriveTitle => "Drive file title",
+            Self::DrivePreview(_) => "Drive media preview",
             Self::DriveHistory => "Drive file history",
             Self::DriveDownload => "Drive file download",
             Self::DriveVersionWrite(_) => "Drive file version change",
@@ -628,6 +650,7 @@ impl SensitiveResource {
                 | Self::SparkUserRoles
                 | Self::VcBotControl(_)
                 | Self::OkrComment(_)
+                | Self::DrivePreview(_)
                 | Self::DriveVersionWrite(_)
                 | Self::MinutesUpload
                 | Self::WhiteboardExport
