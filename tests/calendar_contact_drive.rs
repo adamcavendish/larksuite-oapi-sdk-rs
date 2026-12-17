@@ -19,7 +19,7 @@ use larksuite_oapi_sdk_rs::service::calendar::{CalendarEventSearchQuery, SearchE
 use larksuite_oapi_sdk_rs::service::common::PageQuery;
 use larksuite_oapi_sdk_rs::service::contact::{SearchUserQuery, UserProfilesQuery};
 use larksuite_oapi_sdk_rs::service::drive::{
-    CommentAnchor, CommentElement, CreateFileCommentV2ReqBody, FileComment,
+    CommentAnchor, CommentElement, CreateFileCommentV2ReqBody, FileComment, FileHistoryQuery,
 };
 use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
 use serde_json::json;
@@ -148,6 +148,12 @@ async fn invalid_inputs_and_credentials_never_reach_the_network() {
             ..user()
         },
     ] {
+        if !option.file_download {
+            assert!(matches!(
+                drive.file.download_version("doc", "7", &option).await,
+                Err(LarkError::IllegalParam(_))
+            ));
+        }
         for err in [
             users.search(&contacts, &option).await.unwrap_err(),
             users
@@ -155,6 +161,11 @@ async fn invalid_inputs_and_credentials_never_reach_the_network() {
                 .await
                 .unwrap_err(),
             quota.get("me", &option).await.unwrap_err(),
+            drive
+                .file
+                .history(&FileHistoryQuery::new("doc"), &option)
+                .await
+                .unwrap_err(),
             events.search_event(&search, &option).await.unwrap_err(),
             events.share_info("cal", "evt", &option).await.unwrap_err(),
             drive

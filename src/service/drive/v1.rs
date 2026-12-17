@@ -5,11 +5,14 @@ use crate::constants::AccessTokenType;
 use crate::error::LarkError;
 use crate::req::RequestOption;
 use crate::service::common::{
-    DownloadResp, EmptyResp, PageIteratorState, PageQuery, RestRequest, impl_page_iterator_controls,
+    DownloadResp, EmptyResp, PageIteratorState, PageQuery, RestRequest,
+    impl_page_iterator_controls, validate_path_id,
 };
 
 mod file_edits;
+mod file_history;
 pub use file_edits::*;
+pub use file_history::{FileHistoryItem, FileHistoryQuery, FileHistoryResp, FileHistoryRespData};
 
 // ── Domain types ──
 
@@ -1261,19 +1264,32 @@ impl<'a> FileResource<'a> {
         .await
     }
 
+    /// Download the latest file with a user or tenant token. For a historical
+    /// snapshot use [FileResource::download_version].
     pub async fn download(
         &self,
         file_token: &str,
         option: &RequestOption,
     ) -> Result<DownloadResp, LarkError> {
-        let path = format!("/open-apis/drive/v1/files/{file_token}/download");
+        self.download_file(file_token, None, option).await
+    }
+
+    async fn download_file(
+        &self,
+        file_token: &str,
+        version: Option<&str>,
+        option: &RequestOption,
+    ) -> Result<DownloadResp, LarkError> {
+        validate_path_id("file_token", file_token)?;
         RestRequest::new(
             self.config,
             http::Method::GET,
-            path,
+            "/open-apis/drive/v1/files/:file_token/download",
             vec![AccessTokenType::User, AccessTokenType::Tenant],
             option,
         )
+        .path_param("file_token", file_token)
+        .query("version", version)
         .download()
         .await
     }

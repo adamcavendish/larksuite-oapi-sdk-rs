@@ -273,3 +273,241 @@ async fn personal_quota_preserves_decimal_strings_and_optional_limits() {
     );
     server.abort();
 }
+
+#[tokio::test]
+async fn file_history_resumes_from_the_last_edit_even_when_deleted() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({"has_more":true,"items":[
+            {"version":"7633658129540910621","name":"report.md","edit_time":1777013761763_i64,
+             "edit_user_id":"ou_a","size":"12345","type":1,"tag":7,"is_deleted":false},
+            {"version":7633658129540910622_u64,"edit_time":"001777013770000",
+             "size":0,"type":99,"is_deleted":true}
+        ]})),
+        success(json!({"has_more":false,"items":[{"edit_time":"12"}]})),
+    ])
+    .await;
+    let client = client_for(addr);
+    let files = client.drive().file;
+    let query = FileHistoryQuery::new("文/%");
+    let first = files.history(&query, &user()).await.unwrap().data.unwrap();
+    let items = first.items.as_deref().unwrap();
+    assert_eq!(items[0].version.as_deref(), Some("7633658129540910621"));
+    assert_eq!(items[0].name.as_deref(), Some("report.md"));
+    assert_eq!(items[0].edit_time.as_deref(), Some("1777013761763"));
+    assert_eq!(items[0].edit_user_id.as_deref(), Some("ou_a"));
+    assert_eq!(items[0].size.as_deref(), Some("12345"));
+    assert_eq!(items[0].tag, Some(7));
+    assert_eq!(items[0].is_deleted, Some(false));
+    assert_eq!(items[1].version.as_deref(), Some("7633658129540910622"));
+    assert_eq!(items[1].type_, Some(99));
+    assert_eq!(items[1].tag, None);
+    assert_eq!(items[1].is_deleted, Some(true));
+    assert_eq!(items[1].size.as_deref(), Some("0"));
+    let cursor = first.next_cursor().unwrap();
+    assert_eq!(cursor, "001777013770000");
+    let next = query.page_size(200).last_edit_time(cursor);
+    let last = files.history(&next, &tenant()).await.unwrap().data.unwrap();
+    assert_eq!(last.next_cursor(), None);
+    assert_eq!(last.items.unwrap()[0].is_deleted, None);
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    check(
+        &requests[0],
+        "GET /open-apis/drive/v1/files/%E6%96%87%2F%25/history?only_tag=true&page_size=20",
+        "user",
+        None,
+    );
+    check(
+        &requests[1],
+        "GET /open-apis/drive/v1/files/%E6%96%87%2F%25/history?last_edit_time=001777013770000&only_tag=true&page_size=200",
+        "tenant",
+        None,
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn file_history_never_invents_a_cursor_for_an_incomplete_page() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({"has_more":true,"items":[]})),
+        success(json!({"has_more":true,"items":[{"edit_time":"23"},{"edit_time":null}]})),
+        success(json!({"has_more":true,"items":[{"edit_time":"bad"}]})),
+        success(json!({"items":[{"edit_time":"1"}]})),
+    ])
+    .await;
+    let client = client_for(addr);
+    let query = FileHistoryQuery::new("file").page_size(1);
+    for _ in 0..4 {
+        let data = client
+            .drive()
+            .file
+            .history(&query, &tenant())
+            .await
+            .unwrap()
+            .data
+            .unwrap();
+        assert_eq!(data.next_cursor(), None);
+    }
+    assert_eq!(requests.lock().unwrap().len(), 4);
+    server.abort();
+}
+
+#[tokio::test]
+async fn file_downloads_keep_the_version_distinct_from_latest_and_preserve_bytes() {
+    let body = r#"{"code":123,"msg":"ordinary JSON file"}"#;
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        http_response_with_headers(200, "Content-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"report.md\"\r\n", "v7\0bytes"),
+        http_response(200, body),
+        http_response(200, "latest"),
+        http_response(404, r#"{"msg":"private-file"}"#),
+    ]).await;
+    let client = client_for(addr);
+    let files = client.drive().file;
+    let snapshot = files
+        .download_version("文/%", "7633658129540910621", &user())
+        .await
+        .unwrap();
+    assert_eq!(snapshot.file_name.as_deref(), Some("report.md"));
+    assert_eq!(snapshot.data, b"v7\0bytes");
+    let json = files
+        .download_version(
+            "file",
+            "00007",
+            &RequestOption {
+                file_download: true,
+                ..tenant()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(json.data, body.as_bytes());
+    let latest = files.download("file", &tenant()).await.unwrap();
+    assert_eq!(latest.data, b"latest");
+    let error = files
+        .download_version("file", "8", &tenant())
+        .await
+        .unwrap_err();
+    assert!(matches!(error, LarkError::Http(_)));
+    assert!(!format!("{error:?}").contains("private-file"));
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 4);
+    check(
+        &requests[0],
+        "GET /open-apis/drive/v1/files/%E6%96%87%2F%25/download?version=7633658129540910621",
+        "user",
+        None,
+    );
+    check(
+        &requests[1],
+        "GET /open-apis/drive/v1/files/file/download?version=00007",
+        "tenant",
+        None,
+    );
+    check(
+        &requests[2],
+        "GET /open-apis/drive/v1/files/file/download",
+        "tenant",
+        None,
+    );
+    check(
+        &requests[3],
+        "GET /open-apis/drive/v1/files/file/download?version=8",
+        "tenant",
+        None,
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn invalid_history_and_version_inputs_fail_before_managed_token_lookup() {
+    let (addr, server, requests) = mock_server_with_requests(vec![success(json!({}))]).await;
+    let client = client_for(addr);
+    let files = client.drive().file;
+    let option = RequestOption::default();
+    let query = FileHistoryQuery::new("file");
+    for token in ["", " ", ".", ".."] {
+        assert!(matches!(
+            files.history(&FileHistoryQuery::new(token), &option).await,
+            Err(LarkError::IllegalParam(_))
+        ));
+        assert!(matches!(
+            files.download_version(token, "7", &option).await,
+            Err(LarkError::IllegalParam(_))
+        ));
+    }
+    for size in [0, 201] {
+        assert!(matches!(
+            files.history(&query.page_size(size), &option).await,
+            Err(LarkError::IllegalParam(_))
+        ));
+    }
+    for value in [
+        "",
+        " ",
+        "-1",
+        "1.0",
+        "７",
+        "1&version=2",
+        "12345678901234567890",
+    ] {
+        assert!(matches!(
+            files.history(&query.last_edit_time(value), &option).await,
+            Err(LarkError::IllegalParam(_))
+        ));
+        assert!(matches!(
+            files.download_version("file", value, &option).await,
+            Err(LarkError::IllegalParam(_))
+        ));
+    }
+    assert!(requests.lock().unwrap().is_empty());
+    server.abort();
+}
+
+#[tokio::test]
+async fn history_version_round_trips_with_one_managed_tenant_token() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        http_response(
+            200,
+            r#"{"code":0,"tenant_access_token":"managed","expire":7200}"#,
+        ),
+        success(json!({"items":[{"tag":7,"version":"0000000000000000012"}]})),
+        http_response_with_headers(
+            200,
+            "Content-Type: application/octet-stream\r\n",
+            "snapshot",
+        ),
+    ])
+    .await;
+    let client = client_for(addr);
+    let files = client.drive().file;
+    let option = RequestOption::default();
+    let page = files
+        .history(&FileHistoryQuery::new("file"), &option)
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    let entries = page.items.unwrap();
+    let version = entries[0].version.as_deref().unwrap();
+    let download = files
+        .download_version("file", version, &option)
+        .await
+        .unwrap();
+    assert_eq!(download.data, b"snapshot");
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    assert!(requests[0].starts_with("POST /open-apis/auth/v3/tenant_access_token/internal "));
+    check(
+        &requests[1],
+        "GET /open-apis/drive/v1/files/file/history?only_tag=true&page_size=20",
+        "managed",
+        None,
+    );
+    check(
+        &requests[2],
+        "GET /open-apis/drive/v1/files/file/download?version=0000000000000000012",
+        "managed",
+        None,
+    );
+    server.abort();
+}

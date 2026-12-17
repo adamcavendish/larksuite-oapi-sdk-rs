@@ -1,5 +1,46 @@
 # Drive files and storage
 
+## File history and version downloads
+
+Use a user or tenant token with `drive:file:download` and access to the uploaded
+file. `client.drive().file.history` reads one page of tagged snapshots
+(`only_tag=true`). The page size defaults to 20 and accepts 1–200. The separate
+`file_version.list` API uses `/versions` and a page token.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+use larksuite_oapi_sdk_rs::service::drive::FileHistoryQuery;
+
+# async fn example(client: &LarkClient, token: &str, option: &RequestOption) -> Result<(), LarkError> {
+let files = client.drive().file;
+let query = FileHistoryQuery::new(token).page_size(50);
+if let Some(page) = files.history(&query, option).await?.data {
+    if let Some(cursor) = page.next_cursor() {
+        let next = files.history(&query.last_edit_time(cursor), option).await?;
+    }
+    if let Some(version) = page.items.iter().flatten()
+        .filter(|entry| entry.is_deleted == Some(false))
+        .find_map(|entry| entry.version.as_deref())
+    {
+        let snapshot = files.download_version(token, version, option).await?;
+        println!("Downloaded {} bytes", snapshot.data.len());
+    }
+}
+# Ok(())
+# }
+```
+
+When `has_more` is true, `next_cursor()` uses the final entry's `edit_time`,
+including for a deleted version. If the page is empty or lacks a usable final
+timestamp, it returns `None`. The SDK never follows the cursor automatically.
+
+Pass the exact `version` string from history to `download_version`. The `tag`
+field is a display number. Both the version and cursor take 1–19 decimal
+digits. The SDK buffers the response in memory and returns the bytes and
+optional server filename. A non-success HTTP status fails the versioned
+download. The SDK never falls back to the latest file or writes to disk.
+Use `file.download(token, option)` to fetch the latest file explicitly.
+
 ## Renaming a file
 
 Call `client.drive().file.update_title(file_token, file_type, new_title, &option)`

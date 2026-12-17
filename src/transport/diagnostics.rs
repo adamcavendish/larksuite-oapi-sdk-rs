@@ -16,6 +16,8 @@ pub(crate) enum SensitiveResource {
     ImFeed(&'static str),
     UserProfiles,
     DriveTitle,
+    DriveHistory,
+    DriveDownload,
     DriveComment,
     DriveQuota,
     MindnoteNodes,
@@ -333,6 +335,18 @@ impl SensitiveResource {
                 _ => {}
             }
         }
+        if method == http::Method::GET
+            && let Some((_, action)) = path
+                .trim_end_matches('/')
+                .rsplit_once("/open-apis/drive/v1/files/")
+                .and_then(|(_, tail)| tail.split_once('/'))
+        {
+            match action {
+                "history" => return Some(Self::DriveHistory),
+                "download" => return Some(Self::DriveDownload),
+                _ => {}
+            }
+        }
         let (_, raw_route) = path.rsplit_once("/open-apis/")?;
         let route = raw_route.trim_end_matches('/');
         if method == http::Method::POST
@@ -441,6 +455,8 @@ impl SensitiveResource {
             Self::ImChatMemberList => Some("/open-apis/im/v1/chats/:chat_id/members/list"),
             Self::ContactUserSearch => Some("/open-apis/contact/v3/users/search"),
             Self::UserProfiles => Some("/open-apis/profile/v2/user_profiles/batch_query"),
+            Self::DriveHistory => Some("/open-apis/drive/v1/files/:file_token/history"),
+            Self::DriveDownload => Some("/open-apis/drive/v1/files/:file_token/download"),
             Self::DriveTitle => Some("/open-apis/drive/v1/files/:file_token"),
             Self::DriveComment => Some("/open-apis/drive/v1/files/:file_token/new_comments"),
             Self::DriveQuota => Some("/open-apis/drive/v2/quota_details/:quota_detail_id"),
@@ -465,6 +481,8 @@ impl SensitiveResource {
             Self::ImFeed(_) => "IM feed",
             Self::UserProfiles => "User profiles",
             Self::DriveTitle => "Drive file title",
+            Self::DriveHistory => "Drive file history",
+            Self::DriveDownload => "Drive file download",
             Self::DriveComment => "Drive comment",
             Self::DriveQuota => "Drive quota",
             Self::MindnoteNodes => "Mindnote nodes",
