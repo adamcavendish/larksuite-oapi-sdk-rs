@@ -338,3 +338,88 @@ async fn contact_search_redacts_queries_results_and_echoed_errors() {
     assert!(!logs.contains("private-"));
     server.abort();
 }
+
+#[tokio::test]
+async fn file_history_and_downloads_hide_tokens_metadata_and_bytes() {
+    static LOGS: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+    let _guard = capture_logs(&LOGS);
+    let rejected = |code| {
+        http_response_with_headers(
+            200,
+            "Content-Type: application/json\r\nX-Request-Id: safe-id\r\n",
+            &format!(r#"{{"code":{code},"msg":"private-error","data":"wrong shape"}}"#),
+        )
+    };
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({"items":[{"name":"private-doc","edit_user_id":"private-editor"}]})),
+        http_response(200, r#"{"content":"private-file"}"#),
+        rejected(123),
+        rejected(99991663),
+        http_response_with_headers(
+            403,
+            "Content-Type: application/json\r\nX-Request-Id: safe-id\r\n",
+            r#"{"code":1061004,"msg":"private-denied"}"#,
+        ),
+        success(json!({"items":[{"name":"private-raw"}]})),
+        http_response(200, r#"{"content":"private-raw"}"#),
+    ])
+    .await;
+    let client = LarkClient::builder("app", "secret")
+        .base_url(format!("http://{addr}"))
+        .log_req_at_debug()
+        .build()
+        .unwrap();
+    let files = client.drive().file;
+    let query = FileHistoryQuery::new("private-token").last_edit_time("1777013770000");
+    files.history(&query, &user()).await.unwrap();
+    let version = "7633658129540910621";
+    files
+        .download_version("private-token", version, &user())
+        .await
+        .unwrap();
+    for (error, code) in [
+        (files.history(&query, &user()).await.unwrap_err(), 123),
+        (
+            files
+                .download_version("private-token", version, &user())
+                .await
+                .unwrap_err(),
+            99991663,
+        ),
+        (
+            files
+                .download_version("private-token", version, &user())
+                .await
+                .unwrap_err(),
+            1061004,
+        ),
+    ] {
+        assert!(!format!("{error:?} {error}").contains("private-"));
+        let LarkError::Api(error) = error else {
+            panic!("expected a platform error")
+        };
+        assert_eq!(error.code, code);
+        assert_eq!(error.error.unwrap().log_id.as_deref(), Some("safe-id"));
+    }
+    for path in [
+        "/gateway/open-apis/drive/v1/files/private-raw/./history",
+        "/gateway/open-apis/drive/v1/files/private-raw/extra/%2e%2e/download/",
+    ] {
+        let raw = ApiReq::new(http::Method::GET, path);
+        let response = client
+            .raw_request_with_token(raw, AccessTokenType::User, &user())
+            .await
+            .unwrap();
+        assert!(String::from_utf8_lossy(&response.raw_body).contains("private-raw"));
+    }
+    assert_eq!(requests.lock().unwrap().len(), 7);
+    let captured = LOGS.lock().unwrap();
+    let logs = String::from_utf8_lossy(&captured);
+    assert_eq!(logs.matches("lark.request method=GET").count(), 7);
+    assert!(logs.contains("/open-apis/drive/v1/files/:file_token/history"));
+    assert!(logs.contains("/open-apis/drive/v1/files/:file_token/download"));
+    for marker in ["private-", version, "1777013770000"] {
+        assert!(!logs.contains(marker));
+    }
+    server.abort();
+}

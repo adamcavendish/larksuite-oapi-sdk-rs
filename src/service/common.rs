@@ -11,12 +11,8 @@ use crate::transport::{self, ReplayPolicy, RequestPolicy, SensitiveResource};
 
 type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-/// Custom authorization would override the selected token, and download mode
-/// would skip decoding the platform's JSON error envelope.
-pub(crate) fn validate_json_options(
-    config: &Config,
-    option: &RequestOption,
-) -> Result<(), LarkError> {
+/// Custom authorization would override the selected token.
+fn validate_authorization(config: &Config, option: &RequestOption) -> Result<(), LarkError> {
     if config
         .default_headers()
         .contains_key(http::header::AUTHORIZATION)
@@ -29,6 +25,15 @@ pub(crate) fn validate_json_options(
             "Authorization cannot override the selected access token".into(),
         ));
     }
+    Ok(())
+}
+
+/// Download mode would skip decoding the platform's JSON error envelope.
+pub(crate) fn validate_json_options(
+    config: &Config,
+    option: &RequestOption,
+) -> Result<(), LarkError> {
+    validate_authorization(config, option)?;
     if option.file_download {
         return Err(LarkError::IllegalParam(
             "JSON responses do not support file_download".into(),
@@ -55,6 +60,18 @@ pub(crate) fn validate_user_or_tenant_json(
     option: &RequestOption,
 ) -> Result<(), LarkError> {
     validate_json_options(config, option)?;
+    validate_user_or_tenant_token(config, option)
+}
+
+pub(crate) fn validate_user_or_tenant(
+    config: &Config,
+    option: &RequestOption,
+) -> Result<(), LarkError> {
+    validate_authorization(config, option)?;
+    validate_user_or_tenant_token(config, option)
+}
+
+fn validate_user_or_tenant_token(config: &Config, option: &RequestOption) -> Result<(), LarkError> {
     if transport::explicit_user_or_tenant_token(option)
         .map_or(!transport::uses_managed_tokens(config), |t| {
             t.trim().is_empty()
