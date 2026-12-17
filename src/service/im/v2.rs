@@ -6,6 +6,9 @@ use crate::error::LarkError;
 use crate::req::RequestOption;
 use crate::service::common::RestRequest;
 
+mod feed_shortcuts;
+pub use feed_shortcuts::*;
+
 // ── Response data types ───────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

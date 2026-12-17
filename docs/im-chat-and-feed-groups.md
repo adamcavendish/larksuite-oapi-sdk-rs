@@ -81,6 +81,74 @@ for each duplicate chat ID.
 notifications while preserving the user's @all preference. Set
 `is_mute_at_all` separately when changing that preference.
 
+## Personal flags
+
+Use `client.im().flags()` with a user access token. Reading requires
+`im:feed.flag:read`. Creating or canceling a flag requires
+`im:feed.flag:write`. These flags belong to the user and are independent of
+chat pins.
+
+`list` reads one page of 1–50 entries (default 50). The SDK sends an empty
+`page_token` on the first request. A page can contain only cancellations.
+Check `next_page_token()` even when `flag_items` is empty. The response keeps
+`delete_flag_items` and any inline `messages`. No extra message or chat
+lookups are made.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+use larksuite_oapi_sdk_rs::service::common::PageQuery;
+use larksuite_oapi_sdk_rs::service::im::FlagTarget;
+
+# async fn example(client: &LarkClient, option: &RequestOption) -> Result<(), LarkError> {
+let flags = client.im().flags();
+let page = PageQuery::new().page_size(20);
+let first = flags.list(page, option).await?;
+if let Some(cursor) = first.data.as_ref().and_then(|data| data.next_page_token()) {
+    let second = flags.list(page.page_token(cursor), option).await?;
+}
+flags.create(FlagTarget::Message("om_example"), option).await?;
+# Ok(())
+# }
+```
+
+Use `FlagTarget::TopicThread` for a topic-style chat and
+`FlagTarget::MessageThread` for a regular chat. Both take the root message's
+`om_` ID. Pass the same target to `cancel` to remove only that flag.
+Each write is attempted once. If a timeout leaves the outcome uncertain,
+check the user's flags before sending another write.
+
+## Feed shortcuts
+
+Use `client.im_v2().feed_shortcuts()` with a user access token.
+`list(None, option)` requires `im:feed.shortcut:read` and omits the first
+cursor. Pass the returned `next_page_token()` to the next call. A change to
+the list can invalidate its cursor. The SDK returns the error so the caller
+can decide whether to restart. It never fetches chat details automatically.
+
+`create` and `remove` require `im:feed.shortcut:write`. Each sends a single
+request for up to ten distinct `oc_` chat IDs, preserving first-seen order.
+Choose `Head` to prepend or `Tail` to append. Check `failed_shortcuts` for both
+operations even when the API code is zero. A successful response can also
+have null data.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+use larksuite_oapi_sdk_rs::service::im::v2::FeedShortcutPosition;
+
+# async fn example(client: &LarkClient, option: &RequestOption) -> Result<(), LarkError> {
+let shortcuts = client.im_v2().feed_shortcuts();
+let result = shortcuts
+    .create(&["oc_first", "oc_second"], FeedShortcutPosition::Tail, option)
+    .await?;
+if let Some(failures) = result.data.and_then(|data| data.failed_shortcuts) {
+    for failure in failures {
+        eprintln!("Shortcut failure code {:?}", failure.reason);
+    }
+}
+# Ok(())
+# }
+```
+
 ## Feed groups
 
 Use `client.im().feed_groups()` with `im:feed_group_v1:read` for reads and
