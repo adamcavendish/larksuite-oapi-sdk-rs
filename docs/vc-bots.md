@@ -3,11 +3,61 @@
 `client.vc().bot` provides `events`, `join`, `leave`, `message`,
 `user_active_meeting`, `countdown`, and `countdown_once`. These operations accept
 user or tenant tokens. Join, leave, and message accept any `Serialize` body.
-Keep the long `meeting_id` returned by join for leave and message requests.
+Keep the long `meeting_id` returned by join for subsequent requests.
+The `invite` and `end` operations require the application's tenant token.
 
 Typed Webhook event registration for VC bots already lives in the event
 dispatcher (`on_p2_vc_bot_meeting_*_v1`); this resource complements it with
 outbound meeting control.
+
+## Inviting participants and ending a meeting
+
+Use the same application bot that joined the Agent-enabled Calendar meeting.
+Supply its tenant access token or let the SDK obtain one. Both operations
+require a positive decimal `meeting_id` and reject nine-digit meeting numbers.
+
+Inviting participants requires `vc:meeting.bot.join:write`. For multiple users
+or all suggested participants, the bot generally needs to be host or co-host.
+The meeting's invitation policy may allow a regular participant to invite one user.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+use larksuite_oapi_sdk_rs::service::vc::v1::BotInvite;
+
+async fn invite_team(client: &LarkClient, meeting_id: &str) -> Result<(), LarkError> {
+    let selection = BotInvite::Selected(&["ou_alice", "ou_bob"]);
+    let response = client.vc().bot
+        .invite(meeting_id, selection, &RequestOption::default())
+        .await?;
+    if let Some(data) = response.data {
+        if let Some(count) = data.failed_count {
+            println!("Failed invitations: {count}");
+        }
+        if data.has_more == Some(true) {
+            println!("The server truncated the candidate list.");
+        }
+    }
+    Ok(())
+}
+```
+
+- `BotInvite::Selected` accepts 1–200 distinct user open IDs. The SDK trims
+  whitespace, skips blank entries and keeps the first occurrence of each ID.
+  An empty selection fails locally. Check `invite_results` even on success.
+  Each reported status of 1 means invited and 2 means failed. The SDK preserves
+  other numeric statuses and the server's result order.
+- `BotInvite::AllSuggested` asks the server to select up to 200 eligible
+  Calendar participants. The response can contain only aggregate counts.
+  `has_more: true` indicates truncation. There is no next page.
+
+**Only the current host bot can end the meeting for everyone.** This requires
+`vc:meeting.bot.manage:write`. After confirming the intended meeting and action
+in your application, call `client.vc().bot.end(meeting_id, &option).await?`.
+Use `bot.leave` to disconnect only the bot.
+
+The SDK sends each invitation or end request once, without following redirects
+or retrying on errors. A timeout can leave the outcome unknown. Check the
+meeting state before sending another request.
 
 ## Reading in-meeting events
 

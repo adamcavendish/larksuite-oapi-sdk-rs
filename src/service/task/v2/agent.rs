@@ -1,12 +1,12 @@
 use serde::{Deserialize, Serialize};
 
 use super::V2;
+use crate::JsonValue;
 use crate::config::Config;
 use crate::constants::AccessTokenType;
 use crate::error::LarkError;
 use crate::req::RequestOption;
-use crate::service::common::{EmptyRespV2, RestRequest, validate_json_options};
-use crate::{JsonValue, transport};
+use crate::service::common::{EmptyRespV2, RestRequest, validate_tenant_json};
 
 #[derive(Debug, Clone, Deserialize)]
 #[non_exhaustive]
@@ -139,18 +139,7 @@ impl TaskAgentResource<'_> {
         path: &'static str,
         option: &'a RequestOption,
     ) -> Result<RestRequest<'a>, LarkError> {
-        validate_json_options(self.config, option)?;
-        if option
-            .tenant_access_token
-            .as_deref()
-            .map_or(!transport::uses_managed_tokens(self.config), |token| {
-                token.trim().is_empty()
-            })
-        {
-            return Err(LarkError::IllegalParam(
-                "a tenant access token is required".into(),
-            ));
-        }
+        validate_tenant_json(self.config, option)?;
         Ok(RestRequest::new(
             self.config,
             http::Method::POST,

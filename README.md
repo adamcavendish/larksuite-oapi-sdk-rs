@@ -203,8 +203,8 @@ and [the event example](examples/event_handler.rs).
   app-secret-free tenant-token exchange with caller-owned signing.
 - [DPoP](docs/dpop.md): opt-in proof modes, token bindings, key stores,
   registration polling, rotation, and bounded clock correction.
-- [VC meeting bots](docs/vc-bots.md): event queries and outbound meeting join,
-  leave, message, countdown, and active-meeting operations.
+- [VC meeting bots](docs/vc-bots.md): event queries, joining and leaving meetings,
+  messages, countdowns, active meetings, invitations and ending a meeting as host.
 - [Spark app export](docs/spark-app-export.md): streaming source archives,
   storage files, quotas, and app release lifecycle operations.
 - [Spark apps](docs/spark-apps.md): server-side owner and app filters,

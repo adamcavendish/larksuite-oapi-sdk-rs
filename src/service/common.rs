@@ -55,6 +55,25 @@ pub(crate) fn validate_user_json(config: &Config, option: &RequestOption) -> Res
     validate_json_options(config, option)
 }
 
+pub(crate) fn validate_tenant_json(
+    config: &Config,
+    option: &RequestOption,
+) -> Result<(), LarkError> {
+    validate_json_options(config, option)?;
+    if option
+        .tenant_access_token
+        .as_deref()
+        .map_or(!transport::uses_managed_tokens(config), |token| {
+            token.trim().is_empty()
+        })
+    {
+        return Err(LarkError::IllegalParam(
+            "a tenant access token is required".into(),
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn validate_user_or_tenant_json(
     config: &Config,
     option: &RequestOption,

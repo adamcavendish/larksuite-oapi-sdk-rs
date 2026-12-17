@@ -52,6 +52,9 @@ mod guide_doctests {
     #[doc = include_str!("../docs/spark-sessions.md")]
     mod spark_sessions {}
 
+    #[doc = include_str!("../docs/vc-bots.md")]
+    mod vc_bots {}
+
     #[cfg(feature = "ws")]
     #[doc = include_str!("../docs/tutorial-build-a-feishu-bot.md")]
     mod bot_tutorial {}

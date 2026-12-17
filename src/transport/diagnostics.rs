@@ -26,6 +26,7 @@ pub(crate) enum SensitiveResource {
     MinutesUpload,
     WhiteboardExport,
     TaskAgent,
+    VcBotControl(&'static str),
     BaseSchema(&'static str),
     BaseRecords(&'static str),
     Collaborator,
@@ -460,6 +461,12 @@ impl SensitiveResource {
             "minutes/v1/minutes/upload" if method == http::Method::POST => {
                 return Some(Self::MinutesUpload);
             }
+            "vc/v1/bots/invite" if method == http::Method::POST => {
+                return Some(Self::VcBotControl("/open-apis/vc/v1/bots/invite"));
+            }
+            "vc/v1/bots/end" if method == http::Method::POST => {
+                return Some(Self::VcBotControl("/open-apis/vc/v1/bots/end"));
+            }
             "task/v2/agent/register_agent"
             | "task/v2/agent/update_agent_profile"
             | "task/v2/agent_task_step_info/append_task_steps"
@@ -555,6 +562,7 @@ impl SensitiveResource {
             Self::CalendarFreeBusy(template)
             | Self::DriveVersionWrite(template)
             | Self::ImFeed(template)
+            | Self::VcBotControl(template)
             | Self::OkrComment(template)
             | Self::BaseSchema(template)
             | Self::BaseRecords(template) => Some(template),
@@ -582,6 +590,7 @@ impl SensitiveResource {
             Self::MinutesUpload => "Minutes upload",
             Self::WhiteboardExport => "Whiteboard export",
             Self::TaskAgent => "Task agent",
+            Self::VcBotControl(_) => "VC bot meeting control",
             Self::BaseSchema(_) => "Base schema",
             Self::BaseRecords(_) => "Base records",
             Self::Collaborator => "Spark collaborator",
@@ -617,6 +626,7 @@ impl SensitiveResource {
                 | Self::SparkRoleAdd
                 | Self::SparkRoleRemove
                 | Self::SparkUserRoles
+                | Self::VcBotControl(_)
                 | Self::OkrComment(_)
                 | Self::DriveVersionWrite(_)
                 | Self::MinutesUpload
