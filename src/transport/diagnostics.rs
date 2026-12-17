@@ -36,6 +36,8 @@ pub(crate) enum SensitiveResource {
     SparkRoleList,
     SparkRoleDetail,
     SparkRoleMembers,
+    SparkRoleAdd,
+    SparkRoleRemove,
     SparkUserRoles,
     SparkEnvVarList,
     SparkEnvVarSet,
@@ -348,20 +350,34 @@ impl SensitiveResource {
         {
             return Some(Self::WhiteboardExport);
         }
-        if method == http::Method::GET
-            && let Some((app, operation)) = path
-                .trim_end_matches('/')
-                .rsplit_once("/open-apis/spark/v1/apps/")
-                .and_then(|(_, tail)| tail.split_once('/'))
+        if let Some((app, operation)) = path
+            .trim_end_matches('/')
+            .rsplit_once("/open-apis/spark/v1/apps/")
+            .and_then(|(_, tail)| tail.split_once('/'))
             && !app.is_empty()
         {
             let mut parts = operation.split('/');
             if parts.next() == Some("roles") {
-                return match (parts.next(), parts.next(), parts.next()) {
-                    (None, None, None) => Some(Self::SparkRoleList),
-                    (Some(id), None, None) if !id.is_empty() => Some(Self::SparkRoleDetail),
-                    (Some(id), Some("member_list"), None) if !id.is_empty() => {
+                return match (method, parts.next(), parts.next(), parts.next()) {
+                    (&http::Method::GET | &http::Method::POST, None, None, None) => {
+                        Some(Self::SparkRoleList)
+                    }
+                    (
+                        &http::Method::GET | &http::Method::PATCH | &http::Method::DELETE,
+                        Some(id),
+                        None,
+                        None,
+                    ) if !id.is_empty() => Some(Self::SparkRoleDetail),
+                    (&http::Method::GET, Some(id), Some("member_list"), None) if !id.is_empty() => {
                         Some(Self::SparkRoleMembers)
+                    }
+                    (&http::Method::POST, Some(id), Some("member_add"), None) if !id.is_empty() => {
+                        Some(Self::SparkRoleAdd)
+                    }
+                    (&http::Method::POST, Some(id), Some("member_remove"), None)
+                        if !id.is_empty() =>
+                    {
+                        Some(Self::SparkRoleRemove)
                     }
                     _ => None,
                 };
@@ -501,6 +517,12 @@ impl SensitiveResource {
             Self::SparkRoleMembers => {
                 Some("/open-apis/spark/v1/apps/:app_id/roles/:role_id/member_list")
             }
+            Self::SparkRoleAdd => {
+                Some("/open-apis/spark/v1/apps/:app_id/roles/:role_id/member_add")
+            }
+            Self::SparkRoleRemove => {
+                Some("/open-apis/spark/v1/apps/:app_id/roles/:role_id/member_remove")
+            }
             Self::SparkUserRoles => Some("/open-apis/spark/v1/apps/:app_id/user_role_list"),
             Self::SparkEnvVarList => Some("/open-apis/spark/v1/apps/:app_id/env_vars"),
             Self::SparkEnvVarSet => {
@@ -566,6 +588,8 @@ impl SensitiveResource {
             Self::SparkRoleList
             | Self::SparkRoleDetail
             | Self::SparkRoleMembers
+            | Self::SparkRoleAdd
+            | Self::SparkRoleRemove
             | Self::SparkUserRoles => "Spark role",
             Self::AutomationTrigger => "Spark automation trigger",
             Self::OpenApiKey => "Spark OpenAPI key",
@@ -588,6 +612,10 @@ impl SensitiveResource {
         matches!(
             self,
             Self::Collaborator
+                | Self::SparkRoleList
+                | Self::SparkRoleDetail
+                | Self::SparkRoleAdd
+                | Self::SparkRoleRemove
                 | Self::SparkUserRoles
                 | Self::OkrComment(_)
                 | Self::DriveVersionWrite(_)

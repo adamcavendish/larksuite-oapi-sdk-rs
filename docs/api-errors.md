@@ -41,7 +41,8 @@ Contact user searches, [IM chat member lists](im-chat-and-feed-groups.md#listing
 Drive quota details, file title updates, new comments, Mindnote node reads and edits,
 [Minutes uploads](drive-files.md#generate-minutes-from-a-drive-file),
 [whiteboard exports](whiteboard-export.md),
-[Spark application roles](spark-apps.md#read-application-roles),
+[Spark role reads](spark-apps.md#read-application-roles)
+and [role and membership changes](spark-apps.md#manage-roles-and-membership),
 [Spark environment variable reads](spark-apps.md#list-environment-variables)
 and [writes](spark-apps.md#set-or-delete-environment-variables),
 [Spark runtime logs and traces](spark-apps.md#search-online-logs-and-traces),

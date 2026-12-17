@@ -155,6 +155,54 @@ unfiltered lookup and returns only chats. `Chat` returns the original error.
 These rules follow the official CLI's [role requests](https://github.com/larksuite/cli/pull/1881).
 Results contain identifiers and role names. Avoid logging them.
 
+## Manage roles and membership
+
+The five writes on `client.spark().role` require a user token with
+`spark:app:write`. Each method sends one request without automatic retries,
+redirects or follow-up reads. After a timeout or an unexpected response,
+check the role or membership before submitting another change.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::service::spark::{CreateRole, RoleMemberBatch, UpdateRole};
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+
+# async fn example(client: &LarkClient, user: &RequestOption) -> Result<(), LarkError> {
+let roles = client.spark().role;
+let app = "app_example";
+let new_role = CreateRole::new("Reviewer").description("Reviews incoming requests");
+let created = roles.create(app, &new_role, user).await?;
+let id = &created.role_id;
+let batch = RoleMemberBatch::new().users(&["ou_reviewer"]).departments(&["od-team"]);
+let receipt = roles.add_members(app, id, &batch, user).await?;
+let changes = UpdateRole::new().name("Request reviewer");
+roles.update(app, id, &changes, user).await?;
+# Ok(())
+# }
+```
+
+Use `CreateRole::role_id` to supply your own ID. Otherwise Spark assigns one.
+An update must set a name, a description or both. Omitting the description
+leaves it unchanged. Passing `.description("")` clears it. Create and update
+can return only the role ID. Use `get` if you need the complete role.
+
+To remove specific members, pass `RemoveRoleMembers::Selected(batch)` to
+`remove_members`. Both additions and selective removals accept 1–100 IDs
+in total across users (`ou_`), departments (`od-`) and chats (`oc_`).
+The SDK validates the whole batch before sending it and never splits it.
+
+Membership writes return `None` when Spark omits or nulls `data`. In a
+receipt, `members` contains only the groups Spark returned. Even `data: {}`
+leaves all groups unknown. Check `metadata` for additional fields such as
+`audit_id`. To verify the resulting membership, call `list_members` with
+`RoleMemberFilter::All` and the read scope.
+
+Confirm the target app, role and membership before either destructive action.
+`RemoveRoleMembers::All` clears every group and keeps the role.
+`delete` permanently removes the role. A successful deletion can return
+an empty data object. A nonempty object must confirm the requested role ID
+and `deleted: true`. A failed lookup alone cannot establish that a deletion
+succeeded.
+
 ## List environment variables
 
 Use `client.spark().env_var.list` with a user token and `spark:app:read`.
