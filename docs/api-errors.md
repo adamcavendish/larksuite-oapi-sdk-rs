@@ -39,6 +39,7 @@ Contact user searches, [IM chat member lists](im-chat-and-feed-groups.md#listing
 [Drive file history and downloads](drive-files.md#file-history-and-version-downloads),
 [media preview results and downloads](drive-media-preview.md),
 [version restores and deletions](drive-files.md#restoring-and-deleting-file-versions),
+[secure label lists and updates](drive-files.md#secure-labels),
 Drive quota details, file title updates, new comments, Mindnote node reads and edits,
 [Minutes uploads](drive-files.md#generate-minutes-from-a-drive-file),
 [whiteboard exports](whiteboard-export.md),

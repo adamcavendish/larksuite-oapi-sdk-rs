@@ -23,6 +23,7 @@ pub(crate) enum SensitiveResource {
     DriveVersionWrite(&'static str),
     DriveComment,
     DriveQuota,
+    DriveSecureLabel(&'static str),
     MindnoteNodes,
     MinutesUpload,
     WhiteboardExport,
@@ -460,7 +461,22 @@ impl SensitiveResource {
             };
             return Some(Self::CalendarFreeBusy(template));
         }
+        if method == http::Method::PATCH
+            && let Some((token, "secure_label")) = route
+                .strip_prefix("drive/v2/files/")
+                .and_then(|tail| tail.split_once('/'))
+            && !token.is_empty()
+        {
+            return Some(Self::DriveSecureLabel(
+                "/open-apis/drive/v2/files/:file_token/secure_label",
+            ));
+        }
         match route {
+            "drive/v2/my_secure_labels" if method == http::Method::GET => {
+                return Some(Self::DriveSecureLabel(
+                    "/open-apis/drive/v2/my_secure_labels",
+                ));
+            }
             "im/v1/flags" if matches!(*method, http::Method::GET | http::Method::POST) => {
                 return Some(Self::ImFeed("/open-apis/im/v1/flags"));
             }
@@ -580,6 +596,7 @@ impl SensitiveResource {
             Self::MinutesUpload => Some("/open-apis/minutes/v1/minutes/upload"),
             Self::WhiteboardExport => Some("/open-apis/board/v1/whiteboards/:whiteboard_id/export"),
             Self::CalendarFreeBusy(template)
+            | Self::DriveSecureLabel(template)
             | Self::DrivePreview(template)
             | Self::DriveVersionWrite(template)
             | Self::ImFeed(template)
@@ -608,6 +625,7 @@ impl SensitiveResource {
             Self::DriveVersionWrite(_) => "Drive file version change",
             Self::DriveComment => "Drive comment",
             Self::DriveQuota => "Drive quota",
+            Self::DriveSecureLabel(_) => "Drive secure label",
             Self::MindnoteNodes => "Mindnote nodes",
             Self::MinutesUpload => "Minutes upload",
             Self::WhiteboardExport => "Whiteboard export",
@@ -650,6 +668,7 @@ impl SensitiveResource {
                 | Self::SparkUserRoles
                 | Self::VcBotControl(_)
                 | Self::OkrComment(_)
+                | Self::DriveSecureLabel(_)
                 | Self::DrivePreview(_)
                 | Self::DriveVersionWrite(_)
                 | Self::MinutesUpload

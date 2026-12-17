@@ -7,7 +7,9 @@ use crate::req::RequestOption;
 use crate::service::common::{PageQuery, RestRequest};
 
 mod quota;
+mod secure_labels;
 pub use quota::*;
+pub use secure_labels::*;
 
 // ── Domain types ──
 

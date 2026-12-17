@@ -577,3 +577,92 @@ async fn preview_diagnostics_hide_tokens_versions_reasons_and_downloads() {
     assert!(!logs.contains("private-") && !logs.contains(version));
     server.abort();
 }
+
+#[tokio::test]
+async fn secure_label_diagnostics_keep_approval_codes_and_hide_labels_and_targets() {
+    static LOGS: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+    let guard = capture_logs(&LOGS);
+    let rejected = |status, code| {
+        http_response_with_headers(
+            status,
+            "Content-Type: application/json\r\nX-Request-Id: safe-id\r\n",
+            &format!(r#"{{"code":{code},"msg":"private-echo","data":"private-data"}}"#),
+        )
+    };
+    let id = "7217780879644737540";
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({"items":[{"id":id,"name":"private-name"}],"page_token":"private-next"})),
+        rejected(403, 1063013),
+        rejected(200, 1063002),
+        rejected(429, 99991400),
+        rejected(200, 1063002),
+    ])
+    .await;
+    let client = LarkClient::builder("app", "secret")
+        .base_url(format!("http://{addr}"))
+        .log_req_at_debug()
+        .max_retries(3)
+        .build()
+        .unwrap();
+    let labels = client.drive_v2().secure_labels();
+    let query = ListSecureLabelsQuery::new()
+        .lang("zh")
+        .page(PageQuery::new().page_token("private-cursor"));
+    let option = user();
+    labels.list(&query, &option).await.unwrap();
+    let approval = labels
+        .update("private-doc", "docx", id, &option)
+        .await
+        .unwrap_err();
+    let denied = labels.list(&query, &option).await.unwrap_err();
+    for (error, code) in [(approval, 1063013), (denied, 1063002)] {
+        assert!(!format!("{error} {error:?}").contains("private-"));
+        let LarkError::Api(e) = error else {
+            panic!("expected a platform error")
+        };
+        assert_eq!(e.code, code);
+        assert_eq!(e.error.unwrap().log_id.as_deref(), Some("safe-id"));
+    }
+    let limited = labels
+        .update("private-doc", "file", id, &option)
+        .await
+        .unwrap_err();
+    assert!(!format!("{limited} {limited:?}").contains("private-"));
+    assert!(
+        matches!(limited, LarkError::RateLimited(msg) if msg.contains("99991400") && msg.contains("safe-id"))
+    );
+    let mut raw = ApiReq::new(
+        http::Method::PATCH,
+        "/gateway/open-apis/drive/v2/files/private-raw/extra/%2e%2e/secure_label/",
+    );
+    raw.body = Some(ReqBody::json(&json!({"id":id})).unwrap());
+    for request in [
+        raw,
+        ApiReq::new(
+            http::Method::GET,
+            "/gateway/open-apis/drive/v2/./my_secure_labels",
+        ),
+    ] {
+        let error = client
+            .raw_request_typed_with_token::<Value>(request, AccessTokenType::User, &option)
+            .await
+            .unwrap_err();
+        assert!(!format!("{error} {error:?}").contains("private-"));
+        assert!(matches!(error, LarkError::Api(e) if e.code == 1063002));
+    }
+    drop(guard);
+    let other = ApiReq::new(http::Method::PATCH, "/open-apis/drive/v2/files/doc/other");
+    let error = client
+        .raw_request_typed_with_token::<Value>(other, AccessTokenType::User, &option)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, LarkError::Api(e) if e.msg == "private-echo"));
+    assert_eq!(requests.lock().unwrap().len(), 7);
+    let captured = LOGS.lock().unwrap();
+    let logs = String::from_utf8_lossy(&captured);
+    assert_eq!(logs.matches("lark.request method=").count(), 6);
+    assert!(logs.contains("/drive/v2/my_secure_labels"));
+    assert!(logs.contains("/drive/v2/files/:file_token/secure_label"));
+    assert!(!logs.contains("private-") && !logs.contains(id));
+    server.abort();
+}
