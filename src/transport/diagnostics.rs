@@ -33,6 +33,10 @@ pub(crate) enum SensitiveResource {
     OpenApiKey,
     SqlCommands,
     DdlChanges,
+    SparkRoleList,
+    SparkRoleDetail,
+    SparkRoleMembers,
+    SparkUserRoles,
     SparkEnvVarList,
     SparkEnvVarSet,
     SparkEnvVarDelete,
@@ -344,6 +348,25 @@ impl SensitiveResource {
         {
             return Some(Self::WhiteboardExport);
         }
+        if method == http::Method::GET
+            && let Some((app, operation)) = path
+                .trim_end_matches('/')
+                .rsplit_once("/open-apis/spark/v1/apps/")
+                .and_then(|(_, tail)| tail.split_once('/'))
+            && !app.is_empty()
+        {
+            let mut parts = operation.split('/');
+            if parts.next() == Some("roles") {
+                return match (parts.next(), parts.next(), parts.next()) {
+                    (None, None, None) => Some(Self::SparkRoleList),
+                    (Some(id), None, None) if !id.is_empty() => Some(Self::SparkRoleDetail),
+                    (Some(id), Some("member_list"), None) if !id.is_empty() => {
+                        Some(Self::SparkRoleMembers)
+                    }
+                    _ => None,
+                };
+            }
+        }
         if method == http::Method::POST
             && let Some((_, operation)) = path
                 .trim_end_matches('/')
@@ -351,6 +374,7 @@ impl SensitiveResource {
                 .and_then(|(_, tail)| tail.split_once('/'))
         {
             match operation {
+                "user_role_list" => return Some(Self::SparkUserRoles),
                 "env_vars" => return Some(Self::SparkEnvVarList),
                 "create_or_update_env_var" => return Some(Self::SparkEnvVarSet),
                 "delete_env_vars" => return Some(Self::SparkEnvVarDelete),
@@ -472,6 +496,12 @@ impl SensitiveResource {
     /// Raw paths can contain literal IDs even when the typed route uses placeholders.
     pub(super) fn path_template(self) -> Option<&'static str> {
         match self {
+            Self::SparkRoleList => Some("/open-apis/spark/v1/apps/:app_id/roles"),
+            Self::SparkRoleDetail => Some("/open-apis/spark/v1/apps/:app_id/roles/:role_id"),
+            Self::SparkRoleMembers => {
+                Some("/open-apis/spark/v1/apps/:app_id/roles/:role_id/member_list")
+            }
+            Self::SparkUserRoles => Some("/open-apis/spark/v1/apps/:app_id/user_role_list"),
             Self::SparkEnvVarList => Some("/open-apis/spark/v1/apps/:app_id/env_vars"),
             Self::SparkEnvVarSet => {
                 Some("/open-apis/spark/v1/apps/:app_id/create_or_update_env_var")
@@ -533,6 +563,10 @@ impl SensitiveResource {
             Self::BaseSchema(_) => "Base schema",
             Self::BaseRecords(_) => "Base records",
             Self::Collaborator => "Spark collaborator",
+            Self::SparkRoleList
+            | Self::SparkRoleDetail
+            | Self::SparkRoleMembers
+            | Self::SparkUserRoles => "Spark role",
             Self::AutomationTrigger => "Spark automation trigger",
             Self::OpenApiKey => "Spark OpenAPI key",
             Self::SqlCommands => "Spark SQL",
@@ -554,6 +588,7 @@ impl SensitiveResource {
         matches!(
             self,
             Self::Collaborator
+                | Self::SparkUserRoles
                 | Self::OkrComment(_)
                 | Self::DriveVersionWrite(_)
                 | Self::MinutesUpload

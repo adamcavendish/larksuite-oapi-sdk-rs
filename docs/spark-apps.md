@@ -94,7 +94,7 @@ Contract sources: official larksuite/cli main commits
 
 ## Diagnostics for sensitive endpoints
 
-The SDK omits request and response bodies from debug logs for collaborators,
+The SDK omits request and response bodies from debug logs for roles, collaborators,
 automation triggers, environment variables, OpenAPI keys, runtime logs,
 traces, metrics, analytics and source map lookups. Errors use fixed summaries
 and retain available platform codes
@@ -106,6 +106,54 @@ response bytes. Avoid logging those results, including their `Debug` output.
 The typed collaborator, trigger and OpenAPI key methods redact results as
 described below. A successful `raw_request` or `raw_request_typed` still
 returns the original response bytes for all of these endpoints.
+
+## Read application roles
+
+Use `client.spark().role` to look up roles within a Spark app. These four
+reads require a user token with `spark:app:read`. Supply the Spark app ID
+(`app_...`). Use `client.spark().collaborator` separately for direct
+collaborators and their access to the app.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+use larksuite_oapi_sdk_rs::service::spark::{ListRolesQuery, RoleMemberFilter};
+
+# async fn example(client: &LarkClient, user: &RequestOption) -> Result<(), LarkError> {
+let roles = client.spark().role;
+let app = "app_example";
+let query = ListRolesQuery::new(app).limit(50);
+let page = roles.list(&query, user).await?;
+if let Some(offset) = page.next_offset {
+    let next = roles.list(&query.offset(offset), user).await?;
+}
+if let Some(first) = page.items.first() {
+    let detail = roles.get(app, &first.role_id, user).await?;
+    let members = roles.list_members(app, &detail.role_id, RoleMemberFilter::All, user).await?;
+}
+let matches = roles.list_for_user(app, "ou_example", user).await?;
+# Ok(())
+# }
+```
+
+`list` requests one page with `limit` (1–100, default 20) and `offset`
+(default 0). When `has_more` is true, `next_offset` advances by the requested
+limit. Some servers ignore the `name` filter. For an exact lookup, compare
+names across pages and check for a unique match before using a role ID.
+`list_for_user` sends a read-only POST with the user's open ID in
+`target_user_id`. It returns all matches from that response.
+
+`list_members` returns user, department and chat IDs. `All` requests all
+three groups. `User`, `Department` and `Chat` request just one group.
+An unrequested group is `None`. An empty array or an empty `data` object
+means `Some(vec![])` for the requested groups. Missing or malformed
+requested groups in a nonempty object produce an error.
+
+Choose `ChatWithFallback` only if the caller may read the full membership.
+If an HTTP 2xx or 400 response rejects the chat filter with code `3344040`,
+`400004040` or code `2` mentioning `member_type`, this mode allows one additional
+unfiltered lookup and returns only chats. `Chat` returns the original error.
+These rules follow the official CLI's [role requests](https://github.com/larksuite/cli/pull/1881).
+Results contain identifiers and role names. Avoid logging them.
 
 ## List environment variables
 

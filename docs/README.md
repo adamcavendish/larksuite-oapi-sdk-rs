@@ -38,7 +38,7 @@ examples, features, and coverage.
   storage files, quotas, and app release lifecycle operations.
 - [Spark apps](spark-apps.md) covers server-side owner and app filters,
   deletion, logs, traces, metrics, app analytics, key metadata, collaborator policy,
-  and Lark app bindings.
+  [role membership](spark-apps.md#read-application-roles) and Lark app bindings.
 - [Spark business features](spark-features.md) covers feature switches and
   recovery using a caller-supplied idempotency key.
 - [Spark app source browsing](spark-page-source.md) covers user-token source
