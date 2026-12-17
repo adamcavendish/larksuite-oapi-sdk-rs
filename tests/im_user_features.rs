@@ -3,17 +3,19 @@ mod common;
 mod feed_groups;
 
 use std::net::SocketAddr;
+use std::sync::Mutex;
 
 use common::{
     check, http_response, http_response_with_headers, mock_server_with_requests, success,
 };
 use larksuite_oapi_sdk_rs::service::common::PageQuery;
 use larksuite_oapi_sdk_rs::service::im::{
-    ChatUserSettingUpdate, CreateFeedGroup, FeedGroupListQuery, MessageFolderSource,
-    UpdateFeedGroup,
+    ChatMemberType, ChatUserSettingUpdate, CreateFeedGroup, FeedGroupListQuery,
+    ListChatMembersQuery, MessageFolderSource, UpdateFeedGroup,
 };
-use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+use larksuite_oapi_sdk_rs::{AccessTokenType, ApiReq, LarkClient, LarkError, RequestOption};
 use serde_json::json;
+use tracing_subscriber::fmt::MakeWriter;
 
 fn client_for(addr: SocketAddr) -> LarkClient {
     LarkClient::builder("app", "secret")
@@ -35,6 +37,236 @@ fn tenant() -> RequestOption {
         tenant_access_token: Some("im-tenant".into()),
         ..Default::default()
     }
+}
+
+#[tokio::test]
+async fn member_list_keeps_bot_only_pages_and_final_truncations() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({
+            "users": [], "bots": [{"member_id":"ou_bot","app_id":"cli_bot","name":"值班"}],
+            "has_more":true, "page_token":"a+/= #", "truncations":[]
+        })),
+        success(json!({
+            "users":[{"member_id":"ou_user","name":"Lin","tenant_key":"tenant"}],
+            "user_total":324, "bot_total":1, "has_more":false, "page_token":"end",
+            "truncations":[{"member_type":"user","limit":100},{"member_type":"future"}]
+        })),
+    ])
+    .await;
+    let client = client_for(addr);
+    let members = client.im().chat_members;
+    let query = ListChatMembersQuery::new("oc_群/%");
+    let first = members.list(&query, &user()).await.unwrap().data.unwrap();
+    assert!(first.users.as_ref().unwrap().is_empty());
+    let bot = &first.bots.as_ref().unwrap()[0];
+    assert_eq!(bot.member_id.as_deref(), Some("ou_bot"));
+    assert_eq!(bot.app_id.as_deref(), Some("cli_bot"));
+    assert_eq!(bot.name.as_deref(), Some("值班"));
+    assert_eq!(first.next_page_token(), Some("a+/= #"));
+    assert_eq!(requests.lock().unwrap().len(), 1);
+
+    let next = query.page(PageQuery::new().page_token(first.next_page_token()));
+    let last = members.list(&next, &user()).await.unwrap().data.unwrap();
+    assert_eq!(last.next_page_token(), None);
+    assert_eq!(last.page_token.as_deref(), Some("end"));
+    assert_eq!(last.has_more, Some(false));
+    assert_eq!((last.user_total, last.bot_total), (Some(324), Some(1)));
+    assert!(last.bots.is_none());
+    let users = last.users.unwrap();
+    assert_eq!(users[0].member_id.as_deref(), Some("ou_user"));
+    assert_eq!(users[0].tenant_key.as_deref(), Some("tenant"));
+    let caps = last.truncations.unwrap();
+    assert_eq!(caps[0].member_type.as_deref(), Some("user"));
+    assert_eq!(caps[0].limit, Some(100));
+    assert_eq!(caps[1].member_type.as_deref(), Some("future"));
+
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    let target = "GET /open-apis/im/v1/chats/oc_%E7%BE%A4%2F%25/members/list?member_id_type=open_id&page_size=20";
+    check(&requests[0], target, "im-user", None);
+    check(
+        &requests[1],
+        &format!("{target}&page_token=a%2B%2F%3D+%23"),
+        "im-user",
+        None,
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn member_list_encodes_filters_and_supports_tenant_tokens() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({"users":[],"bots":[],"has_more":false})),
+        http_response(
+            200,
+            r#"{"code":0,"tenant_access_token":"managed","expire":7200}"#,
+        ),
+        success(json!({"bots":[],"has_more":true,"page_token":""})),
+    ])
+    .await;
+    let client = client_for(addr);
+    let members = client.im().chat_members;
+    let query = ListChatMembersQuery::new("oc_chat")
+        .member_id_type("union_id")
+        .member_types([
+            ChatMemberType::User,
+            ChatMemberType::Bot,
+            ChatMemberType::User,
+        ])
+        .page(PageQuery::new().page_size(100).page_token(""));
+    let data = members.list(&query, &tenant()).await.unwrap().data.unwrap();
+    assert!(data.users.unwrap().is_empty());
+    assert!(data.bots.unwrap().is_empty());
+    assert!(data.truncations.is_none());
+
+    let bots = query
+        .member_types([ChatMemberType::Bot])
+        .member_id_type("user_id")
+        .page(PageQuery::new().page_size(1));
+    let data = members
+        .list(&bots, &RequestOption::default())
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    assert_eq!(data.next_page_token(), None);
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    check(
+        &requests[0],
+        "GET /open-apis/im/v1/chats/oc_chat/members/list?member_id_type=union_id&member_types=user%2Cbot&page_size=100",
+        "im-tenant",
+        None,
+    );
+    assert!(requests[1].starts_with("POST /open-apis/auth/v3/tenant_access_token/internal "));
+    check(
+        &requests[2],
+        "GET /open-apis/im/v1/chats/oc_chat/members/list?member_id_type=user_id&member_types=bot&page_size=1",
+        "managed",
+        None,
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn member_list_rejects_invalid_requests_before_token_lookup() {
+    let (addr, server, requests) = mock_server_with_requests(vec![success(json!({}))]).await;
+    let client = client_for(addr);
+    let members = client.im().chat_members;
+    let query = ListChatMembersQuery::new("oc_chat");
+    for invalid in [
+        ListChatMembersQuery::new(" "),
+        ListChatMembersQuery::new("."),
+        ListChatMembersQuery::new(".."),
+        query.member_id_type("app_id"),
+        query.page(PageQuery::new().page_size(0)),
+        query.page(PageQuery::new().page_size(101)),
+    ] {
+        assert!(matches!(
+            members.list(&invalid, &RequestOption::default()).await,
+            Err(LarkError::IllegalParam(_))
+        ));
+    }
+    let mut headers = http::HeaderMap::new();
+    headers.insert("Authorization", "Bearer other".parse().unwrap());
+    for option in [
+        RequestOption {
+            headers: Some(headers.clone()),
+            ..user()
+        },
+        RequestOption {
+            file_download: true,
+            ..tenant()
+        },
+        RequestOption {
+            user_access_token: Some(" ".into()),
+            ..Default::default()
+        },
+    ] {
+        assert!(matches!(
+            members.list(&query, &option).await,
+            Err(LarkError::IllegalParam(_))
+        ));
+    }
+    let overridden = LarkClient::builder("app", "secret")
+        .base_url(format!("http://{addr}"))
+        .default_headers(headers)
+        .build()
+        .unwrap();
+    assert!(matches!(
+        overridden.im().chat_members.list(&query, &user()).await,
+        Err(LarkError::IllegalParam(_))
+    ));
+    assert!(requests.lock().unwrap().is_empty());
+    server.abort();
+}
+
+#[tokio::test]
+async fn member_list_redacts_typed_and_raw_diagnostics_and_keeps_error_ids() {
+    static LOGS: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+    let _guard = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(|| LOGS.make_writer())
+            .finish(),
+    );
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({"users":[{"name":"private-name"}]})),
+        http_response_with_headers(
+            200,
+            "Content-Type: application/json\r\nX-Request-Id: safe-id\r\n",
+            r#"{"code":9499,"msg":"private-echo","data":"unexpected"}"#,
+        ),
+        http_response(403, "private-denied"),
+        success(json!({"bots":"private-invalid"})),
+        success(json!({"bots":[{"app_id":"private-app"}]})),
+        success(json!({"bots":[{"app_id":"private-app"}]})),
+        success(json!({"items":[]})),
+    ])
+    .await;
+    let client = LarkClient::builder("app", "secret")
+        .base_url(format!("http://{addr}"))
+        .log_req_at_debug()
+        .build()
+        .unwrap();
+    let members = client.im().chat_members;
+    let query = ListChatMembersQuery::new("oc_private-chat")
+        .page(PageQuery::new().page_token("private-token"));
+    let page = members.list(&query, &user()).await.unwrap().data.unwrap();
+    assert_eq!(page.users.unwrap()[0].name.as_deref(), Some("private-name"));
+    let rejected = members.list(&query, &user()).await.unwrap_err();
+    assert!(!format!("{rejected:?} {rejected}").contains("private-"));
+    let LarkError::Api(error) = rejected else {
+        panic!("expected a platform error")
+    };
+    assert_eq!(error.code, 9499);
+    assert_eq!(error.error.unwrap().log_id.as_deref(), Some("safe-id"));
+    for _ in 0..2 {
+        let error = members.list(&query, &tenant()).await.unwrap_err();
+        assert!(matches!(error, LarkError::Http(_)));
+        assert!(!format!("{error:?} {error}").contains("private-"));
+    }
+    for path in [
+        "/gateway/open-apis/im/v1/chats/oc_private-raw/./members/list",
+        "/gateway/open-apis/im/v1/chats/oc_private-raw/extra/%2e%2e/members/list/",
+    ] {
+        let raw = ApiReq::new(http::Method::GET, path);
+        let response = client
+            .raw_request_with_token(raw, AccessTokenType::User, &user())
+            .await
+            .unwrap();
+        assert!(String::from_utf8_lossy(&response.raw_body).contains("private-app"));
+    }
+    members.bots("oc_neighbor", &user()).await.unwrap();
+    assert_eq!(requests.lock().unwrap().len(), 7);
+    let captured = LOGS.lock().unwrap();
+    let logs = String::from_utf8_lossy(&captured);
+    assert_eq!(logs.matches("lark.request method=GET").count(), 7);
+    assert!(logs.contains("/open-apis/im/v1/chats/:chat_id/members/list"));
+    assert!(logs.contains("/oc_neighbor/members/bots"));
+    assert!(!logs.contains("private-"));
+    server.abort();
 }
 
 #[tokio::test]

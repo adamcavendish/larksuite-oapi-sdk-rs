@@ -12,6 +12,7 @@ pub(crate) enum SensitiveResource {
     CalendarShare,
     CalendarFreeBusy(&'static str),
     ContactUserSearch,
+    ImChatMemberList,
     UserProfiles,
     DriveTitle,
     DriveComment,
@@ -295,6 +296,14 @@ impl SensitiveResource {
         if let Some(resource) = base_resource(path, method) {
             return Some(resource);
         }
+        if method == http::Method::GET
+            && let Some((_, "members/list")) = path
+                .trim_end_matches('/')
+                .rsplit_once("/open-apis/im/v1/chats/")
+                .and_then(|(_, tail)| tail.split_once('/'))
+        {
+            return Some(Self::ImChatMemberList);
+        }
         // Match the full prefix before a whiteboard ID such as "open-apis".
         if method == http::Method::POST
             && let Some((_, "export")) = path
@@ -416,6 +425,7 @@ impl SensitiveResource {
             Self::CalendarShare => {
                 Some("/open-apis/calendar/v4/calendars/:calendar_id/events/:event_id/share_info")
             }
+            Self::ImChatMemberList => Some("/open-apis/im/v1/chats/:chat_id/members/list"),
             Self::ContactUserSearch => Some("/open-apis/contact/v3/users/search"),
             Self::UserProfiles => Some("/open-apis/profile/v2/user_profiles/batch_query"),
             Self::DriveTitle => Some("/open-apis/drive/v1/files/:file_token"),
@@ -437,6 +447,7 @@ impl SensitiveResource {
             Self::CalendarSearch | Self::CalendarShare => "Calendar event",
             Self::CalendarFreeBusy(_) => "Calendar scheduling",
             Self::ContactUserSearch => "Contact user search",
+            Self::ImChatMemberList => "IM chat member list",
             Self::UserProfiles => "User profiles",
             Self::DriveTitle => "Drive file title",
             Self::DriveComment => "Drive comment",
