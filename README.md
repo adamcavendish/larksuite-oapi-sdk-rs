@@ -295,6 +295,12 @@ bodies, uploads, downloads, and response handling. See the
 - Rust 1.95.0 or newer
 - Rust edition 2024
 
+## Contributing
+
+See the [contributing guide](CONTRIBUTING.md) for
+[Rust coding standards](contributing/rust-coding-standards.md), testing
+conventions, and pre-pull-request verification commands.
+
 ## License
 
 Licensed under [MIT](LICENSE).
