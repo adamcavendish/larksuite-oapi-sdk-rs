@@ -666,3 +666,86 @@ async fn secure_label_diagnostics_keep_approval_codes_and_hide_labels_and_target
     assert!(!logs.contains("private-") && !logs.contains(id));
     server.abort();
 }
+
+#[tokio::test]
+async fn permission_requests_keep_quota_and_refusal_codes_but_hide_tokens_and_notes() {
+    static LOGS: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+    let guard = capture_logs(&LOGS);
+    let rejected = |status, code| {
+        http_response_with_headers(
+            status,
+            "Content-Type: application/json\r\nX-Request-Id: safe-id\r\n",
+            &format!(r#"{{"code":{code},"msg":"private-echo","data":"private-invalid"}}"#),
+        )
+    };
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({"applied":true,"note":"private-response"})),
+        rejected(429, 1063006),
+        rejected(400, 1063007),
+        rejected(200, 1063007),
+    ])
+    .await;
+    let client = LarkClient::builder("app", "secret")
+        .base_url(format!("http://{addr}"))
+        .log_req_at_debug()
+        .max_retries(3)
+        .build()
+        .unwrap();
+    let members = client.drive().permission_member;
+    let option = user();
+    let body = ApplyPermissionMemberReqBody::new(RequestedPermission::Edit).remark("private-note");
+    members
+        .apply("private-file", "docx", &body, &option)
+        .await
+        .unwrap();
+    let limited = members
+        .apply("private-file", "docx", &body, &option)
+        .await
+        .unwrap_err();
+    assert!(!format!("{limited} {limited:?}").contains("private-"));
+    assert!(
+        matches!(limited, LarkError::RateLimited(msg) if msg.contains("1063006") && msg.contains("safe-id"))
+    );
+    for _ in 0..2 {
+        let error = members
+            .apply("private-file", "docx", &body, &option)
+            .await
+            .unwrap_err();
+        assert!(!format!("{error} {error:?}").contains("private-"));
+        let LarkError::Api(e) = error else {
+            panic!("expected a platform error")
+        };
+        assert_eq!(e.code, 1063007);
+        assert_eq!(e.error.unwrap().log_id.as_deref(), Some("safe-id"));
+    }
+    for path in [
+        "/gateway/open-apis/drive/v1/permissions/private-raw/./members/apply",
+        "/gateway/open-apis/drive/v1/permissions/private-raw/extra/%2e%2e/members/apply/",
+    ] {
+        let mut raw = ApiReq::new(http::Method::POST, path);
+        raw.body = Some(ReqBody::json(&body).unwrap());
+        let error = client
+            .raw_request_typed_with_token::<Value>(raw, AccessTokenType::User, &option)
+            .await
+            .unwrap_err();
+        assert!(!format!("{error} {error:?}").contains("private-"));
+        assert!(matches!(error, LarkError::Api(e) if e.code == 1063007));
+    }
+    drop(guard);
+    let other = ApiReq::new(
+        http::Method::POST,
+        "/open-apis/drive/v1/permissions/doc/members",
+    );
+    let error = client
+        .raw_request_typed_with_token::<Value>(other, AccessTokenType::User, &option)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, LarkError::Api(e) if e.msg == "private-echo"));
+    assert_eq!(requests.lock().unwrap().len(), 7);
+    let captured = LOGS.lock().unwrap();
+    let logs = String::from_utf8_lossy(&captured);
+    assert_eq!(logs.matches("lark.request method=POST").count(), 6);
+    assert!(logs.contains("/drive/v1/permissions/:token/members/apply"));
+    assert!(!logs.contains("private-"));
+    server.abort();
+}

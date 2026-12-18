@@ -12,9 +12,14 @@ use crate::service::common::{
 mod file_edits;
 mod file_history;
 mod media_preview;
+mod permission_apply;
 pub use file_edits::*;
 pub use file_history::{FileHistoryItem, FileHistoryQuery, FileHistoryResp, FileHistoryRespData};
 pub use media_preview::{PreviewCandidate, PreviewResultResp, PreviewResultRespData};
+pub use permission_apply::{
+    ApplyPermissionMemberReqBody, ApplyPermissionMemberResp, ApplyPermissionMemberRespData,
+    RequestedPermission,
+};
 
 // ── Domain types ──
 

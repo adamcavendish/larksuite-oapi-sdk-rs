@@ -201,6 +201,16 @@ async fn drive_writes_do_not_retry_redirect_or_refresh_a_rejected_credential() {
                 .update("doc", "docx", "007", &user())
                 .await
                 .unwrap_err(),
+            drive
+                .permission_member
+                .apply(
+                    "doc",
+                    "docx",
+                    &ApplyPermissionMemberReqBody::new(RequestedPermission::View),
+                    &user(),
+                )
+                .await
+                .unwrap_err(),
         ] {
             assert!(!format!("{error:?}").contains("private-echo"));
             match status {
@@ -219,7 +229,7 @@ async fn drive_writes_do_not_retry_redirect_or_refresh_a_rejected_credential() {
             }
         }
         let requests = requests.lock().unwrap();
-        assert_eq!(requests.len(), 6);
+        assert_eq!(requests.len(), 7);
         assert!(requests[0].starts_with("POST /open-apis/auth/v3/tenant_access_token/internal "));
         assert!(requests[1].starts_with("PATCH /open-apis/drive/v1/files/doc?type=docx "));
         assert!(requests[2].starts_with("POST /open-apis/drive/v1/files/doc/new_comments "));
@@ -240,6 +250,12 @@ async fn drive_writes_do_not_retry_redirect_or_refresh_a_rejected_credential() {
             "PATCH /open-apis/drive/v2/files/doc/secure_label?type=docx",
             "user",
             Some(json!({"id":"007"})),
+        );
+        check(
+            &requests[6],
+            "POST /open-apis/drive/v1/permissions/doc/members/apply?type=docx",
+            "user",
+            Some(json!({"perm":"view"})),
         );
         server.abort();
     }
@@ -358,7 +374,7 @@ async fn secure_label_updates_use_explicit_targets_without_a_list_request() {
 }
 
 #[tokio::test]
-async fn secure_labels_reject_invalid_queries_targets_and_credentials_before_io() {
+async fn secure_labels_and_permission_requests_reject_invalid_inputs_before_io() {
     let (addr, server, requests) = mock_server_with_requests(vec![success(json!({}))]).await;
     let client = client_for(addr);
     let labels = client.drive_v2().secure_labels();
@@ -370,6 +386,7 @@ async fn secure_labels_reject_invalid_queries_targets_and_credentials_before_io(
         .build()
         .unwrap();
     let query = ListSecureLabelsQuery::new();
+    let access = ApplyPermissionMemberReqBody::new(RequestedPermission::Edit);
     for (client, option) in [
         (&client, RequestOption::default()),
         (&client, tenant()),
@@ -389,6 +406,14 @@ async fn secure_labels_reject_invalid_queries_targets_and_credentials_before_io(
         ),
         (&overridden, user()),
     ] {
+        assert!(matches!(
+            client
+                .drive()
+                .permission_member
+                .apply("doc", "docx", &access, &option)
+                .await,
+            Err(LarkError::IllegalParam(_))
+        ));
         let resource = client.drive_v2().secure_labels();
         assert!(matches!(
             resource.list(&query, &option).await,
@@ -423,7 +448,25 @@ async fn secure_labels_reject_invalid_queries_targets_and_credentials_before_io(
         "a\u{202e}b",
     ] {
         assert!(matches!(
+            client
+                .drive()
+                .permission_member
+                .apply(token, "file", &access, &user())
+                .await,
+            Err(LarkError::IllegalParam(_))
+        ));
+        assert!(matches!(
             labels.update(token, "file", "7", &user()).await,
+            Err(LarkError::IllegalParam(_))
+        ));
+    }
+    for kind in ["", "folder", "base", "page", "docx?type=apps"] {
+        assert!(matches!(
+            client
+                .drive()
+                .permission_member
+                .apply("doc", kind, &access, &user())
+                .await,
             Err(LarkError::IllegalParam(_))
         ));
     }
@@ -440,5 +483,56 @@ async fn secure_labels_reject_invalid_queries_targets_and_credentials_before_io(
         ));
     }
     assert!(requests.lock().unwrap().is_empty());
+    server.abort();
+}
+
+#[tokio::test]
+async fn permission_requests_preserve_remarks_and_optional_submission_status() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({"applied":true})),
+        success(json!({"applied":false})),
+        success(json!({})),
+        http_response(200, r#"{"code":0}"#),
+    ])
+    .await;
+    let client = client_for(addr);
+    let members = client.drive().permission_member;
+    let option = user();
+    let note = " 请审核\n第二行 ";
+    let edit = ApplyPermissionMemberReqBody::new(RequestedPermission::Edit).remark(note);
+    let view = ApplyPermissionMemberReqBody::new(RequestedPermission::View);
+    let kinds = [
+        "apps", "docx", "wiki", "sheet", "doc", "file", "bitable", "mindnote", "slides",
+    ];
+    for (i, kind) in kinds.iter().enumerate() {
+        let body = match i {
+            0 => edit,
+            1 => edit.remark(""),
+            _ => view,
+        };
+        let response = members.apply("文", kind, &body, &option).await.unwrap();
+        assert!(response.success());
+        match i {
+            0 => assert_eq!(response.data.unwrap().applied, Some(true)),
+            1 => assert_eq!(response.data.unwrap().applied, Some(false)),
+            2 => assert!(response.data.unwrap().applied.is_none()),
+            _ => assert!(response.data.is_none()),
+        }
+    }
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), kinds.len());
+    for (i, kind) in kinds.iter().enumerate() {
+        let expected = match i {
+            0 => json!({"perm":"edit","remark":note}),
+            1 => json!({"perm":"edit"}),
+            _ => json!({"perm":"view"}),
+        };
+        check(
+            &requests[i],
+            &format!("POST /open-apis/drive/v1/permissions/%E6%96%87/members/apply?type={kind}"),
+            "user",
+            Some(expected),
+        );
+    }
     server.abort();
 }

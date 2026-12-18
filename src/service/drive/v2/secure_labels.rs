@@ -5,9 +5,8 @@ use crate::config::Config;
 use crate::constants::AccessTokenType;
 use crate::error::LarkError;
 use crate::req::RequestOption;
-use crate::service::common::{
-    EmptyResp, PageQuery, RestRequest, validate_path_id, validate_user_json,
-};
+use crate::service::common::{EmptyResp, PageQuery, RestRequest, validate_user_json};
+use crate::service::drive::validate_bare_token;
 
 /// A secure label available to the current user.
 #[derive(Debug, Clone, Deserialize)]
@@ -128,15 +127,7 @@ impl SecureLabelsResource<'_> {
         option: &RequestOption,
     ) -> Result<EmptyResp, LarkError> {
         validate_user_json(self.config, option)?;
-        validate_path_id("file_token", file_token)?;
-        if file_token.chars().any(|c| {
-            c.is_control()
-                || c.is_whitespace()
-                || matches!(c, '/' | '\\' | '?' | '#' | '%' | '\u{200b}'..='\u{200d}' |
-                    '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
-        }) {
-            return Err(LarkError::IllegalParam("expected a bare file token".into()));
-        }
+        validate_bare_token(file_token)?;
         if !matches!(
             file_type,
             "doc" | "docx" | "sheet" | "file" | "wiki" | "bitable" | "mindnote" | "slides"

@@ -23,6 +23,7 @@ pub(crate) enum SensitiveResource {
     DriveVersionWrite(&'static str),
     DriveComment,
     DriveQuota,
+    DrivePermissionApply,
     DriveSecureLabel(&'static str),
     MindnoteNodes,
     MinutesUpload,
@@ -446,6 +447,15 @@ impl SensitiveResource {
                 _ => {}
             }
         }
+        if method == http::Method::POST
+            && let Some((token, "members/apply")) = path
+                .trim_end_matches('/')
+                .rsplit_once("/open-apis/drive/v1/permissions/")
+                .and_then(|(_, tail)| tail.split_once('/'))
+            && !token.is_empty()
+        {
+            return Some(Self::DrivePermissionApply);
+        }
         let (_, raw_route) = path.rsplit_once("/open-apis/")?;
         let route = raw_route.trim_end_matches('/');
         if method == http::Method::POST
@@ -591,6 +601,9 @@ impl SensitiveResource {
             Self::DriveDownload => Some("/open-apis/drive/v1/files/:file_token/download"),
             Self::DriveTitle => Some("/open-apis/drive/v1/files/:file_token"),
             Self::DriveComment => Some("/open-apis/drive/v1/files/:file_token/new_comments"),
+            Self::DrivePermissionApply => {
+                Some("/open-apis/drive/v1/permissions/:token/members/apply")
+            }
             Self::DriveQuota => Some("/open-apis/drive/v2/quota_details/:quota_detail_id"),
             Self::MindnoteNodes => Some("/open-apis/mindnote/v1/mindnotes/:mindnote_id/nodes"),
             Self::MinutesUpload => Some("/open-apis/minutes/v1/minutes/upload"),
@@ -625,6 +638,7 @@ impl SensitiveResource {
             Self::DriveVersionWrite(_) => "Drive file version change",
             Self::DriveComment => "Drive comment",
             Self::DriveQuota => "Drive quota",
+            Self::DrivePermissionApply => "Drive permission request",
             Self::DriveSecureLabel(_) => "Drive secure label",
             Self::MindnoteNodes => "Mindnote nodes",
             Self::MinutesUpload => "Minutes upload",
@@ -668,6 +682,7 @@ impl SensitiveResource {
                 | Self::SparkUserRoles
                 | Self::VcBotControl(_)
                 | Self::OkrComment(_)
+                | Self::DrivePermissionApply
                 | Self::DriveSecureLabel(_)
                 | Self::DrivePreview(_)
                 | Self::DriveVersionWrite(_)

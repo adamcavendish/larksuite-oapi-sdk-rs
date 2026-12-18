@@ -20,7 +20,8 @@ use larksuite_oapi_sdk_rs::service::common::PageQuery;
 use larksuite_oapi_sdk_rs::service::contact::{SearchUserQuery, UserProfilesQuery};
 use larksuite_oapi_sdk_rs::service::drive::v2::ListSecureLabelsQuery;
 use larksuite_oapi_sdk_rs::service::drive::{
-    CommentAnchor, CommentElement, CreateFileCommentV2ReqBody, FileComment, FileHistoryQuery,
+    ApplyPermissionMemberReqBody, CommentAnchor, CommentElement, CreateFileCommentV2ReqBody,
+    FileComment, FileHistoryQuery, RequestedPermission,
 };
 use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
 use serde_json::json;
@@ -129,6 +130,7 @@ async fn invalid_inputs_and_credentials_never_reach_the_network() {
     let contacts = SearchUserQuery::new().query("Alice");
     let search = CalendarEventSearchQuery::new("cal", "q");
     let comment = CreateFileCommentV2ReqBody::new("docx", TEXT);
+    let access = ApplyPermissionMemberReqBody::new(RequestedPermission::View);
     let mut headers = http::HeaderMap::new();
     headers.insert("authorization", "Bearer override".parse().unwrap());
     for option in [
@@ -163,6 +165,11 @@ async fn invalid_inputs_and_credentials_never_reach_the_network() {
                 .await
                 .unwrap_err(),
             quota.get("me", &option).await.unwrap_err(),
+            drive
+                .permission_member
+                .apply("doc", "docx", &access, &option)
+                .await
+                .unwrap_err(),
             labels
                 .list(&ListSecureLabelsQuery::new(), &option)
                 .await
