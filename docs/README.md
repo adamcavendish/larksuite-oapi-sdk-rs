@@ -88,7 +88,8 @@ examples, features, and coverage.
 - [Drive token lookup](drive-token-lookup.md) covers underlying object metadata
   resolution without implicit download or export.
 - [Drive files and storage](drive-files.md) covers file history, version downloads,
-  restores and deletions, secure labels, renames, comments and storage limits.
+  restores and deletions, access requests, secure labels, renames, comments and
+  storage limits.
 - [Generate Minutes from a Drive file](drive-files.md#generate-minutes-from-a-drive-file)
   covers submitting audio or video for transcription and reading the result link.
 - [Whiteboard SVG export](whiteboard-export.md) covers retrieving vector

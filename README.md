@@ -149,6 +149,7 @@ requests connect directly. WebSocket connections use their separate connector.
 | Interpret API error diagnostics | [API errors](docs/api-errors.md) |
 | Read or modify Mail conversations | [Mail user-mailbox threads](docs/mail-v1-threads.md) |
 | Find and download a ready file preview | [Drive media previews](docs/drive-media-preview.md) |
+| Ask a Drive owner for view or edit access | [Requesting access](docs/drive-files.md#requesting-access) |
 | List and update Drive secure labels | [Secure labels](docs/drive-files.md#secure-labels) |
 | Resolve Drive object metadata by token | [Drive token lookup](docs/drive-token-lookup.md) |
 | Manage Unified KMS autonomous keys | [Unified KMS](docs/unified-kms.md) |

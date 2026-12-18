@@ -66,6 +66,44 @@ Each method sends one write without first reading history. The SDK does
 not retry it or follow redirects. If a timeout leaves the outcome uncertain,
 check the current file and its history before deciding whether to try again.
 
+## Requesting access
+
+Call `client.drive().permission_member.apply` with a user access token scoped
+to `docs:permission.member:apply`. The owner receives a request for view or
+edit access and can see the optional remark. The SDK omits empty remarks.
+
+Pass the bare resource token and its type (`doc`, `docx`, `sheet`, `file`,
+`wiki`, `bitable`, `mindnote`, `slides` or `apps`). The SDK does not parse URLs.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+use larksuite_oapi_sdk_rs::service::drive::{ApplyPermissionMemberReqBody, RequestedPermission};
+
+# async fn example(client: &LarkClient, token: &str, user_token: &str) -> Result<(), LarkError> {
+let option = RequestOption {
+    user_access_token: Some(user_token.into()),
+    ..Default::default()
+};
+let body = ApplyPermissionMemberReqBody::new(RequestedPermission::View)
+    .remark("I need to review the draft before Thursday's meeting.");
+let response = client.drive().permission_member
+    .apply(token, "docx", &body, &option).await?;
+match response.data.and_then(|data| data.applied) {
+    Some(true) => println!("Request submitted. Check access separately."),
+    Some(false) => println!("Request was not submitted."),
+    None => println!("The service did not report submission status."),
+}
+# Ok(())
+# }
+```
+
+Use `RequestedPermission::Edit` to request editing access. Submission alone
+does not grant access. The SDK never applies automatically after a failed
+read, retries the request or follows redirects. Each user can request access
+to the same document up to five times per day. Code `1063006` means the daily
+limit has been reached. Code `1063007` means the target does not accept the
+request.
+
 ## Secure labels
 
 Use `client.drive_v2().secure_labels()` with a user access token. Listing
