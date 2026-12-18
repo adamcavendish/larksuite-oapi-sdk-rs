@@ -225,6 +225,39 @@ before trying again to avoid duplicate transcription. Platform error
 `2091008` means the user has insufficient transcription quota. See
 [API errors](api-errors.md) for diagnostic and privacy details.
 
+## Requesting access to Minutes
+
+Use `client.minutes().minutes.apply_permission` to ask the owner for access
+to one recording. Pass its bare minute token and use the same identity that
+needs access. A user token requests access for that user. A tenant token,
+including one managed by the SDK, requests access for the app. Approval
+for one identity leaves the other identity's permissions unchanged. If both
+tokens are supplied, the SDK uses the user token.
+
+Both identities require `minutes:permission:apply`. Owner approval cannot
+add a missing OAuth scope. This example requests view access for a user.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+use larksuite_oapi_sdk_rs::service::minutes::RequestedPermission;
+
+# async fn example(client: &LarkClient, minute_token: &str, user_token: &str) -> Result<(), LarkError> {
+let option = RequestOption {
+    user_access_token: Some(user_token.into()),
+    ..Default::default()
+};
+client.minutes().minutes
+    .apply_permission(minute_token, RequestedPermission::View, &option)
+    .await?;
+# Ok(())
+# }
+```
+
+Choose `RequestedPermission::Edit` to request editing access. A successful
+`EmptyResp` confirms submission only. The owner still decides whether to
+grant access. A failed read never triggers an automatic application. Each explicit
+call sends one request without retries, redirects or identity changes.
+
 ## Reading personal storage usage
 
 Call `client.drive_v2().quota_details().get(user_id, &option)` with the

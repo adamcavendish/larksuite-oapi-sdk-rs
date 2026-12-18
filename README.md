@@ -150,6 +150,7 @@ requests connect directly. WebSocket connections use their separate connector.
 | Read or modify Mail conversations | [Mail user-mailbox threads](docs/mail-v1-threads.md) |
 | Find and download a ready file preview | [Drive media previews](docs/drive-media-preview.md) |
 | Ask a Drive owner for view or edit access | [Requesting access](docs/drive-files.md#requesting-access) |
+| Request Minutes access for a user or app | [Requesting access to Minutes](docs/drive-files.md#requesting-access-to-minutes) |
 | List and update Drive secure labels | [Secure labels](docs/drive-files.md#secure-labels) |
 | Resolve Drive object metadata by token | [Drive token lookup](docs/drive-token-lookup.md) |
 | Manage Unified KMS autonomous keys | [Unified KMS](docs/unified-kms.md) |
