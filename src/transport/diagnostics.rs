@@ -28,6 +28,7 @@ pub(crate) enum SensitiveResource {
     DriveSecureLabel(&'static str),
     MindnoteNodes,
     MinutesUpload,
+    MinutesPermissionApply,
     WhiteboardExport,
     TaskAgent,
     VcBotControl(&'static str),
@@ -482,6 +483,14 @@ impl SensitiveResource {
                 "/open-apis/drive/v2/files/:file_token/secure_label",
             ));
         }
+        if method == http::Method::POST
+            && let Some((token, "permissions/apply")) = route
+                .strip_prefix("minutes/v1/minutes/")
+                .and_then(|tail| tail.split_once('/'))
+            && !token.is_empty()
+        {
+            return Some(Self::MinutesPermissionApply);
+        }
         match route {
             "drive/v2/my_secure_labels" if method == http::Method::GET => {
                 return Some(Self::DriveSecureLabel(
@@ -617,6 +626,9 @@ impl SensitiveResource {
             Self::DriveQuota => Some("/open-apis/drive/v2/quota_details/:quota_detail_id"),
             Self::MindnoteNodes => Some("/open-apis/mindnote/v1/mindnotes/:mindnote_id/nodes"),
             Self::MinutesUpload => Some("/open-apis/minutes/v1/minutes/upload"),
+            Self::MinutesPermissionApply => {
+                Some("/open-apis/minutes/v1/minutes/:minute_token/permissions/apply")
+            }
             Self::WhiteboardExport => Some("/open-apis/board/v1/whiteboards/:whiteboard_id/export"),
             Self::CalendarFreeBusy(template)
             | Self::DriveSecureLabel(template)
@@ -654,6 +666,7 @@ impl SensitiveResource {
             Self::DriveSecureLabel(_) => "Drive secure label",
             Self::MindnoteNodes => "Mindnote nodes",
             Self::MinutesUpload => "Minutes upload",
+            Self::MinutesPermissionApply => "Minutes permission request",
             Self::WhiteboardExport => "Whiteboard export",
             Self::TaskAgent => "Task agent",
             Self::VcBotControl(_) => "VC bot meeting control",
@@ -700,6 +713,7 @@ impl SensitiveResource {
                 | Self::DrivePreview(_)
                 | Self::DriveVersionWrite(_)
                 | Self::MinutesUpload
+                | Self::MinutesPermissionApply
                 | Self::WhiteboardExport
                 | Self::SparkEnvVarList
                 | Self::SparkEnvVarSet

@@ -4,7 +4,10 @@ use crate::config::Config;
 use crate::constants::AccessTokenType;
 use crate::error::LarkError;
 use crate::req::RequestOption;
-use crate::service::common::{PageQuery, RestRequest, validate_path_id, validate_user_json};
+use crate::service::common::{
+    EmptyResp, PageQuery, RestRequest, is_unsafe_token_char, validate_path_id, validate_user_json,
+    validate_user_or_tenant_json,
+};
 
 // ── Domain types ──
 
@@ -54,6 +57,17 @@ pub struct TranscriptPhrase {
     pub speaker: Option<MinutesParticipant>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub words: Option<Vec<crate::JsonValue>>,
+}
+
+/// Access requested from the Minutes owner.
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "lowercase")]
+#[non_exhaustive]
+pub enum RequestedPermission {
+    /// Ask to view the Minutes.
+    View,
+    /// Ask to edit the Minutes.
+    Edit,
 }
 
 // ── Response wrappers ──
@@ -249,6 +263,39 @@ pub struct MinutesResource<'a> {
 }
 
 impl<'a> MinutesResource<'a> {
+    /// Ask the owner for access to a single Minutes recording.
+    ///
+    /// Supply a bare minute token and a user or tenant access token with
+    /// `minutes:permission:apply`. Approval applies to the requesting user
+    /// or, for a tenant token, to the app. Success only confirms submission.
+    /// The SDK sends the request once without retries or redirects.
+    pub async fn apply_permission(
+        &self,
+        minute_token: &str,
+        perm: RequestedPermission,
+        option: &RequestOption,
+    ) -> Result<EmptyResp, LarkError> {
+        validate_user_or_tenant_json(self.config, option)?;
+        validate_path_id("minute_token", minute_token)?;
+        if minute_token.chars().any(is_unsafe_token_char) {
+            return Err(LarkError::IllegalParam(
+                "expected a bare minute token".into(),
+            ));
+        }
+        RestRequest::new(
+            self.config,
+            http::Method::POST,
+            "/open-apis/minutes/v1/minutes/:minute_token/permissions/apply",
+            vec![AccessTokenType::User, AccessTokenType::Tenant],
+            option,
+        )
+        .path_param("minute_token", minute_token)
+        .json_body(&serde_json::json!({"perm": perm}))?
+        .without_replay()
+        .send_empty()
+        .await
+    }
+
     /// Generate Minutes from an audio or video file already stored in Drive.
     /// Requires a user access token with `minutes:minutes.upload:write`.
     ///

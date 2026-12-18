@@ -92,6 +92,8 @@ examples, features, and coverage.
   storage limits.
 - [Generate Minutes from a Drive file](drive-files.md#generate-minutes-from-a-drive-file)
   covers submitting audio or video for transcription and reading the result link.
+- [Requesting access to Minutes](drive-files.md#requesting-access-to-minutes)
+  explains how a user or app can ask for view or edit access.
 - [Whiteboard SVG export](whiteboard-export.md) covers retrieving vector
   graphics with user or tenant credentials.
 - [Mindnote nodes](mindnote-nodes.md) covers listing nodes, creating children

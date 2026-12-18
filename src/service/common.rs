@@ -110,6 +110,14 @@ pub(crate) fn validate_path_id(name: &str, value: &str) -> Result<(), LarkError>
     Ok(())
 }
 
+/// Bare resource tokens exclude path delimiters, escapes and invisible characters.
+pub(crate) fn is_unsafe_token_char(c: char) -> bool {
+    c.is_control()
+        || c.is_whitespace()
+        || matches!(c, '/' | '\\' | '?' | '#' | '%' | '\u{200b}'..='\u{200d}' |
+                    '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
+}
+
 pub(crate) trait QueryValue {
     fn set_query(self, req: &mut ApiReq, key: &str);
 }
