@@ -48,6 +48,13 @@ see the [Rust coding standards](../contributing/rust-coding-standards.md).
 
 ## Responses and diagnostics
 
+- **Route every SDK failure through `LarkError` with value-typed payloads.**
+  Extract foreign errors (`aioduct`, `serde_json`, `std::io`, `base64`, `ws`)
+  at crate boundaries instead of synthesizing `aioduct::Error::Other` or
+  matching `error.to_string()`, keep retry/dispatch control flow in
+  module-private `*Outcome` / `*Disposition` / `*Rejection` types, and never
+  add `Result` aliases. Check [error-architecture.md](error-architecture.md)
+  for the taxonomy map, boundary conversions, and review checklist.
 - **Exercise HTTP and platform failures independently.** Send HTTP 200 with
   a nonzero code and a valid JSON `data` value of the wrong type. Verify that
   [response decoding](../src/resp.rs) preserves the platform error. Check
