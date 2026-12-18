@@ -108,17 +108,67 @@ assert_eq!(
 
 ## Errors and diagnostics
 
-- Use `Option<T>` for expected absence and spell fallible SDK operations as
-  `Result<T, LarkError>`. Extend [LarkError](../src/error.rs) with structured
-  information when callers need a new recovery decision. Review exhaustive
-  matches before adding a variant.
-- Return `IllegalParam` for invalid input. For platform failures preserve
-  the numeric code and available diagnostic ID. Preserve underlying errors
-  through `thiserror` where safe. Follow the [sensitive request rules](../docs/api-errors.md#sensitive-requests)
-  when the original error could expose private data.
-- Handle invalid input, transport failures and malformed responses without
-  panicking. Reserve `unwrap` and `expect` for tests and justified invariants.
-  Explain any public panic condition in a `# Panics` section.
+- **Choose the return type by caller contract.** Return `Option<T>` for
+  expected absence when no reason is needed, `T` directly when an operation is
+  infallible by construction, and `Result<T, LarkError>` for fallible SDK
+  operations when callers must distinguish or recover from failures. Pure
+  offline Card JSON validators (`card::v1`, `card::v2`, `card::cardkit`),
+  secret-redacted SPI traits (`WebhookCredentialsProvider`), and low-level
+  custom WebSocket dialer callbacks keep their own documented error types.
+- **Spell `Result<T, Error>` directly.** Never define or re-export a local
+  alias for `Result`, including private aliases in public trait bounds.
+- **Keep `LarkError` value-typed (`Clone + Debug + PartialEq + Eq`).** Every
+  public error type in this crate (`LarkError`, `CodeError`, and public payload
+  sub-enums) derives `Debug`, `Clone`, `PartialEq`, `Eq`, and
+  `thiserror::Error`, and carries `#[non_exhaustive]`. Represent failures with
+  owned structured payloads rather than opaque `String` buckets, catch-all
+  `Other` wrappers, erased `Box<dyn std::error::Error>` aliases, or `Arc`
+  wrappers added solely to imitate `Clone`; callers avoiding clones borrow
+  `&LarkError`. Use `PartialEq` to keep the taxonomy honest: if two
+  semantically distinct failures compare equal, refine the structured taxonomy.
+- **Extract foreign errors at crate boundaries.** Convert dependency errors
+  (`aioduct::Error`, `serde_json::Error`, `std::io::Error`,
+  `base64::DecodeError`, `tokio_tungstenite`, `url`, `http`, crypto, and timer
+  errors) into SDK-owned value-typed payloads where they enter the crate so
+  third-party error types stay out of public error signatures and callers never
+  parse formatted error text or rely on `downcast_ref`.
+- **Preserve platform diagnostics and redaction contracts.** Return structured
+  input validation errors (`IllegalParam`) before I/O. For platform failures,
+  preserve the numeric code and available diagnostic ID (`log_id`). Follow the
+  [sensitive request rules](../docs/api-errors.md#sensitive-requests) on every
+  extracted error path so private IDs, tokens, bodies, and echoed server errors
+  never enter structured fields, `Debug`, or `Display`.
+- **Keep public subsystem sub-enums rare, self-contained, and payload-only.**
+  Introduce `pub enum <Subsystem>Error` only when a subsystem (1) owns a
+  self-contained domain or protocol boundary, (2) requires 5 or more distinct
+  structured variants (1–4 variant failures live directly on `LarkError`), and
+  (3) stays strictly payload-only—reachable through a `LarkError` variant and
+  accessor, never as a standalone `pub fn` return type outside documented local
+  validators or SPI traits—while following the same value-typed contract.
+- **Use the same error hierarchy internally, and separate control-flow
+  outcomes.** Internal fallible functions return `Result<T, LarkError>` (or
+  `Result<T, <PublicSubEnum>>` within a subsystem). Name module-private retry,
+  token-refresh, dispatch, or delivery-admission results `*Outcome`,
+  `*Disposition`, or `*Rejection`—never `*Error` and never
+  `impl std::error::Error`—embedding `LarkError` when carrying a failure. Only
+  when a foreign trait signature requires `std::error::Error`, keep a minimal
+  file-private adapter and convert it to a structured `LarkError` before
+  leaving that file.
+- **Use `thiserror` across non-test code.** Derive `thiserror::Error` instead
+  of hand-writing `Display` and `std::error::Error`.
+- **Handle failures without panicking.** Invalid input, transport failures, and
+  malformed responses return `Result` or `Option`. Reserve `unwrap` and
+  `expect` for tests and justified programmer invariants, and document any
+  public panic condition under `# Panics`.
+
+*Transitional note:* While existing modules converge onto the value-typed
+`LarkError` model, legacy foreign-error variants (`LarkError::Http`,
+`LarkError::Json`, `DPoPError::Serialize`), opaque `String` variants,
+hand-written `Display`/`Error` impls, and standalone legacy error types still
+exist in `src/error.rs` and adjacent modules. New error types, variants, and
+call sites must follow the value-typed rules above without adding new foreign
+error fields, synthesized `aioduct::Error::Other` wrappers, string-matching
+classifiers, or local `Result` aliases.
 
 ## Features and tests
 

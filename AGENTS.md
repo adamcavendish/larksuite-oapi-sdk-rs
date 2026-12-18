@@ -11,6 +11,9 @@ edition 2024, with the minimum version declared in [Cargo.toml](Cargo.toml).
 - Before changing code or reviewing a PR, check the relevant sections of
   [Defensive patterns](.agents/defensive-patterns.md). Each section names the
   failure to test and points to a local example.
+- Before adding, changing or reviewing error types, foreign-error boundary
+  conversions or failure-recovery control flow, read
+  [Error architecture](.agents/error-architecture.md).
 - Use standard Rust module discovery. **Never use `#[path]` in source or tests.**
   Extend the existing domain integration test when splitting it would require
   a path override.
