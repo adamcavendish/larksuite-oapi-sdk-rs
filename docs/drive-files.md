@@ -295,6 +295,42 @@ Platform code `2091005` indicates missing edit access and `2091008` indicates
 insufficient transcription or AI quota. See [API errors](api-errors.md)
 for the diagnostic information retained on failure.
 
+### Editing to-dos
+
+Use `edit_todos` with a user token that has `minutes:minutes:update` and edit
+access to the recording. Pass a single operation or mix operations in a
+nonempty slice. The SDK checks the entire slice before sending one request
+in the supplied order. It neither reads the list nor requests access.
+
+To look up existing IDs, use the [compatibility API](go-compatibility.md)
+with `GetMinutesV1MinutesByMinuteTokenArtifacts` and read
+`data.minute_todos[].todo_id`. Adding or updating a to-do requires nonblank
+plain text and an explicit completion status. To reopen an item, include
+its text and set `is_done` to `false`.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::service::minutes::TodoOperation;
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+
+# async fn edit(client: &LarkClient, minute_token: &str, user_token: &str) -> Result<(), LarkError> {
+let option = RequestOption {
+    user_access_token: Some(user_token.into()),
+    ..Default::default()
+};
+let edits = [
+    TodoOperation::Add { content: "Send the release notes", is_done: false },
+    TodoOperation::Update { todo_id: "99", content: "Review the draft", is_done: true },
+    TodoOperation::Delete { todo_id: "88" },
+];
+client.minutes().minutes.edit_todos(minute_token, &edits, &option).await?;
+# Ok(())
+# }
+```
+
+`EmptyResp` acknowledges the request as a whole. It gives no per-item
+counts or guarantee of atomicity. The SDK skips retries and redirects.
+After a timeout, check the current list before adding an item again.
+
 ## Reading personal storage usage
 
 Call `client.drive_v2().quota_details().get(user_id, &option)` with the

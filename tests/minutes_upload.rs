@@ -3,7 +3,9 @@ mod common;
 use common::{
     check, http_response, http_response_with_headers, mock_server_with_requests, success,
 };
-use larksuite_oapi_sdk_rs::service::minutes::{RequestedPermission, UploadMinutesRespData};
+use larksuite_oapi_sdk_rs::service::minutes::{
+    RequestedPermission, TodoOperation, UploadMinutesRespData,
+};
 use larksuite_oapi_sdk_rs::{
     AccessTokenType, ApiReq, LarkClient, LarkError, ReqBody, RequestOption,
 };
@@ -106,6 +108,14 @@ async fn assert_user_writes_rejected(sdk: &LarkClient, option: &RequestOption) {
             .replace_summary("obcn123", "Summary", option)
             .await
             .unwrap_err(),
+        minutes
+            .edit_todos(
+                "obcn123",
+                &[TodoOperation::Delete { todo_id: "42" }],
+                option,
+            )
+            .await
+            .unwrap_err(),
     ] {
         assert!(matches!(err, LarkError::IllegalParam(_)));
     }
@@ -167,6 +177,17 @@ async fn minutes_writes_reject_invalid_input_and_credential_overrides_before_io(
                 .unwrap_err(),
             minutes
                 .replace_summary(token, text, &user())
+                .await
+                .unwrap_err(),
+            minutes
+                .edit_todos(
+                    token,
+                    &[TodoOperation::Add {
+                        content: text,
+                        is_done: false,
+                    }],
+                    &user(),
+                )
                 .await
                 .unwrap_err(),
         ] {
@@ -627,31 +648,147 @@ async fn edits_send_only_the_selected_field_and_preserve_whitespace() {
 }
 
 #[tokio::test]
-async fn edits_never_replay_after_timeout_redirect_or_token_rejection() {
-    let (addr, server, requests) = mock_server_with_requests(vec![
-        http_response(504, ""),
-        http_response(504, ""),
-        http_response_with_headers(307, "Location: /unexpected-replay\r\n", ""),
-        http_response_with_headers(307, "Location: /unexpected-replay\r\n", ""),
-        http_response(200, r#"{"code":99991663,"msg":"expired"}"#),
-        http_response(200, r#"{"code":99991663,"msg":"expired"}"#),
-    ])
-    .await;
+async fn todo_edits_preserve_order_fields_and_explicit_false_in_one_request() {
+    let (addr, server, requests) =
+        mock_server_with_requests(vec![http_response(200, r#"{"code":0}"#)]).await;
+    let sdk = client(addr);
+    let operations = [
+        TodoOperation::Update {
+            todo_id: "099",
+            content: "重新核对",
+            is_done: false,
+        },
+        TodoOperation::Delete { todo_id: "88" },
+        TodoOperation::Add {
+            content: "  Send notes\n",
+            is_done: false,
+        },
+        TodoOperation::Update {
+            todo_id: "77",
+            content: "Reviewed",
+            is_done: true,
+        },
+    ];
+    let response = sdk
+        .minutes()
+        .minutes
+        .edit_todos("文", &operations, &user())
+        .await
+        .unwrap();
+    assert!(response.success());
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    check(
+        &requests[0],
+        "POST /open-apis/minutes/v1/minutes/%E6%96%87/todo",
+        "user",
+        Some(json!({"todo_items": [
+            {"operation":"update","todo_id":"099","content":"重新核对","is_done":false},
+            {"operation":"delete","todo_id":"88"},
+            {"operation":"add","content":"  Send notes\n","is_done":false},
+            {"operation":"update","todo_id":"77","content":"Reviewed","is_done":true}
+        ]})),
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn todo_edits_reject_empty_and_invalid_batches_before_sending_any_item() {
+    let (addr, server, requests) = mock_server_with_requests(vec![success(json!({}))]).await;
     let sdk = client(addr);
     let minutes = sdk.minutes().minutes;
     let option = user();
-    let title = || minutes.update_topic("obcn123", "Title", &option);
-    let summary = || minutes.replace_summary("obcn123", "Summary", &option);
-    for err in [title().await.unwrap_err(), summary().await.unwrap_err()] {
+    assert!(matches!(
+        minutes.edit_todos("obcn123", &[], &option).await,
+        Err(LarkError::IllegalParam(_))
+    ));
+    let first = TodoOperation::Add {
+        content: "private-first",
+        is_done: false,
+    };
+    for (invalid, field) in [
+        (
+            TodoOperation::Add {
+                content: "　",
+                is_done: true,
+            },
+            "content",
+        ),
+        (
+            TodoOperation::Update {
+                todo_id: "private-id",
+                content: "\n",
+                is_done: false,
+            },
+            "content",
+        ),
+        (
+            TodoOperation::Update {
+                todo_id: "",
+                content: "private-text",
+                is_done: true,
+            },
+            "todo_id",
+        ),
+        (TodoOperation::Delete { todo_id: " \t" }, "todo_id"),
+    ] {
+        let err = minutes
+            .edit_todos("private-token", &[first, invalid], &option)
+            .await
+            .unwrap_err();
+        assert!(!format!("{err} {err:?}").contains("private-"));
+        assert!(
+            matches!(err, LarkError::IllegalParam(msg) if msg.contains(&format!("todo_items[1].{field}")))
+        );
+    }
+    assert!(requests.lock().unwrap().is_empty());
+    server.abort();
+}
+
+#[tokio::test]
+async fn edits_never_replay_after_timeout_redirect_or_token_rejection() {
+    let responses = [
+        http_response(504, ""),
+        http_response_with_headers(307, "Location: /unexpected-replay\r\n", ""),
+        http_response(200, r#"{"code":99991663,"msg":"expired"}"#),
+    ]
+    .into_iter()
+    .flat_map(|response| std::iter::repeat_n(response, 3))
+    .collect();
+    let (addr, server, requests) = mock_server_with_requests(responses).await;
+    let sdk = client(addr);
+    let minutes = sdk.minutes().minutes;
+    let option = user();
+    let edit_errors = async || {
+        let operations = [TodoOperation::Add {
+            content: "Review",
+            is_done: false,
+        }];
+        [
+            minutes
+                .update_topic("obcn123", "Title", &option)
+                .await
+                .unwrap_err(),
+            minutes
+                .replace_summary("obcn123", "Summary", &option)
+                .await
+                .unwrap_err(),
+            minutes
+                .edit_todos("obcn123", &operations, &option)
+                .await
+                .unwrap_err(),
+        ]
+    };
+    for err in edit_errors().await {
         assert!(matches!(err, LarkError::ServerTimeout(_)));
     }
-    for err in [title().await.unwrap_err(), summary().await.unwrap_err()] {
+    for err in edit_errors().await {
         assert!(matches!(err, LarkError::Http(aioduct::Error::Status(code)) if code == 307));
     }
-    for err in [title().await.unwrap_err(), summary().await.unwrap_err()] {
+    for err in edit_errors().await {
         assert!(matches!(err, LarkError::Api(e) if e.code == 99991663));
     }
-    assert_eq!(requests.lock().unwrap().len(), 6);
+    assert_eq!(requests.lock().unwrap().len(), 9);
     server.abort();
 }
 
@@ -670,8 +807,10 @@ async fn edits_redact_typed_and_raw_content_and_keep_platform_diagnostics() {
     let (addr, server, requests) = mock_server_with_requests(vec![
         rejected(403, 2091005),
         rejected(200, 2091008),
+        rejected(403, 2091005),
         rejected(200, 2091005),
         rejected(403, 2091008),
+        rejected(200, 2091008),
         rejected(429, 2091008),
         http_response(200, "private-invalid"),
         http_response(200, r#"{"code":123,"msg":"read-error"}"#),
@@ -696,6 +835,18 @@ async fn edits_redact_typed_and_raw_content_and_keep_platform_diagnostics() {
     };
     check_error(title().await.unwrap_err(), 2091005);
     check_error(summary().await.unwrap_err(), 2091008);
+    let operations = [TodoOperation::Update {
+        todo_id: "private-id",
+        content: "private-content",
+        is_done: false,
+    }];
+    check_error(
+        minutes
+            .edit_todos("private-token", &operations, &option)
+            .await
+            .unwrap_err(),
+        2091005,
+    );
     for (method, path, code) in [
         (
             http::Method::PATCH,
@@ -705,6 +856,11 @@ async fn edits_redact_typed_and_raw_content_and_keep_platform_diagnostics() {
         (
             http::Method::PUT,
             "/gateway/open-apis/minutes/v1/minutes/private-extra/%2e%2e/open-apis/summary?x=private-query",
+            2091008,
+        ),
+        (
+            http::Method::POST,
+            "/gateway/open-apis/minutes/v1/minutes/./private-extra/%2e%2e/private-token/todo/?x=private-query",
             2091008,
         ),
     ] {
@@ -727,12 +883,13 @@ async fn edits_redact_typed_and_raw_content_and_keep_platform_diagnostics() {
     drop(guard);
     let err = minutes.get("obcn123", None, &option).await.unwrap_err();
     assert!(matches!(err, LarkError::Api(e) if e.msg == "read-error"));
-    assert_eq!(requests.lock().unwrap().len(), 7);
+    assert_eq!(requests.lock().unwrap().len(), 9);
     let captured = LOGS.lock().unwrap();
     let logs = String::from_utf8_lossy(&captured);
     assert!(logs.contains("method=PATCH"));
     assert!(logs.contains("method=PUT"));
     assert!(logs.contains("/open-apis/minutes/v1/minutes/:minute_token/summary"));
+    assert!(logs.contains("/open-apis/minutes/v1/minutes/:minute_token/todo"));
     assert!(!logs.contains("private-"));
     server.abort();
 }
