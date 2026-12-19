@@ -43,8 +43,9 @@ Contact user searches, [IM message lists and batch reads](im-chat-and-feed-group
 [Drive access requests](drive-files.md#requesting-access),
 [secure label lists and updates](drive-files.md#secure-labels),
 Drive quota details, file title updates, new comments, Mindnote node reads and edits,
-[Minutes uploads](drive-files.md#generate-minutes-from-a-drive-file)
-and [access requests](drive-files.md#requesting-access-to-minutes),
+[Minutes uploads](drive-files.md#generate-minutes-from-a-drive-file),
+[access requests](drive-files.md#requesting-access-to-minutes) and
+[title and summary edits](drive-files.md#editing-minutes),
 [whiteboard exports](whiteboard-export.md),
 [VC bot invitations and meeting termination](vc-bots.md#inviting-participants-and-ending-a-meeting),
 [Spark role reads](spark-apps.md#read-application-roles)

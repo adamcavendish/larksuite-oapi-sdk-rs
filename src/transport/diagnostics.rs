@@ -29,6 +29,7 @@ pub(crate) enum SensitiveResource {
     MindnoteNodes,
     MinutesUpload,
     MinutesPermissionApply,
+    MinutesEdit(&'static str),
     WhiteboardExport,
     TaskAgent,
     VcBotControl(&'static str),
@@ -458,6 +459,31 @@ impl SensitiveResource {
         {
             return Some(Self::DrivePermissionApply);
         }
+        // Match the full prefix so a token named "open-apis" stays in the ID slot.
+        if let Some((_, tail)) = path
+            .trim_end_matches('/')
+            .rsplit_once("/open-apis/minutes/v1/minutes/")
+        {
+            let (token, action) = tail.split_once('/').unwrap_or((tail, ""));
+            if !token.is_empty() {
+                match (method, action) {
+                    (&http::Method::PATCH, "") => {
+                        return Some(Self::MinutesEdit(
+                            "/open-apis/minutes/v1/minutes/:minute_token",
+                        ));
+                    }
+                    (&http::Method::PUT, "summary") => {
+                        return Some(Self::MinutesEdit(
+                            "/open-apis/minutes/v1/minutes/:minute_token/summary",
+                        ));
+                    }
+                    (&http::Method::POST, "permissions/apply") => {
+                        return Some(Self::MinutesPermissionApply);
+                    }
+                    _ => {}
+                }
+            }
+        }
         let (_, raw_route) = path.rsplit_once("/open-apis/")?;
         let route = raw_route.trim_end_matches('/');
         if method == http::Method::POST
@@ -482,14 +508,6 @@ impl SensitiveResource {
             return Some(Self::DriveSecureLabel(
                 "/open-apis/drive/v2/files/:file_token/secure_label",
             ));
-        }
-        if method == http::Method::POST
-            && let Some((token, "permissions/apply")) = route
-                .strip_prefix("minutes/v1/minutes/")
-                .and_then(|tail| tail.split_once('/'))
-            && !token.is_empty()
-        {
-            return Some(Self::MinutesPermissionApply);
         }
         match route {
             "drive/v2/my_secure_labels" if method == http::Method::GET => {
@@ -634,6 +652,7 @@ impl SensitiveResource {
             | Self::DriveSecureLabel(template)
             | Self::DrivePreview(template)
             | Self::DriveVersionWrite(template)
+            | Self::MinutesEdit(template)
             | Self::ImRead(template)
             | Self::ImFeed(template)
             | Self::VcBotControl(template)
@@ -667,6 +686,7 @@ impl SensitiveResource {
             Self::MindnoteNodes => "Mindnote nodes",
             Self::MinutesUpload => "Minutes upload",
             Self::MinutesPermissionApply => "Minutes permission request",
+            Self::MinutesEdit(_) => "Minutes edit",
             Self::WhiteboardExport => "Whiteboard export",
             Self::TaskAgent => "Task agent",
             Self::VcBotControl(_) => "VC bot meeting control",
@@ -714,6 +734,7 @@ impl SensitiveResource {
                 | Self::DriveVersionWrite(_)
                 | Self::MinutesUpload
                 | Self::MinutesPermissionApply
+                | Self::MinutesEdit(_)
                 | Self::WhiteboardExport
                 | Self::SparkEnvVarList
                 | Self::SparkEnvVarSet

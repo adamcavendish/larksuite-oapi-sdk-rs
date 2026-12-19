@@ -94,6 +94,8 @@ examples, features, and coverage.
   covers submitting audio or video for transcription and reading the result link.
 - [Requesting access to Minutes](drive-files.md#requesting-access-to-minutes)
   explains how a user or app can ask for view or edit access.
+- [Editing Minutes](drive-files.md#editing-minutes) shows how to change a title
+  and replace an AI summary with a user token.
 - [Whiteboard SVG export](whiteboard-export.md) covers retrieving vector
   graphics with user or tenant credentials.
 - [Mindnote nodes](mindnote-nodes.md) covers listing nodes, creating children

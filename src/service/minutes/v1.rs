@@ -262,6 +262,16 @@ pub struct MinutesResource<'a> {
     config: &'a Config,
 }
 
+fn validate_minute_token(minute_token: &str) -> Result<(), LarkError> {
+    validate_path_id("minute_token", minute_token)?;
+    if minute_token.chars().any(is_unsafe_token_char) {
+        return Err(LarkError::IllegalParam(
+            "expected a bare minute token".into(),
+        ));
+    }
+    Ok(())
+}
+
 impl<'a> MinutesResource<'a> {
     /// Ask the owner for access to a single Minutes recording.
     ///
@@ -276,12 +286,7 @@ impl<'a> MinutesResource<'a> {
         option: &RequestOption,
     ) -> Result<EmptyResp, LarkError> {
         validate_user_or_tenant_json(self.config, option)?;
-        validate_path_id("minute_token", minute_token)?;
-        if minute_token.chars().any(is_unsafe_token_char) {
-            return Err(LarkError::IllegalParam(
-                "expected a bare minute token".into(),
-            ));
-        }
+        validate_minute_token(minute_token)?;
         RestRequest::new(
             self.config,
             http::Method::POST,
@@ -291,6 +296,80 @@ impl<'a> MinutesResource<'a> {
         )
         .path_param("minute_token", minute_token)
         .json_body(&serde_json::json!({"perm": perm}))?
+        .without_replay()
+        .send_empty()
+        .await
+    }
+
+    /// Change the title of one Minutes recording.
+    ///
+    /// Requires a user token with `minutes:minutes:update` and edit access.
+    /// Supply a bare minute token and a nonblank title. The SDK sends the
+    /// original text once, without retries, redirects or permission requests.
+    /// Platform error `2091005` indicates missing edit access.
+    pub async fn update_topic(
+        &self,
+        minute_token: &str,
+        topic: &str,
+        option: &RequestOption,
+    ) -> Result<EmptyResp, LarkError> {
+        validate_user_json(self.config, option)?;
+        validate_minute_token(minute_token)?;
+        if topic.trim().is_empty() {
+            return Err(LarkError::IllegalParam("topic must not be blank".into()));
+        }
+
+        #[derive(Serialize)]
+        struct UpdateTopic<'a> {
+            topic: &'a str,
+        }
+
+        RestRequest::new(
+            self.config,
+            http::Method::PATCH,
+            "/open-apis/minutes/v1/minutes/:minute_token",
+            vec![AccessTokenType::User],
+            option,
+        )
+        .path_param("minute_token", minute_token)
+        .json_body(&UpdateTopic { topic })?
+        .without_replay()
+        .send_empty()
+        .await
+    }
+
+    /// Overwrite the entire AI summary of one Minutes recording.
+    ///
+    /// Requires a user token with `minutes:minutes:update` and edit access.
+    /// Supply a bare minute token and nonblank text. The SDK preserves Markdown
+    /// whitespace and sends one write without a prior read, permission request,
+    /// retry or redirect. Platform error `2091008` indicates insufficient quota.
+    pub async fn replace_summary(
+        &self,
+        minute_token: &str,
+        summary: &str,
+        option: &RequestOption,
+    ) -> Result<EmptyResp, LarkError> {
+        validate_user_json(self.config, option)?;
+        validate_minute_token(minute_token)?;
+        if summary.trim().is_empty() {
+            return Err(LarkError::IllegalParam("summary must not be blank".into()));
+        }
+
+        #[derive(Serialize)]
+        struct ReplaceSummary<'a> {
+            summary: &'a str,
+        }
+
+        RestRequest::new(
+            self.config,
+            http::Method::PUT,
+            "/open-apis/minutes/v1/minutes/:minute_token/summary",
+            vec![AccessTokenType::User],
+            option,
+        )
+        .path_param("minute_token", minute_token)
+        .json_body(&ReplaceSummary { summary })?
         .without_replay()
         .send_empty()
         .await
