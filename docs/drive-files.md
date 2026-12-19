@@ -258,6 +258,43 @@ Choose `RequestedPermission::Edit` to request editing access. A successful
 grant access. A failed read never triggers an automatic application. Each explicit
 call sends one request without retries, redirects or identity changes.
 
+## Editing Minutes
+
+Use a user token with `minutes:minutes:update` and edit access to the
+recording. An app's approved access does not grant that user permission.
+Pass the bare minute token and nonblank text. The SDK preserves the original
+text, including Markdown indentation and trailing newlines.
+
+**`replace_summary` overwrites the entire AI summary.** If you need the
+current text, read it first with the [compatibility API](go-compatibility.md)
+using `GetMinutesV1MinutesByMinuteTokenArtifacts` and the `minute_token`
+path parameter. The response's `data.summary` contains the summary when
+available. Neither edit reads the recording or requests access automatically.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+
+# async fn edit(client: &LarkClient, minute_token: &str, user_token: &str) -> Result<(), LarkError> {
+let option = RequestOption {
+    user_access_token: Some(user_token.into()),
+    ..Default::default()
+};
+let minutes = client.minutes().minutes;
+minutes.update_topic(minute_token, "Release review", &option).await?;
+
+let summary = "## Decisions\n\n- Publish the release notes on Friday.\n";
+minutes.replace_summary(minute_token, summary, &option).await?;
+# Ok(())
+# }
+```
+
+These are independent writes. A failed summary replacement leaves a successful
+title change in place. Each call makes one attempt without redirects or
+retries. After a timeout, check the current content before writing again.
+Platform code `2091005` indicates missing edit access and `2091008` indicates
+insufficient transcription or AI quota. See [API errors](api-errors.md)
+for the diagnostic information retained on failure.
+
 ## Reading personal storage usage
 
 Call `client.drive_v2().quota_details().get(user_id, &option)` with the
