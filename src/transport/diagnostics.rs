@@ -477,6 +477,11 @@ impl SensitiveResource {
                             "/open-apis/minutes/v1/minutes/:minute_token/summary",
                         ));
                     }
+                    (&http::Method::POST, "todo") => {
+                        return Some(Self::MinutesEdit(
+                            "/open-apis/minutes/v1/minutes/:minute_token/todo",
+                        ));
+                    }
                     (&http::Method::POST, "permissions/apply") => {
                         return Some(Self::MinutesPermissionApply);
                     }

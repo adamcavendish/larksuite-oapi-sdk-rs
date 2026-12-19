@@ -70,6 +70,55 @@ pub enum RequestedPermission {
     Edit,
 }
 
+/// One change to the to-do list of a Minutes recording.
+#[derive(Clone, Copy, Serialize)]
+#[serde(tag = "operation", rename_all = "lowercase")]
+#[non_exhaustive]
+pub enum TodoOperation<'a> {
+    /// Add a new to-do.
+    Add {
+        /// Nonblank plain text.
+        content: &'a str,
+        /// Whether the new to-do is already complete.
+        is_done: bool,
+    },
+    /// Replace both the text and completion status of an existing to-do.
+    Update {
+        /// ID from the recording's `minute_todos` list.
+        todo_id: &'a str,
+        /// Nonblank replacement text.
+        content: &'a str,
+        /// Whether the to-do is now complete.
+        is_done: bool,
+    },
+    /// Remove an existing to-do.
+    Delete {
+        /// ID from the recording's `minute_todos` list.
+        todo_id: &'a str,
+    },
+}
+
+impl TodoOperation<'_> {
+    fn validate(&self, index: usize) -> Result<(), LarkError> {
+        let field = match self {
+            Self::Add { content, .. } | Self::Update { content, .. }
+                if content.trim().is_empty() =>
+            {
+                "content"
+            }
+            Self::Update { todo_id, .. } | Self::Delete { todo_id }
+                if todo_id.trim().is_empty() =>
+            {
+                "todo_id"
+            }
+            _ => return Ok(()),
+        };
+        Err(LarkError::IllegalParam(format!(
+            "todo_items[{index}].{field} must not be blank"
+        )))
+    }
+}
+
 // ── Response wrappers ──
 
 /// Result of submitting an existing Drive file for transcription.
@@ -370,6 +419,51 @@ impl<'a> MinutesResource<'a> {
         )
         .path_param("minute_token", minute_token)
         .json_body(&ReplaceSummary { summary })?
+        .without_replay()
+        .send_empty()
+        .await
+    }
+
+    /// Submit one or more to-do edits in the supplied order.
+    ///
+    /// Requires a user token with `minutes:minutes:update` and edit access.
+    /// Validates the entire batch before sending one request without retries,
+    /// redirects or preliminary reads. Success acknowledges the request and
+    /// provides no per-item results. After a timeout, check the recording
+    /// before resubmitting to avoid adding duplicate to-dos.
+    pub async fn edit_todos(
+        &self,
+        minute_token: &str,
+        operations: &[TodoOperation<'_>],
+        option: &RequestOption,
+    ) -> Result<EmptyResp, LarkError> {
+        validate_user_json(self.config, option)?;
+        validate_minute_token(minute_token)?;
+        if operations.is_empty() {
+            return Err(LarkError::IllegalParam(
+                "todo_items must not be empty".into(),
+            ));
+        }
+        for (index, operation) in operations.iter().enumerate() {
+            operation.validate(index)?;
+        }
+
+        #[derive(Serialize)]
+        struct EditTodos<'a> {
+            todo_items: &'a [TodoOperation<'a>],
+        }
+
+        RestRequest::new(
+            self.config,
+            http::Method::POST,
+            "/open-apis/minutes/v1/minutes/:minute_token/todo",
+            vec![AccessTokenType::User],
+            option,
+        )
+        .path_param("minute_token", minute_token)
+        .json_body(&EditTodos {
+            todo_items: operations,
+        })?
         .without_replay()
         .send_empty()
         .await
