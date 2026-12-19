@@ -13,6 +13,7 @@ pub(crate) enum SensitiveResource {
     CalendarFreeBusy(&'static str),
     ContactUserSearch,
     ImChatMemberList,
+    ImRead(&'static str),
     ImFeed(&'static str),
     OkrComment(&'static str),
     UserProfiles,
@@ -487,6 +488,15 @@ impl SensitiveResource {
                     "/open-apis/drive/v2/my_secure_labels",
                 ));
             }
+            "im/v1/messages" if method == http::Method::GET => {
+                return Some(Self::ImRead("/open-apis/im/v1/messages"));
+            }
+            "im/v1/messages/mget" if method == http::Method::GET => {
+                return Some(Self::ImRead("/open-apis/im/v1/messages/mget"));
+            }
+            "im/v1/chats/batch_query" if method == http::Method::POST => {
+                return Some(Self::ImRead("/open-apis/im/v1/chats/batch_query"));
+            }
             "im/v1/flags" if matches!(*method, http::Method::GET | http::Method::POST) => {
                 return Some(Self::ImFeed("/open-apis/im/v1/flags"));
             }
@@ -612,6 +622,7 @@ impl SensitiveResource {
             | Self::DriveSecureLabel(template)
             | Self::DrivePreview(template)
             | Self::DriveVersionWrite(template)
+            | Self::ImRead(template)
             | Self::ImFeed(template)
             | Self::VcBotControl(template)
             | Self::OkrComment(template)
@@ -628,6 +639,7 @@ impl SensitiveResource {
             Self::CalendarFreeBusy(_) => "Calendar scheduling",
             Self::ContactUserSearch => "Contact user search",
             Self::ImChatMemberList => "IM chat member list",
+            Self::ImRead(_) => "IM read",
             Self::ImFeed(_) => "IM feed",
             Self::OkrComment(_) => "OKR comment",
             Self::UserProfiles => "User profiles",
@@ -680,6 +692,7 @@ impl SensitiveResource {
                 | Self::SparkRoleAdd
                 | Self::SparkRoleRemove
                 | Self::SparkUserRoles
+                | Self::ImRead(_)
                 | Self::VcBotControl(_)
                 | Self::OkrComment(_)
                 | Self::DrivePermissionApply
