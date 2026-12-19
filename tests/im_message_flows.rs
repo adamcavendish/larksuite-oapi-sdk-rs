@@ -1,6 +1,10 @@
 mod common;
 
-use common::{http_response, http_response_with_headers, mock_server_with_requests};
+use std::sync::Mutex;
+
+use common::{
+    check, http_response, http_response_with_headers, mock_server_with_requests, success,
+};
 
 use larksuite_oapi_sdk_rs::card::v1::{Card, CardDocument, Div, Element, Header, Text};
 use larksuite_oapi_sdk_rs::card::v2::{
@@ -9,10 +13,13 @@ use larksuite_oapi_sdk_rs::card::v2::{
 };
 use larksuite_oapi_sdk_rs::req::RequestOption;
 use larksuite_oapi_sdk_rs::service::im::v1::{
-    CreateMessageReqBody, MessageType, PatchMessageReqBody, ReplyMessageReqBody,
-    UpdateMessageReqBody,
+    BatchQueryChatReqBody, CreateMessageReqBody, ListMessageQuery, MessageType, MgetMessageQuery,
+    PatchMessageReqBody, ReplyMessageReqBody, UpdateMessageReqBody,
 };
-use larksuite_oapi_sdk_rs::{LarkClient, LarkError};
+use larksuite_oapi_sdk_rs::{AccessTokenType, ApiReq, LarkClient, LarkError};
+use serde_json::json;
+use tracing_subscriber::fmt::MakeWriter;
+
 fn div(content: impl Into<String>) -> Element {
     Element::Div(Div::new(Text::lark_md(content)))
 }
@@ -276,4 +283,386 @@ async fn reply_card_then_patch_uses_typed_im_methods() {
     assert!(request_dump.contains(r#""msg_type":"interactive"#));
     assert!(request_dump.contains("Working"));
     assert!(request_dump.contains("Done"));
+}
+
+fn batch_user() -> RequestOption {
+    RequestOption {
+        user_access_token: Some("batch-user".into()),
+        ..Default::default()
+    }
+}
+
+fn batch_tenant() -> RequestOption {
+    RequestOption {
+        tenant_access_token: Some("batch-tenant".into()),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn mget_repeats_ids_and_keeps_partial_results_and_sender_metadata() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({"items":[
+            {"message_id":"om_z", "sender":{
+                "sender_type":"app", "id":"cli_bot", "open_bot_id":"ou_bot",
+                "sender_name":"Helper", "sender_i18n_names":{"fr_fr":"Aide","zh_cn":"助手"}
+            }, "body":{"content":"raw card"}},
+            {"message_id":"om_a+/%", "sender":{"sender_type":"user","id":"ou_a"}}
+        ]})),
+        success(json!({"items":[]})),
+    ])
+    .await;
+    let client = client_for(addr);
+    let messages = client.im().message;
+    let query = MgetMessageQuery::new(["om_a+/%", "om_missing", "om_z", "om_z"])
+        .unwrap()
+        .with_sender_name(true)
+        .raw_card_content(true);
+    let items = messages
+        .mget(&query, &batch_user())
+        .await
+        .unwrap()
+        .data
+        .unwrap()
+        .items
+        .unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0].message_id.as_deref(), Some("om_z"));
+    assert_eq!(
+        items[0].body.as_ref().unwrap().content.as_deref(),
+        Some("raw card")
+    );
+    let bot = items[0].sender.as_ref().unwrap();
+    assert_eq!(bot.id.as_deref(), Some("cli_bot"));
+    assert_eq!(bot.open_bot_id.as_deref(), Some("ou_bot"));
+    assert_eq!(bot.sender_name.as_deref(), Some("Helper"));
+    assert_eq!(bot.sender_i18n_names.as_ref().unwrap()["fr_fr"], "Aide");
+    assert!(items[1].sender.as_ref().unwrap().sender_name.is_none());
+    let one = MgetMessageQuery::new(["om_one"]).unwrap();
+    let empty = messages
+        .mget(&one, &batch_tenant())
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    assert!(empty.items.unwrap().is_empty());
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    check(
+        &requests[0],
+        concat!(
+            "GET /open-apis/im/v1/messages/mget?card_msg_content_type=raw_card_content",
+            "&message_ids=om_a%2B%2F%25&message_ids=om_missing&message_ids=om_z&message_ids=om_z&with_sender_name=true"
+        ),
+        "batch-user",
+        None,
+    );
+    check(
+        &requests[1],
+        "GET /open-apis/im/v1/messages/mget?message_ids=om_one",
+        "batch-tenant",
+        None,
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn chat_batch_preserves_input_and_response_order_and_retries_gateway_timeout() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        http_response(504, "timeout"),
+        success(json!({"items":[
+            {"chat_id":"oc_a","chat_mode":"group","name":"Team","owner_id":"ou_owner"},
+            {"chat_id":"oc_z","chat_mode":"p2p"}
+        ]})),
+        success(json!({})),
+    ])
+    .await;
+    let client = client_for(addr);
+    let chat = client.im().chat;
+    let body = BatchQueryChatReqBody::new(["oc_z", "oc_missing", "oc_a", "oc_z"]).unwrap();
+    let items = chat
+        .batch_query(&body, &batch_tenant())
+        .await
+        .unwrap()
+        .data
+        .unwrap()
+        .items
+        .unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0].chat_id.as_deref(), Some("oc_a"));
+    assert_eq!(items[0].name.as_deref(), Some("Team"));
+    assert_eq!(items[0].owner_id.as_deref(), Some("ou_owner"));
+    assert_eq!(items[1].chat_mode.as_deref(), Some("p2p"));
+    let one = BatchQueryChatReqBody::new(["oc_one"]).unwrap();
+    let empty = chat
+        .batch_query(&one, &batch_user())
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    assert!(empty.items.is_none());
+    let target = "POST /open-apis/im/v1/chats/batch_query?user_id_type=open_id";
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    for request in &requests[..2] {
+        check(
+            request,
+            target,
+            "batch-tenant",
+            Some(json!({"chat_ids":["oc_z","oc_missing","oc_a","oc_z"]})),
+        );
+    }
+    check(
+        &requests[2],
+        target,
+        "batch-user",
+        Some(json!({"chat_ids":["oc_one"]})),
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn full_batches_use_one_managed_token_and_one_request_each() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        http_response(
+            200,
+            r#"{"code":0,"tenant_access_token":"managed","expire":7200}"#,
+        ),
+        success(json!({"items":[]})),
+        success(json!({"items":[]})),
+    ])
+    .await;
+    let client = LarkClient::builder("app", "secret")
+        .base_url(format!("http://{addr}"))
+        .build()
+        .unwrap();
+    let im = client.im();
+    let option = RequestOption::default();
+    let query = MgetMessageQuery::new((0..50).map(|i| format!("om_{i}")))
+        .unwrap()
+        .with_sender_name(false);
+    let body = BatchQueryChatReqBody::new((0..50).map(|i| format!("oc_{i}"))).unwrap();
+    im.message.mget(&query, &option).await.unwrap();
+    im.chat.batch_query(&body, &option).await.unwrap();
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    assert!(requests[0].starts_with("POST /open-apis/auth/v3/tenant_access_token/internal "));
+    assert_eq!(requests[1].matches("message_ids=").count(), 50);
+    assert!(requests[1].contains("&with_sender_name=false "));
+    assert!(requests[1].contains("authorization: Bearer managed"));
+    let ids: Vec<_> = (0..50).map(|i| format!("oc_{i}")).collect();
+    check(
+        &requests[2],
+        "POST /open-apis/im/v1/chats/batch_query?user_id_type=open_id",
+        "managed",
+        Some(json!({"chat_ids":ids})),
+    );
+    server.abort();
+}
+
+#[test]
+fn batch_queries_validate_every_id_and_count_duplicates() {
+    for ids in [
+        vec![],
+        vec!["om_1"; 51],
+        vec!["om_1", " "],
+        vec!["om_"],
+        vec!["oc_wrong"],
+    ] {
+        assert!(matches!(
+            MgetMessageQuery::new(ids),
+            Err(LarkError::IllegalParam(_))
+        ));
+    }
+    for ids in [
+        vec![],
+        vec!["oc_1"; 51],
+        vec!["oc_1", ""],
+        vec!["oc_"],
+        vec!["om_wrong"],
+    ] {
+        assert!(matches!(
+            BatchQueryChatReqBody::new(ids),
+            Err(LarkError::IllegalParam(_))
+        ));
+    }
+}
+
+#[tokio::test]
+async fn batch_reads_reject_invalid_credentials_and_download_mode_before_io() {
+    let (addr, server, requests) = mock_server_with_requests(vec![success(json!({}))]).await;
+    let client = client_for(addr);
+    let mut headers = http::HeaderMap::new();
+    headers.insert("Authorization", "Bearer override".parse().unwrap());
+    let overridden = LarkClient::builder("app", "secret")
+        .base_url(format!("http://{addr}"))
+        .default_headers(headers.clone())
+        .build()
+        .unwrap();
+    let query = MgetMessageQuery::new(["om_one"]).unwrap();
+    let body = BatchQueryChatReqBody::new(["oc_one"]).unwrap();
+    for (sdk, option) in [
+        (&client, RequestOption::default()),
+        (
+            &client,
+            RequestOption {
+                user_access_token: Some(" ".into()),
+                ..batch_tenant()
+            },
+        ),
+        (
+            &client,
+            RequestOption {
+                file_download: true,
+                ..batch_user()
+            },
+        ),
+        (
+            &client,
+            RequestOption {
+                headers: Some(headers),
+                ..batch_tenant()
+            },
+        ),
+        (&overridden, batch_user()),
+    ] {
+        assert!(matches!(
+            sdk.im().message.mget(&query, &option).await,
+            Err(LarkError::IllegalParam(_))
+        ));
+        assert!(matches!(
+            sdk.im().chat.batch_query(&body, &option).await,
+            Err(LarkError::IllegalParam(_))
+        ));
+    }
+    assert!(requests.lock().unwrap().is_empty());
+    server.abort();
+}
+
+#[tokio::test]
+async fn message_list_options_are_opt_in() {
+    let (addr, server, requests) =
+        mock_server_with_requests(vec![success(json!({})), success(json!({}))]).await;
+    let client = client_for(addr);
+    let messages = client.im().message;
+    let query = ListMessageQuery::new("chat", "oc_chat");
+    messages.list_by_query(&query, &batch_user()).await.unwrap();
+    messages
+        .list_by_query(
+            &query.with_sender_name(true).raw_card_content(true),
+            &batch_user(),
+        )
+        .await
+        .unwrap();
+    let requests = requests.lock().unwrap();
+    check(
+        &requests[0],
+        "GET /open-apis/im/v1/messages?container_id=oc_chat&container_id_type=chat",
+        "batch-user",
+        None,
+    );
+    check(
+        &requests[1],
+        "GET /open-apis/im/v1/messages?card_msg_content_type=raw_card_content&container_id=oc_chat&container_id_type=chat&with_sender_name=true",
+        "batch-user",
+        None,
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn batch_diagnostics_hide_ids_and_bodies_for_typed_and_raw_reads() {
+    static LOGS: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+    let _guard = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(|| LOGS.make_writer())
+            .finish(),
+    );
+    let private =
+        success(json!({"items":[{"message_id":"om_private-message","name":"private-chat"}]}));
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        http_response_with_headers(
+            200,
+            "Content-Type: application/json\r\nX-Request-Id: safe-id\r\n",
+            r#"{"code":9499,"msg":"private-echo","data":"private-bad"}"#,
+        ),
+        http_response_with_headers(
+            429,
+            "Content-Type: application/json\r\nX-Request-Id: safe-id\r\n",
+            r#"{"code":99991400,"msg":"private-limit"}"#,
+        ),
+        success(json!({"items":"private-invalid"})),
+        private.clone(),
+        private.clone(),
+        private,
+        success(json!({"items":[]})),
+    ])
+    .await;
+    let client = LarkClient::builder("app", "secret")
+        .base_url(format!("http://{addr}"))
+        .log_req_at_debug()
+        .build()
+        .unwrap();
+    let im = client.im();
+    let query = MgetMessageQuery::new(["om_private-id"]).unwrap();
+    let body = BatchQueryChatReqBody::new(["oc_private-id"]).unwrap();
+    let rejected = im.message.mget(&query, &batch_user()).await.unwrap_err();
+    let limited = im.chat.batch_query(&body, &batch_user()).await.unwrap_err();
+    let malformed = im.chat.batch_query(&body, &batch_user()).await.unwrap_err();
+    for error in [&rejected, &limited, &malformed] {
+        assert!(!format!("{error:?} {error}").contains("private-"));
+    }
+    let LarkError::Api(error) = rejected else {
+        panic!("expected platform error")
+    };
+    assert_eq!(error.code, 9499);
+    assert_eq!(error.error.unwrap().log_id.as_deref(), Some("safe-id"));
+    assert!(matches!(limited, LarkError::RateLimited(_)));
+    assert!(limited.to_string().contains("99991400"));
+    assert!(limited.to_string().contains("safe-id"));
+    assert!(matches!(malformed, LarkError::Http(_)));
+    for (method, path) in [
+        (
+            http::Method::GET,
+            "/gateway/open-apis/im/v1/messages/./mget?message_ids=om_private-raw",
+        ),
+        (
+            http::Method::POST,
+            "/gateway/open-apis/im/v1/chats/extra/%2e%2e/batch_query/",
+        ),
+    ] {
+        let raw = client
+            .raw_request_with_token(
+                ApiReq::new(method, path),
+                AccessTokenType::User,
+                &batch_user(),
+            )
+            .await
+            .unwrap();
+        assert!(String::from_utf8_lossy(&raw.raw_body).contains("private-"));
+    }
+    im.message
+        .list_by_query(
+            &ListMessageQuery::new("chat", "oc_private-list")
+                .with_sender_name(true)
+                .raw_card_content(true),
+            &batch_user(),
+        )
+        .await
+        .unwrap();
+    im.message
+        .get("om_neighbor", None, &batch_user())
+        .await
+        .unwrap();
+    assert_eq!(requests.lock().unwrap().len(), 7);
+    let captured = LOGS.lock().unwrap();
+    let logs = String::from_utf8_lossy(&captured);
+    assert_eq!(logs.matches("lark.request method=").count(), 7);
+    assert!(logs.contains("/open-apis/im/v1/messages/mget"));
+    assert!(logs.contains("/open-apis/im/v1/chats/batch_query"));
+    assert!(logs.contains("/messages/om_neighbor"));
+    assert!(!logs.contains("private-"));
+    server.abort();
 }

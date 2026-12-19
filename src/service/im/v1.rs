@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::card::SendReadyCard;
@@ -10,11 +12,13 @@ use crate::service::common::{
     impl_page_iterator_controls,
 };
 
+mod batch;
 mod chat_preferences;
 mod discovery;
 mod feed_groups;
 mod flags;
 mod join_requests;
+pub use batch::*;
 pub use chat_preferences::*;
 pub use discovery::*;
 pub use feed_groups::*;
@@ -130,6 +134,15 @@ pub struct Sender {
     pub sender_type: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tenant_key: Option<String>,
+    /// Display name supplied by the platform for a person or bot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_name: Option<String>,
+    /// Localized display names keyed by the platform's locale identifiers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_i18n_names: Option<BTreeMap<String, String>>,
+    /// Open ID of a bot sender, distinct from its app ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_bot_id: Option<String>,
 }
 
 impl Sender {
@@ -1496,6 +1509,10 @@ pub struct ListMessageQuery<'a> {
     pub sort_type: Option<&'a str>,
     pub page_size: Option<i64>,
     pub page_token: Option<&'a str>,
+    /// Request sender names and bot open IDs. Omitted by default.
+    pub with_sender_name: Option<bool>,
+    /// Request raw card content instead of the platform default.
+    pub raw_card_content: bool,
 }
 
 impl<'a> ListMessageQuery<'a> {
@@ -1508,6 +1525,8 @@ impl<'a> ListMessageQuery<'a> {
             sort_type: None,
             page_size: None,
             page_token: None,
+            with_sender_name: None,
+            raw_card_content: false,
         }
     }
 
@@ -1533,6 +1552,18 @@ impl<'a> ListMessageQuery<'a> {
 
     pub fn page_token(mut self, value: impl Into<Option<&'a str>>) -> Self {
         self.page_token = value.into();
+        self
+    }
+
+    /// Request sender names and bot open IDs. Omitted by default.
+    pub fn with_sender_name(mut self, enabled: bool) -> Self {
+        self.with_sender_name = Some(enabled);
+        self
+    }
+
+    /// Request raw card content. False leaves the platform default in effect.
+    pub fn raw_card_content(mut self, enabled: bool) -> Self {
+        self.raw_card_content = enabled;
         self
     }
 }
@@ -1711,15 +1742,12 @@ impl<'a> MessageResource<'a> {
         page_token: Option<&str>,
         option: &RequestOption,
     ) -> Result<ListMessageResp, LarkError> {
-        let query = ListMessageQuery {
-            container_id_type,
-            container_id,
-            start_time,
-            end_time,
-            sort_type,
-            page_size,
-            page_token,
-        };
+        let query = ListMessageQuery::new(container_id_type, container_id)
+            .start_time(start_time)
+            .end_time(end_time)
+            .sort_type(sort_type)
+            .page_size(page_size)
+            .page_token(page_token);
         self.list_by_query(&query, option).await
     }
 
@@ -1742,6 +1770,11 @@ impl<'a> MessageResource<'a> {
         .query("sort_type", query.sort_type)
         .query("page_size", query.page_size)
         .query("page_token", query.page_token)
+        .query("with_sender_name", query.with_sender_name)
+        .query(
+            "card_msg_content_type",
+            query.raw_card_content.then_some("raw_card_content"),
+        )
         .send_response::<ListMessageRespData, ListMessageResp>()
         .await
     }

@@ -6,6 +6,54 @@ and feed group methods operate on the user identified by
 path segments. These JSON methods reject custom `Authorization` headers
 and file download mode.
 
+## Reading messages and chats in batches
+
+After a search or a feed lookup, use `message.mget` for message IDs and
+`chat.batch_query` for chat IDs. Each call accepts 1–50 IDs, including
+duplicates. Split larger inputs with `chunks(50)`. Match results by ID
+because the server can omit items or return them in a different order.
+The SDK does not fetch replies, reactions or attachments as part of either
+read. Both use the client's normal retry policy.
+
+Use a user or tenant token with access to the requested conversations.
+The [official CLI](https://github.com/larksuite/cli/blob/ed1250820a5838b150a94488a8ecde50a0bdf009/shortcuts/im/im_messages_mget.go#L20-L28)
+lists `im:message:readonly` and identity-specific message permissions.
+Chat lookup uses `im:chat:read` and returns user identifiers as open IDs.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+use larksuite_oapi_sdk_rs::service::im::{BatchQueryChatReqBody, MgetMessageQuery};
+
+# async fn lookup(client: &LarkClient, option: &RequestOption) -> Result<(), LarkError> {
+let im = client.im();
+let query = MgetMessageQuery::new(["om_first", "om_second"])?
+    .with_sender_name(true)
+    .raw_card_content(true);
+let messages = im.message.mget(&query, option).await?;
+let items = messages.data.and_then(|data| data.items).unwrap_or_default();
+let chat_ids: std::collections::BTreeSet<_> =
+    items.iter().filter_map(|item| item.chat_id.as_deref()).collect();
+if !chat_ids.is_empty() {
+    let body = BatchQueryChatReqBody::new(chat_ids)?;
+    let chats = im.chat.batch_query(&body, option).await?;
+    for chat in chats.data.and_then(|data| data.items).unwrap_or_default() {
+        let Some(id) = chat.chat_id.as_deref() else { continue };
+        let related = items.iter().filter(|item| item.chat_id.as_deref() == Some(id)).count();
+        println!("Matched {related} messages in this chat");
+    }
+}
+# Ok(())
+# }
+```
+
+`ListMessageQuery` accepts the same two options. Both are omitted by
+default. An explicit `with_sender_name(false)` sends false, while
+`raw_card_content(false)` leaves the card format unspecified. When supplied
+by the service, `sender_name`, `sender_i18n_names` and `open_bot_id` are
+available on the message sender. A bot's open ID can differ from its app ID.
+Message lists and both batch reads use [sensitive diagnostics](api-errors.md#sensitive-requests).
+Server error text is redacted. Use the platform code and diagnostic ID.
+
 ## Listing users and bots in a chat
 
 Use `chat_members.list` with a user or tenant token and `im:chat.members:read`.

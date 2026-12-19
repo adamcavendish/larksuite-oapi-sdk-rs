@@ -23,9 +23,9 @@ examples, features, and coverage.
   to search by keyword, open IDs and contact filters with a user token.
 - [Personal profiles](../src/service/contact/v3/profiles.rs) shows how to
   request personal statuses and signatures with a user token.
-- [IM chats and feed groups](im-chat-and-feed-groups.md) covers bot and folder
-  lookups, personal flags, feed shortcuts, chat preferences, group rules, and
-  membership changes.
+- [IM chats and feed groups](im-chat-and-feed-groups.md) covers batch message and
+  chat reads, bot and folder lookups, personal flags, feed shortcuts, chat
+  preferences, group rules, and membership changes.
 - [OAuth SSO](oauth-sso.md) covers Feishu and Lark browser authorization,
   DPoP-bound device authorization and token refresh, and user identity lookup.
 - [Marketplace ClientAssertion authentication](marketplace-client-assertion.md)
