@@ -4,7 +4,10 @@ use crate::config::Config;
 use crate::constants::AccessTokenType;
 use crate::error::LarkError;
 use crate::req::RequestOption;
-use crate::service::common::{EmptyResp, PageQuery, RestRequest};
+use crate::service::common::{
+    DownloadResp, EmptyResp, PageQuery, RestRequest, validate_user_or_tenant,
+};
+use crate::transport::SensitiveResource;
 
 mod bot_controls;
 pub use bot_controls::{BotInvite, BotInviteData, BotInviteResp, BotInviteResult};
@@ -2821,7 +2824,35 @@ impl<'a> ExportResource<'a> {
         .await
     }
 
+    /// Download a completed export with a user or tenant token. Pass the
+    /// original file token from [Self::get]. The SDK buffers the response
+    /// and does not poll the export task.
+    pub async fn download_file(
+        &self,
+        file_token: &str,
+        option: &RequestOption,
+    ) -> Result<DownloadResp, LarkError> {
+        validate_user_or_tenant(self.config, option)?;
+        if file_token.trim().is_empty() {
+            return Err(LarkError::IllegalParam(
+                "file_token must not be blank".into(),
+            ));
+        }
+        RestRequest::new(
+            self.config,
+            http::Method::GET,
+            "/open-apis/vc/v1/exports/download",
+            vec![AccessTokenType::Tenant, AccessTokenType::User],
+            option,
+        )
+        .query("file_token", file_token)
+        .download_checked(SensitiveResource::VcExport)
+        .await
+    }
+
     /// GET /open-apis/vc/v1/exports/download — 下载导出文件
+    ///
+    /// Use [Self::download_file] for the exported file bytes.
     pub async fn download(
         &self,
         file_token: &str,

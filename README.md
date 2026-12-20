@@ -147,6 +147,7 @@ requests connect directly. WebSocket connections use their separate connector.
 | Read Spark database audit events | [Spark database audit](docs/spark-db-audit.md) |
 | Use OAuth-bound DPoP credentials | [DPoP](docs/dpop.md) |
 | Interpret API error diagnostics | [API errors](docs/api-errors.md) |
+| Download VC exports, ACS photos and CoreHR files | [File downloads](docs/file-downloads.md) |
 | Read or modify Mail conversations | [Mail user-mailbox threads](docs/mail-v1-threads.md) |
 | Find and download a ready file preview | [Drive media previews](docs/drive-media-preview.md) |
 | Ask a Drive owner for view or edit access | [Requesting access](docs/drive-files.md#requesting-access) |

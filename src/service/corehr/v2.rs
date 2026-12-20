@@ -4,7 +4,10 @@ use crate::config::Config;
 use crate::constants::AccessTokenType;
 use crate::error::LarkError;
 use crate::req::RequestOption;
-use crate::service::common::{PageQuery, RestRequest};
+use crate::service::common::{
+    DownloadResp, PageQuery, RestRequest, validate_path_id, validate_tenant,
+};
+use crate::transport::SensitiveResource;
 
 // ── Generic response data types ───────────────────────────────────────────────
 
@@ -6257,6 +6260,29 @@ impl<'a> ListByBizIdSignatureFileV2Query<'a> {
 }
 
 impl SignatureFileV2Resource<'_> {
+    /// Download a buffered electronic signature file with a tenant token.
+    /// The POST carries the file ID in the path and has no request body.
+    pub async fn download_file(
+        &self,
+        signature_file_id: &str,
+        option: &RequestOption,
+    ) -> Result<DownloadResp, LarkError> {
+        validate_tenant(self.config, option)?;
+        validate_path_id("signature_file_id", signature_file_id)?;
+        RestRequest::new(
+            self.config,
+            http::Method::POST,
+            "/open-apis/corehr/v2/signature_files/:signature_file_id/download",
+            vec![AccessTokenType::Tenant],
+            option,
+        )
+        .path_param("signature_file_id", signature_file_id)
+        .download_checked(SensitiveResource::CorehrSignatureFile)
+        .await
+    }
+
+    /// Send a JSON request and decode the response envelope. Use
+    /// [Self::download_file] to retrieve file bytes with only the ID.
     pub async fn download(
         &self,
         signature_file_id: &str,

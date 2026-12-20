@@ -29,6 +29,11 @@ pub(crate) enum SensitiveResource {
     MindnoteNodes,
     MinutesUpload,
     MinutesTranscript,
+    VcExport,
+    AcsAccessPhoto,
+    AcsUserFace,
+    CorehrFile,
+    CorehrSignatureFile,
     MinutesPermissionApply,
     MinutesEdit(&'static str),
     WhiteboardExport,
@@ -460,6 +465,33 @@ impl SensitiveResource {
         {
             return Some(Self::DrivePermissionApply);
         }
+        // A file or user ID may itself be "open-apis". Match a complete
+        // resource prefix and exactly one ID before the optional action.
+        let download_path = path.trim_end_matches('/');
+        let matches_id = |prefix: &str, action: &str| {
+            download_path
+                .rsplit_once(prefix)
+                .and_then(|(_, tail)| tail.strip_suffix(action))
+                .is_some_and(|id| !id.is_empty() && !id.contains('/'))
+        };
+        if method == http::Method::GET {
+            if download_path.ends_with("/open-apis/vc/v1/exports/download") {
+                return Some(Self::VcExport);
+            }
+            if matches_id("/open-apis/acs/v1/access_records/", "/access_photo") {
+                return Some(Self::AcsAccessPhoto);
+            }
+            if matches_id("/open-apis/acs/v1/users/", "/face") {
+                return Some(Self::AcsUserFace);
+            }
+            if matches_id("/open-apis/corehr/v1/files/", "") {
+                return Some(Self::CorehrFile);
+            }
+        } else if method == http::Method::POST
+            && matches_id("/open-apis/corehr/v2/signature_files/", "/download")
+        {
+            return Some(Self::CorehrSignatureFile);
+        }
         // Match the full prefix so a token named "open-apis" stays in the ID slot.
         if let Some((_, tail)) = path
             .trim_end_matches('/')
@@ -651,6 +683,15 @@ impl SensitiveResource {
             Self::DriveQuota => Some("/open-apis/drive/v2/quota_details/:quota_detail_id"),
             Self::MindnoteNodes => Some("/open-apis/mindnote/v1/mindnotes/:mindnote_id/nodes"),
             Self::MinutesUpload => Some("/open-apis/minutes/v1/minutes/upload"),
+            Self::VcExport => Some("/open-apis/vc/v1/exports/download"),
+            Self::AcsAccessPhoto => {
+                Some("/open-apis/acs/v1/access_records/:access_record_id/access_photo")
+            }
+            Self::AcsUserFace => Some("/open-apis/acs/v1/users/:user_id/face"),
+            Self::CorehrFile => Some("/open-apis/corehr/v1/files/:id"),
+            Self::CorehrSignatureFile => {
+                Some("/open-apis/corehr/v2/signature_files/:signature_file_id/download")
+            }
             Self::MinutesTranscript => {
                 Some("/open-apis/minutes/v1/minutes/:minute_token/transcript")
             }
@@ -695,6 +736,11 @@ impl SensitiveResource {
             Self::DriveSecureLabel(_) => "Drive secure label",
             Self::MindnoteNodes => "Mindnote nodes",
             Self::MinutesUpload => "Minutes upload",
+            Self::VcExport => "VC export",
+            Self::AcsAccessPhoto => "ACS access photo",
+            Self::AcsUserFace => "ACS user face",
+            Self::CorehrFile => "CoreHR file",
+            Self::CorehrSignatureFile => "CoreHR signature file",
             Self::MinutesTranscript => "Minutes transcript",
             Self::MinutesPermissionApply => "Minutes permission request",
             Self::MinutesEdit(_) => "Minutes edit",
@@ -744,6 +790,7 @@ impl SensitiveResource {
                 | Self::DrivePreview(_)
                 | Self::DriveVersionWrite(_)
                 | Self::MinutesUpload
+                | Self::CorehrSignatureFile
                 | Self::MinutesPermissionApply
                 | Self::MinutesEdit(_)
                 | Self::WhiteboardExport

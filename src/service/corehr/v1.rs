@@ -5,8 +5,10 @@ use crate::constants::AccessTokenType;
 use crate::error::LarkError;
 use crate::req::{FormDataField, RequestOption};
 use crate::service::common::{
-    PageIteratorState, PageQuery, RestRequest, impl_page_iterator_controls,
+    DownloadResp, PageIteratorState, PageQuery, RestRequest, impl_page_iterator_controls,
+    validate_path_id, validate_tenant,
 };
+use crate::transport::SensitiveResource;
 
 // ── Shared sub-types ──
 
@@ -4931,6 +4933,26 @@ pub struct FileResource<'a> {
 }
 
 impl<'a> FileResource<'a> {
+    /// Download a buffered CoreHR file by ID with a tenant token.
+    pub async fn download(
+        &self,
+        id: &str,
+        option: &RequestOption,
+    ) -> Result<DownloadResp, LarkError> {
+        validate_tenant(self.config, option)?;
+        validate_path_id("id", id)?;
+        RestRequest::new(
+            self.config,
+            http::Method::GET,
+            "/open-apis/corehr/v1/files/:id",
+            vec![AccessTokenType::Tenant],
+            option,
+        )
+        .path_param("id", id)
+        .download_checked(SensitiveResource::CorehrFile)
+        .await
+    }
+
     pub async fn get(&self, id: &str, option: &RequestOption) -> Result<GetFileResp, LarkError> {
         let path = format!("/open-apis/corehr/v1/files/{id}");
         RestRequest::new(

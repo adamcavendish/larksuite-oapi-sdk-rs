@@ -2,6 +2,8 @@ use std::collections::VecDeque;
 use std::future::Future;
 use std::pin::Pin;
 
+use serde::de::IgnoredAny;
+
 pub use crate::config::Config;
 pub use crate::constants::AccessTokenType;
 use crate::error::LarkError;
@@ -60,6 +62,15 @@ pub(crate) fn validate_tenant_json(
     option: &RequestOption,
 ) -> Result<(), LarkError> {
     validate_json_options(config, option)?;
+    validate_tenant_token(config, option)
+}
+
+pub(crate) fn validate_tenant(config: &Config, option: &RequestOption) -> Result<(), LarkError> {
+    validate_authorization(config, option)?;
+    validate_tenant_token(config, option)
+}
+
+fn validate_tenant_token(config: &Config, option: &RequestOption) -> Result<(), LarkError> {
     if option
         .tenant_access_token
         .as_deref()
@@ -355,6 +366,35 @@ impl<'a> RestRequest<'a> {
             file_name,
             data,
         })
+    }
+
+    /// These endpoints return a complete file only on HTTP 200. Keep partial
+    /// responses and platform errors out of the bytes callers save.
+    pub(crate) async fn download_checked(
+        self,
+        resource: SensitiveResource,
+    ) -> Result<DownloadResp, LarkError> {
+        let download = self.sensitive(resource).download().await?;
+        let response = &download.api_resp;
+        // File contents can themselves resemble an error envelope. Only inspect JSON
+        // on HTTP 200 when the server explicitly labels the response as JSON.
+        let json = response
+            .header
+            .get(http::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.split(';').next())
+            .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("application/json"));
+        if (response.status_code != 200 || json)
+            && let Err(error @ LarkError::Api(_)) = response.decode_json::<IgnoredAny>()
+        {
+            return Err(resource.redact_error(response, error));
+        }
+        if response.status_code != 200 {
+            return Err(
+                response.invalid_sensitive_response(resource.name(), "unexpected HTTP status")
+            );
+        }
+        Ok(download)
     }
 
     pub(crate) async fn download_stream(self) -> Result<DownloadStreamResp, LarkError> {

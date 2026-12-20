@@ -43,6 +43,9 @@ mod guide_doctests {
     #[doc = include_str!("../docs/drive-media-preview.md")]
     mod drive_media_preview {}
 
+    #[doc = include_str!("../docs/file-downloads.md")]
+    mod file_downloads {}
+
     #[doc = include_str!("../docs/im-chat-and-feed-groups.md")]
     mod im_chat_and_feed_groups {}
 

@@ -1,4 +1,3 @@
-use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
@@ -654,7 +653,7 @@ impl<'a> TranscriptResource<'a> {
     ) -> Result<DownloadResp, LarkError> {
         validate_user_or_tenant(self.config, option)?;
         validate_minute_token(query.minutes_token)?;
-        let download = RestRequest::new(
+        RestRequest::new(
             self.config,
             http::Method::GET,
             "/open-apis/minutes/v1/minutes/:minute_token/transcript",
@@ -665,30 +664,8 @@ impl<'a> TranscriptResource<'a> {
         .query("need_speaker", query.need_speaker)
         .query("need_timestamp", query.need_timestamp)
         .query("file_format", query.file_format)
-        .download()
-        .await?;
-
-        let response = &download.api_resp;
-        let resource = SensitiveResource::MinutesTranscript;
-        // Plain text can itself resemble an error envelope. Only inspect JSON
-        // on HTTP 200 when the server explicitly labels the response as JSON.
-        let json = response
-            .header
-            .get(http::header::CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.split(';').next())
-            .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("application/json"));
-        if (response.status_code != 200 || json)
-            && let Err(error @ LarkError::Api(_)) = response.decode_json::<IgnoredAny>()
-        {
-            return Err(resource.redact_error(response, error));
-        }
-        if response.status_code != 200 {
-            return Err(
-                response.invalid_sensitive_response(resource.name(), "unexpected HTTP status")
-            );
-        }
-        Ok(download)
+        .download_checked(SensitiveResource::MinutesTranscript)
+        .await
     }
 }
 
