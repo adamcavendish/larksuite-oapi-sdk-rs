@@ -6,6 +6,9 @@ use crate::error::LarkError;
 use crate::req::RequestOption;
 use crate::service::common::{EmptyResp, RestRequest};
 
+mod move_to_drive;
+pub use move_to_drive::*;
+
 // ── Domain types ──
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

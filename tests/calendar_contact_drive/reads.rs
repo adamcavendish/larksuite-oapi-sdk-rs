@@ -752,3 +752,123 @@ async fn secure_labels_keep_user_order_decimal_ids_and_opaque_cursors() {
     );
     server.abort();
 }
+
+#[tokio::test]
+async fn drive_root_lookup_uses_the_selected_identity_and_requires_a_token() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({"token":"user-root"})),
+        success(json!({"token":"app-root"})),
+        success(json!({})),
+        success(json!({"token":" "})),
+        http_response(200, r#"{"code":0}"#),
+    ])
+    .await;
+    let client = client_for(addr);
+    let meta = client.drive().meta;
+    for (option, expected) in [(user(), "user-root"), (tenant(), "app-root")] {
+        let root = meta.root_folder(&option).await.unwrap().data.unwrap();
+        assert_eq!(root.token, expected);
+    }
+    for _ in 0..3 {
+        assert!(meta.root_folder(&user()).await.is_err());
+    }
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 5);
+    for (request, token) in requests.iter().zip(["user", "tenant"]) {
+        check(
+            request,
+            "GET /open-apis/drive/explorer/v2/root_folder/meta",
+            token,
+            None,
+        );
+    }
+    server.abort();
+}
+
+#[tokio::test]
+async fn wiki_move_task_reads_preserve_signed_ids_and_distinguish_completion_from_submission() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({"task":{"move_wiki_to_docs_result":{"status":1}}})),
+        success(json!({"task":{"move_wiki_to_docs_result":{"status":0,"obj_type":"docx","obj_token":"doc","url":"https://example.org/docx/doc"}}})),
+        success(json!({"task":{"task_id":"echo","move_wiki_to_docs_result":{"status":-1,"status_msg":"failed"}}})),
+        success(json!({"task":{"move_wiki_to_docs_result":{"status":9}}})),
+        success(json!({"task":{"move_result":{"status":0}}})),
+        success(json!({"task":{"move_wiki_to_docs_result":{}}})),
+        http_response(200, r#"{"code":0}"#),
+        success(json!({"task":{"other":true}})),
+    ]).await;
+    let client = client_for(addr);
+    let tasks = client.wiki_v2().task;
+    let option = user();
+    let read = || tasks.get_move_to_drive("signed/+%=", &option);
+    let pending = read().await.unwrap().data.unwrap().task;
+    assert!(pending.task_id.is_none());
+    assert_eq!(pending.move_wiki_to_docs_result.status, 1);
+    assert_eq!(requests.lock().unwrap().len(), 1);
+    let done = read()
+        .await
+        .unwrap()
+        .data
+        .unwrap()
+        .task
+        .move_wiki_to_docs_result;
+    assert_eq!(done.status, 0);
+    assert_eq!(done.obj_token.as_deref(), Some("doc"));
+    assert_eq!(done.obj_type.as_deref(), Some("docx"));
+    assert_eq!(done.url.as_deref(), Some("https://example.org/docx/doc"));
+    let failed = tasks
+        .get_move_to_drive("task", &tenant())
+        .await
+        .unwrap()
+        .data
+        .unwrap()
+        .task;
+    assert_eq!(failed.task_id.as_deref(), Some("echo"));
+    assert_eq!(failed.move_wiki_to_docs_result.status, -1);
+    assert_eq!(
+        failed.move_wiki_to_docs_result.status_msg.as_deref(),
+        Some("failed")
+    );
+    assert_eq!(
+        read()
+            .await
+            .unwrap()
+            .data
+            .unwrap()
+            .task
+            .move_wiki_to_docs_result
+            .status,
+        9
+    );
+    for _ in 0..3 {
+        assert!(read().await.is_err());
+    }
+    let generic = tasks
+        .get("id", "move", &option)
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    assert_eq!(generic.task.unwrap()["other"], true);
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 8);
+    check(
+        &requests[0],
+        "GET /open-apis/wiki/v2/tasks/signed%2F+%25=?task_type=move_wiki_to_docs",
+        "user",
+        None,
+    );
+    check(
+        &requests[2],
+        "GET /open-apis/wiki/v2/tasks/task?task_type=move_wiki_to_docs",
+        "tenant",
+        None,
+    );
+    check(
+        &requests[7],
+        "GET /open-apis/wiki/v2/tasks/id?task_type=move",
+        "user",
+        None,
+    );
+    server.abort();
+}

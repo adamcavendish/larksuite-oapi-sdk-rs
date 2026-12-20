@@ -749,3 +749,95 @@ async fn permission_requests_keep_quota_and_refusal_codes_but_hide_tokens_and_no
     assert!(!logs.contains("private-"));
     server.abort();
 }
+
+#[tokio::test]
+async fn drive_root_and_wiki_moves_hide_tokens_and_results_in_typed_and_raw_diagnostics() {
+    use larksuite_oapi_sdk_rs::service::wiki::DriveDestination;
+    static LOGS: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+    let guard = capture_logs(&LOGS);
+    let mut responses = vec![
+        success(json!({"token":"private-root"})),
+        success(json!({"task_id":"private-task"})),
+        success(
+            json!({"task":{"move_wiki_to_docs_result":{"status":0,"obj_token":"private-object","url":"private-link"}}}),
+        ),
+    ];
+    responses.extend(std::iter::repeat_n(
+        http_response_with_headers(
+            403,
+            "Content-Type: application/json\r\nX-Tt-Logid: safe-id\r\n",
+            r#"{"code":123,"msg":"private-echo","data":"private-body"}"#,
+        ),
+        6,
+    ));
+    responses.push(http_response(200, r#"{"code":17,"msg":"neighbor"}"#));
+    let (addr, server, requests) = mock_server_with_requests(responses).await;
+    let client = LarkClient::builder("app", "secret")
+        .base_url(format!("http://{addr}"))
+        .log_req_at_debug()
+        .build()
+        .unwrap();
+    let option = user();
+    let wiki = client.wiki_v2();
+    let meta = client.drive().meta;
+    let root = || meta.root_folder(&option);
+    let submit = || {
+        wiki.node.move_to_drive(
+            "private-node",
+            DriveDestination::Folder("private-folder"),
+            &option,
+        )
+    };
+    let read = || wiki.task.get_move_to_drive("private-task", &option);
+    root().await.unwrap();
+    submit().await.unwrap();
+    read().await.unwrap();
+    let check_error = |err: LarkError| {
+        assert!(!format!("{err} {err:?}").contains("private-"));
+        let LarkError::Api(e) = err else {
+            panic!("expected platform error")
+        };
+        assert_eq!(e.code, 123);
+        assert_eq!(e.error.unwrap().log_id.as_deref(), Some("safe-id"));
+    };
+    check_error(root().await.unwrap_err());
+    check_error(submit().await.unwrap_err());
+    check_error(read().await.unwrap_err());
+    for (method, route) in [
+        (http::Method::GET, "drive/explorer/v2/./root_folder/meta"),
+        (
+            http::Method::POST,
+            "wiki/v2/nodes/private-extra/%2e%2e/private-node/move_wiki_to_docs",
+        ),
+        (http::Method::GET, "wiki/v2/tasks/./private-task"),
+    ] {
+        let mut raw = ApiReq::new(
+            method,
+            format!("/gateway/open-apis/{route}/?x=private-query"),
+        );
+        if raw.http_method == http::Method::POST {
+            raw.body = Some(ReqBody::json(&json!({"folder_token":"private-folder"})).unwrap());
+        }
+        check_error(
+            client
+                .raw_request_typed_with_token::<Value>(raw, AccessTokenType::User, &option)
+                .await
+                .unwrap_err(),
+        );
+    }
+    drop(guard);
+    let neighbor = ApiReq::new(http::Method::GET, "/open-apis/wiki/v2/tasks/id/detail");
+    let err = client
+        .raw_request_typed_with_token::<Value>(neighbor, AccessTokenType::User, &option)
+        .await
+        .unwrap_err();
+    assert!(matches!(err,LarkError::Api(e) if e.msg=="neighbor"));
+    assert_eq!(requests.lock().unwrap().len(), 10);
+    let captured = LOGS.lock().unwrap();
+    let logs = String::from_utf8_lossy(&captured);
+    assert!(logs.contains("/drive/explorer/v2/root_folder/meta"));
+    assert!(logs.contains("/wiki/v2/nodes/:node_token/move_wiki_to_docs"));
+    assert!(logs.contains("/wiki/v2/tasks/:task_id"));
+    assert!(!logs.contains("private-"));
+    server.abort();
+}

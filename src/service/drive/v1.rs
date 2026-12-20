@@ -6,7 +6,7 @@ use crate::error::LarkError;
 use crate::req::RequestOption;
 use crate::service::common::{
     DownloadResp, EmptyResp, PageIteratorState, PageQuery, RestRequest,
-    impl_page_iterator_controls, validate_path_id,
+    impl_page_iterator_controls, validate_path_id, validate_user_or_tenant_json,
 };
 
 mod file_edits;
@@ -2555,11 +2555,50 @@ impl<'a> MediaResource<'a> {
     }
 }
 
+/// The personal Drive root of the calling user or app.
+#[derive(Debug, Clone, Deserialize)]
+#[non_exhaustive]
+pub struct RootFolderMeta {
+    /// Folder token for operations that require an explicit destination.
+    pub token: String,
+}
+
+impl_resp!(GetRootFolderResp, RootFolderMeta);
+
 pub struct MetaResource<'a> {
     config: &'a Config,
 }
 
 impl<'a> MetaResource<'a> {
+    /// Look up the current user's or app's root folder with a user or tenant token.
+    /// Uses the Drive Explorer v2 metadata endpoint and the configured read retries.
+    pub async fn root_folder(
+        &self,
+        option: &RequestOption,
+    ) -> Result<GetRootFolderResp, LarkError> {
+        validate_user_or_tenant_json(self.config, option)?;
+        let response = RestRequest::new(
+            self.config,
+            http::Method::GET,
+            "/open-apis/drive/explorer/v2/root_folder/meta",
+            vec![AccessTokenType::Tenant, AccessTokenType::User],
+            option,
+        )
+        .send_response::<RootFolderMeta, GetRootFolderResp>()
+        .await?;
+        if response
+            .data
+            .as_ref()
+            .is_none_or(|meta| super::validate_bare_token(&meta.token).is_err())
+        {
+            return Err(response.api_resp.invalid_sensitive_response(
+                "Drive root folder",
+                "missing or invalid folder token",
+            ));
+        }
+        Ok(response)
+    }
+
     pub async fn batch_query(
         &self,
         user_id_type: Option<&str>,

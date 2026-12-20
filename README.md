@@ -157,6 +157,7 @@ requests connect directly. WebSocket connections use their separate connector.
 | List and reassign Minutes speakers or replace transcript words | [Transcript edits](docs/drive-files.md#editing-a-minutes-transcript) |
 | List and update Drive secure labels | [Secure labels](docs/drive-files.md#secure-labels) |
 | Resolve Drive object metadata by token | [Drive token lookup](docs/drive-token-lookup.md) |
+| Look up the Drive root, move a Wiki node to Drive and check its status | [Moving from Wiki to Drive](docs/drive-files.md#moving-from-wiki-to-drive) |
 | Manage Unified KMS autonomous keys | [Unified KMS](docs/unified-kms.md) |
 | Discover or manage BaseApps | [`examples/base_v3_app_read.rs`](examples/base_v3_app_read.rs) and [Base v3 application mode](docs/base-v3-apps.md) |
 | Manage Base dashboards or dashboard blocks | [Base v3 dashboards](docs/base-v3-dashboards.md) |

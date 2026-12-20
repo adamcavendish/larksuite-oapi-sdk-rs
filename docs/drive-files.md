@@ -1,5 +1,56 @@
 # Drive files and storage
 
+## Moving from Wiki to Drive
+
+**Moving a node out of Wiki changes inherited permissions.** The node
+leaves the Wiki tree and the destination folder's permissions apply.
+Confirm the destination before submitting the move. Use the Wiki
+`node_token` even if you already have the underlying document's `obj_token`.
+
+Choose `DriveDestination::Folder(token)` for a specific folder or
+`DriveDestination::Root` for the calling user's or app's personal Drive root.
+An empty folder token is invalid. Choosing the root sends an empty JSON object
+and needs no separate lookup. When another operation requires an explicit
+root token, call `client.drive().meta.root_folder(option)` and read
+`data.token` with the same user or tenant identity.
+
+Use `space:document:move` for submission and `wiki:space:read` for task
+lookup. Save the returned task ID before checking progress. The task
+response may omit that ID. Each read uses the task creator's identity.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::service::wiki::DriveDestination;
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+
+# async fn submit(client: &LarkClient, node_token: &str, folder_token: &str, option: &RequestOption) -> Result<Option<String>, LarkError> {
+let destination = DriveDestination::Folder(folder_token);
+let submitted = client.wiki_v2().node.move_to_drive(node_token, destination, option).await?;
+let task_id = submitted.data.map(|data| data.task_id);
+# Ok(task_id)
+# }
+
+# async fn check(client: &LarkClient, task_id: &str, option: &RequestOption) -> Result<(), LarkError> {
+let response = client.wiki_v2().task.get_move_to_drive(task_id, option).await?;
+if let Some(data) = response.data {
+    let result = data.task.move_wiki_to_docs_result;
+    match result.status {
+        0 => { /* Use result.obj_token, result.obj_type and result.url when present. */ }
+        1 => { /* Check again later with the saved task ID. */ }
+        -1 => { /* Inspect result.status_msg for the failure reason. */ }
+        _ => { /* Leave the outcome unknown. */ }
+    }
+}
+# Ok(())
+# }
+```
+
+The SDK submits once without redirects or retries. If the response is
+lost, check the source and destination before submitting again. Task reads
+use the configured read retries and never poll automatically. The generic
+`task.get` remains available for other task types. HTTP diagnostics redact
+all Wiki task reads, including raw requests. Keep task IDs and returned
+document links out of application logs.
+
 ## File history and version downloads
 
 Use a user or tenant token with `drive:file:download` and access to the uploaded
