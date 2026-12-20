@@ -10,6 +10,9 @@ use crate::service::common::{
 };
 use crate::transport::SensitiveResource;
 
+mod transcript_edits;
+pub use transcript_edits::*;
+
 // ── Domain types ──
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

@@ -363,6 +363,63 @@ client.minutes().minutes.edit_todos(minute_token, &edits, &option).await?;
 counts or guarantee of atomicity. The SDK skips retries and redirects.
 After a timeout, check the current list before adding an item again.
 
+### Editing a Minutes transcript
+
+Use a user token with `minutes:minutes:readonly` to look up speakers.
+The [official CLI guide](https://github.com/larksuite/cli/blob/ed1250820a5838b150a94488a8ecde50a0bdf009/skills/lark-meeting/references/lark-minutes-speaker-replace.md)
+describes the speaker list as an internal endpoint. Its availability may vary.
+Both writes require `minutes:minutes:update` and edit access. Each makes one
+attempt without a preliminary lookup, redirect or retry.
+
+**Reassigning a speaker changes all their utterances.** Choose the opaque
+`speaker_id` after checking the transcript if display names repeat. The
+destination must be the new speaker's open ID (`ou_` prefix). The SDK never
+chooses a speaker by name.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+
+# async fn reassign(client: &LarkClient, minute_token: &str, selected_id: &str, option: &RequestOption) -> Result<(), LarkError> {
+let transcript = client.minutes().transcript;
+let list = transcript.list_speakers(minute_token, option).await?;
+if let Some(speakers) = list.data.and_then(|data| data.speakers)
+    && speakers.iter().any(|speaker| speaker.speaker_id == selected_id)
+{
+    transcript.replace_speaker(minute_token, selected_id, "ou_new", option).await?;
+}
+# Ok(())
+# }
+```
+
+**Check each source word after a batch edit.** Supply at least one pair.
+The SDK trims source words, rejects blank or duplicate sources and preserves
+target text exactly, including an empty string. Match results by source word.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::service::minutes::WordReplacement;
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+
+# async fn correct(client: &LarkClient, minute_token: &str, option: &RequestOption) -> Result<(), LarkError> {
+let edits = [
+    WordReplacement::new("Open API", "OpenAPI"),
+    WordReplacement::new("web hook", "webhook"),
+];
+let result = client.minutes().transcript.replace_words(minute_token, &edits, option).await?;
+let counts = result.data.and_then(|data| data.replace_word_counts);
+let open_api_count = counts.as_ref()
+    .and_then(|items| items.iter().find(|item| item.source_word == "Open API"))
+    .and_then(|item| item.replace_count);
+# let _ = open_api_count;
+# Ok(())
+# }
+```
+
+A positive count confirms replacements. Zero means no matches. A missing
+list, entry or count leaves that outcome unknown. Check the transcript after
+a timeout or an unknown outcome and avoid repeating successful edits.
+Platform codes include `2091001` for an unknown speaker, `2091110` for a
+concurrent editor and `2091111` for unmatched words.
+
 ## Reading personal storage usage
 
 Call `client.drive_v2().quota_details().get(user_id, &option)` with the

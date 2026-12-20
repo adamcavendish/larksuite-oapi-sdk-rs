@@ -154,6 +154,7 @@ requests connect directly. WebSocket connections use their separate connector.
 | Download a Minutes transcript as TXT or SRT | [Transcript downloads](docs/drive-files.md#download-a-minutes-transcript) |
 | Request Minutes access for a user or app | [Requesting access to Minutes](docs/drive-files.md#requesting-access-to-minutes) |
 | Edit a Minutes title, AI summary or to-do list | [Editing Minutes](docs/drive-files.md#editing-minutes) |
+| List and reassign Minutes speakers or replace transcript words | [Transcript edits](docs/drive-files.md#editing-a-minutes-transcript) |
 | List and update Drive secure labels | [Secure labels](docs/drive-files.md#secure-labels) |
 | Resolve Drive object metadata by token | [Drive token lookup](docs/drive-token-lookup.md) |
 | Manage Unified KMS autonomous keys | [Unified KMS](docs/unified-kms.md) |
