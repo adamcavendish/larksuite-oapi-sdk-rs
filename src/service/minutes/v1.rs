@@ -1,3 +1,4 @@
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
@@ -5,9 +6,10 @@ use crate::constants::AccessTokenType;
 use crate::error::LarkError;
 use crate::req::RequestOption;
 use crate::service::common::{
-    EmptyResp, PageQuery, RestRequest, is_unsafe_token_char, validate_path_id, validate_user_json,
-    validate_user_or_tenant_json,
+    DownloadResp, EmptyResp, PageQuery, RestRequest, is_unsafe_token_char, validate_path_id,
+    validate_user_json, validate_user_or_tenant, validate_user_or_tenant_json,
 };
+use crate::transport::SensitiveResource;
 
 // ── Domain types ──
 
@@ -596,6 +598,7 @@ pub struct TranscriptResource<'a> {
 }
 
 impl<'a> TranscriptResource<'a> {
+    /// Read a JSON transcript. Use [Self::download_by_query] for TXT or SRT files.
     pub async fn get(
         &self,
         minutes_token: &str,
@@ -615,6 +618,7 @@ impl<'a> TranscriptResource<'a> {
         .await
     }
 
+    /// Read a JSON transcript. Use [Self::download_by_query] for TXT or SRT files.
     pub async fn get_by_query(
         &self,
         query: &GetTranscriptQuery<'_>,
@@ -636,6 +640,55 @@ impl<'a> TranscriptResource<'a> {
         .query("file_format", query.file_format)
         .send_response::<TranscriptData, GetTranscriptResp>()
         .await
+    }
+
+    /// Download a buffered TXT or SRT transcript with a user or tenant token.
+    ///
+    /// Pass a bare minute token and set [GetTranscriptQuery::file_format] to
+    /// `"txt"` or `"srt"`, or omit it for the platform default. The optional
+    /// filename is untrusted metadata. Choose a local path before saving.
+    pub async fn download_by_query(
+        &self,
+        query: &GetTranscriptQuery<'_>,
+        option: &RequestOption,
+    ) -> Result<DownloadResp, LarkError> {
+        validate_user_or_tenant(self.config, option)?;
+        validate_minute_token(query.minutes_token)?;
+        let download = RestRequest::new(
+            self.config,
+            http::Method::GET,
+            "/open-apis/minutes/v1/minutes/:minute_token/transcript",
+            vec![AccessTokenType::Tenant, AccessTokenType::User],
+            option,
+        )
+        .path_param("minute_token", query.minutes_token)
+        .query("need_speaker", query.need_speaker)
+        .query("need_timestamp", query.need_timestamp)
+        .query("file_format", query.file_format)
+        .download()
+        .await?;
+
+        let response = &download.api_resp;
+        let resource = SensitiveResource::MinutesTranscript;
+        // Plain text can itself resemble an error envelope. Only inspect JSON
+        // on HTTP 200 when the server explicitly labels the response as JSON.
+        let json = response
+            .header
+            .get(http::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.split(';').next())
+            .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("application/json"));
+        if (response.status_code != 200 || json)
+            && let Err(error @ LarkError::Api(_)) = response.decode_json::<IgnoredAny>()
+        {
+            return Err(resource.redact_error(response, error));
+        }
+        if response.status_code != 200 {
+            return Err(
+                response.invalid_sensitive_response(resource.name(), "unexpected HTTP status")
+            );
+        }
+        Ok(download)
     }
 }
 

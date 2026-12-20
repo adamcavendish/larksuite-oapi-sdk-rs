@@ -225,6 +225,38 @@ before trying again to avoid duplicate transcription. Platform error
 `2091008` means the user has insufficient transcription quota. See
 [API errors](api-errors.md) for diagnostic and privacy details.
 
+## Download a Minutes transcript
+
+Use `client.minutes().transcript.download_by_query` with a bare minute token
+and a user or tenant token that can access the recording. Choose `"txt"`
+or `"srt"` with `file_format`. Omitted options use the platform defaults.
+Passing `false` explicitly turns off the corresponding option.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::service::minutes::GetTranscriptQuery;
+use larksuite_oapi_sdk_rs::{LarkClient, RequestOption};
+
+# async fn save(client: &LarkClient, minute_token: &str, option: &RequestOption) -> Result<(), Box<dyn std::error::Error>> {
+let query = GetTranscriptQuery::new(minute_token)
+    .file_format("srt")
+    .need_speaker(false)
+    .need_timestamp(true);
+let file = client.minutes().transcript.download_by_query(&query, option).await?;
+file.api_resp.check_status()?;
+std::fs::write("meeting.srt", &file.data)?;
+# Ok(())
+# }
+```
+
+The SDK buffers the original bytes in `DownloadResp.data`. Choose your own
+output path. Treat the optional `file_name` from `Content-Disposition` as
+untrusted metadata. Only HTTP 200 can return a file. A nonzero platform code
+in an `application/json` response returns an [API error](api-errors.md).
+Plain text stays intact even if it looks like JSON.
+
+The existing `get` and `get_by_query` methods expect JSON transcript data.
+Use `download_by_query` for file responses without setting `file_download`.
+
 ## Requesting access to Minutes
 
 Use `client.minutes().minutes.apply_permission` to ask the owner for access
