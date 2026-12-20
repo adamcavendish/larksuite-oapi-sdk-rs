@@ -92,6 +92,8 @@ examples, features, and coverage.
   storage limits.
 - [Generate Minutes from a Drive file](drive-files.md#generate-minutes-from-a-drive-file)
   covers submitting audio or video for transcription and reading the result link.
+- [Download a Minutes transcript](drive-files.md#download-a-minutes-transcript)
+  shows how to save TXT or SRT bytes with optional speakers and timestamps.
 - [Requesting access to Minutes](drive-files.md#requesting-access-to-minutes)
   explains how a user or app can ask for view or edit access.
 - [Editing Minutes](drive-files.md#editing-minutes) shows how to change a title,

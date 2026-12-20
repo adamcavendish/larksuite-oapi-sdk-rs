@@ -4,7 +4,7 @@ use common::{
     check, http_response, http_response_with_headers, mock_server_with_requests, success,
 };
 use larksuite_oapi_sdk_rs::service::minutes::{
-    RequestedPermission, TodoOperation, UploadMinutesRespData,
+    GetTranscriptQuery, RequestedPermission, TodoOperation, UploadMinutesRespData,
 };
 use larksuite_oapi_sdk_rs::{
     AccessTokenType, ApiReq, LarkClient, LarkError, ReqBody, RequestOption,
@@ -360,6 +360,179 @@ fn capture_logs(logs: &'static std::sync::Mutex<Vec<u8>>) -> tracing::subscriber
             .with_writer(move || logs.make_writer())
             .finish(),
     )
+}
+
+#[tokio::test]
+async fn transcript_downloads_preserve_files_and_optional_query_fields() {
+    let srt = "1\r\n00:00:00,000 --> 00:00:02,000\r\n会议开始\r\n\r\n";
+    let txt = r#"{"code":123,"msg":"quoted text"}"#;
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        http_response_with_headers(
+            200,
+            "Content-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"notes.srt\"\r\n",
+            srt,
+        ),
+        http_response_with_headers(200, "Content-Type: text/plain; charset=utf-8\r\n", txt),
+        http_response_with_headers(200, "", "default\n"),
+    ]).await;
+    let sdk = client(addr);
+    let transcript = sdk.minutes().transcript;
+    let query = GetTranscriptQuery::new("文")
+        .file_format("srt")
+        .need_speaker(false)
+        .need_timestamp(true);
+    let file = transcript.download_by_query(&query, &user()).await.unwrap();
+    assert_eq!(file.data, srt.as_bytes());
+    assert_eq!(file.api_resp.raw_body, file.data);
+    assert_eq!(file.file_name.as_deref(), Some("notes.srt"));
+
+    let tenant = RequestOption {
+        tenant_access_token: Some("tenant".into()),
+        ..Default::default()
+    };
+    let query = GetTranscriptQuery::new("obcn123");
+    let file = transcript
+        .download_by_query(&query.file_format("txt").need_timestamp(false), &tenant)
+        .await
+        .unwrap();
+    assert_eq!(file.data, txt.as_bytes());
+    assert_eq!(file.file_name, None);
+    let file = transcript.download_by_query(&query, &user()).await.unwrap();
+    assert_eq!(file.data, b"default\n");
+
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    check(
+        &requests[0],
+        "GET /open-apis/minutes/v1/minutes/%E6%96%87/transcript?file_format=srt&need_speaker=false&need_timestamp=true",
+        "user",
+        None,
+    );
+    check(
+        &requests[1],
+        "GET /open-apis/minutes/v1/minutes/obcn123/transcript?file_format=txt&need_timestamp=false",
+        "tenant",
+        None,
+    );
+    check(
+        &requests[2],
+        "GET /open-apis/minutes/v1/minutes/obcn123/transcript",
+        "user",
+        None,
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn transcript_downloads_validate_tokens_and_authorization_before_io() {
+    let (addr, server, requests) = mock_server_with_requests(vec![success(json!({}))]).await;
+    let sdk = client(addr);
+    let transcript = sdk.minutes().transcript;
+    for token in [
+        "",
+        "..",
+        "private/token",
+        "private%2Ftoken",
+        "private?token",
+    ] {
+        let err = transcript
+            .download_by_query(&GetTranscriptQuery::new(token), &RequestOption::default())
+            .await
+            .unwrap_err();
+        assert!(matches!(err, LarkError::IllegalParam(_)));
+        assert!(!format!("{err:?} {err}").contains("private"));
+    }
+    let mut headers = http::HeaderMap::new();
+    headers.insert(
+        http::header::AUTHORIZATION,
+        "Bearer override".parse().unwrap(),
+    );
+    for option in [
+        RequestOption {
+            headers: Some(headers),
+            ..user()
+        },
+        RequestOption {
+            user_access_token: Some(" ".into()),
+            ..Default::default()
+        },
+    ] {
+        assert!(matches!(
+            transcript
+                .download_by_query(&GetTranscriptQuery::new("obcn123"), &option)
+                .await,
+            Err(LarkError::IllegalParam(_))
+        ));
+    }
+    assert!(requests.lock().unwrap().is_empty());
+    server.abort();
+}
+
+#[tokio::test]
+async fn transcript_downloads_redact_content_and_reject_error_responses() {
+    static LOGS: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(Vec::new());
+    let guard = capture_logs(&LOGS);
+    let rejected = r#"{"code":2091005,"msg":"private-echo","error":{"log_id":"body-id"}}"#;
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        http_response_with_headers(200, "Content-Type: text/plain\r\nContent-Disposition: attachment; filename=private-file.txt\r\n", "private-transcript"),
+        http_response_with_headers(403, "X-Request-Id: request-id\r\n", rejected),
+        http_response_with_headers(200, "Content-Type: application/json; charset=utf-8\r\n", rejected),
+        http_response_with_headers(404, "X-Tt-Logid: status-id\r\n", "private-error"),
+        http_response_with_headers(206, "", "private-partial"),
+        http_response(403, rejected),
+        http_response(200, r#"{"code":123,"msg":"neighbor"}"#),
+    ]).await;
+    let sdk = LarkClient::builder("app", "secret")
+        .base_url(format!("http://{addr}"))
+        .log_req_at_debug()
+        .build()
+        .unwrap();
+    let transcript = sdk.minutes().transcript;
+    let query = GetTranscriptQuery::new("private-token");
+    let option = RequestOption {
+        file_download: true,
+        ..user()
+    };
+    let download = || transcript.download_by_query(&query, &option);
+    assert_eq!(download().await.unwrap().data, b"private-transcript");
+    let check_error = |err: LarkError, id: &str| {
+        assert!(!format!("{err:?} {err}").contains("private-"));
+        let LarkError::Api(e) = err else {
+            panic!("expected a platform error")
+        };
+        assert_eq!(e.code, 2091005);
+        assert_eq!(e.error.unwrap().log_id.as_deref(), Some(id));
+    };
+    check_error(download().await.unwrap_err(), "request-id");
+    check_error(download().await.unwrap_err(), "body-id");
+    let missing = download().await.unwrap_err();
+    assert!(matches!(missing, LarkError::Http(_)));
+    assert!(missing.to_string().contains("status-id"));
+    assert!(!format!("{missing:?} {missing}").contains("private-"));
+    assert!(matches!(download().await, Err(LarkError::Http(_))));
+    let raw = ApiReq::new(
+        http::Method::GET,
+        "/gateway/open-apis/minutes/v1/minutes/./private-extra/%2e%2e/private-token/transcript/?x=private-query",
+    );
+    let err = sdk
+        .raw_request_typed_with_token::<Value>(raw, AccessTokenType::User, &user())
+        .await
+        .unwrap_err();
+    check_error(err, "body-id");
+    drop(guard);
+    let err = sdk
+        .minutes()
+        .minutes
+        .get("obcn123", None, &user())
+        .await
+        .unwrap_err();
+    assert!(matches!(err, LarkError::Api(e) if e.msg == "neighbor"));
+    assert_eq!(requests.lock().unwrap().len(), 7);
+    let captured = LOGS.lock().unwrap();
+    let logs = String::from_utf8_lossy(&captured);
+    assert!(logs.contains("/open-apis/minutes/v1/minutes/:minute_token/transcript"));
+    assert!(!logs.contains("private-"));
+    server.abort();
 }
 
 #[tokio::test]

@@ -28,6 +28,7 @@ pub(crate) enum SensitiveResource {
     DriveSecureLabel(&'static str),
     MindnoteNodes,
     MinutesUpload,
+    MinutesTranscript,
     MinutesPermissionApply,
     MinutesEdit(&'static str),
     WhiteboardExport,
@@ -467,6 +468,7 @@ impl SensitiveResource {
             let (token, action) = tail.split_once('/').unwrap_or((tail, ""));
             if !token.is_empty() {
                 match (method, action) {
+                    (&http::Method::GET, "transcript") => return Some(Self::MinutesTranscript),
                     (&http::Method::PATCH, "") => {
                         return Some(Self::MinutesEdit(
                             "/open-apis/minutes/v1/minutes/:minute_token",
@@ -649,6 +651,9 @@ impl SensitiveResource {
             Self::DriveQuota => Some("/open-apis/drive/v2/quota_details/:quota_detail_id"),
             Self::MindnoteNodes => Some("/open-apis/mindnote/v1/mindnotes/:mindnote_id/nodes"),
             Self::MinutesUpload => Some("/open-apis/minutes/v1/minutes/upload"),
+            Self::MinutesTranscript => {
+                Some("/open-apis/minutes/v1/minutes/:minute_token/transcript")
+            }
             Self::MinutesPermissionApply => {
                 Some("/open-apis/minutes/v1/minutes/:minute_token/permissions/apply")
             }
@@ -690,6 +695,7 @@ impl SensitiveResource {
             Self::DriveSecureLabel(_) => "Drive secure label",
             Self::MindnoteNodes => "Mindnote nodes",
             Self::MinutesUpload => "Minutes upload",
+            Self::MinutesTranscript => "Minutes transcript",
             Self::MinutesPermissionApply => "Minutes permission request",
             Self::MinutesEdit(_) => "Minutes edit",
             Self::WhiteboardExport => "Whiteboard export",
