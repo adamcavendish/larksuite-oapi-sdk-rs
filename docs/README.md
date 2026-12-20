@@ -100,6 +100,8 @@ examples, features, and coverage.
   explains how a user or app can ask for view or edit access.
 - [Editing Minutes](drive-files.md#editing-minutes) shows how to change a title,
   replace an AI summary and edit to-dos with a user token.
+- [Transcript edits](drive-files.md#editing-a-minutes-transcript) covers speaker
+  IDs, reassignment and per-word replacement counts.
 - [Whiteboard SVG export](whiteboard-export.md) covers retrieving vector
   graphics with user or tenant credentials.
 - [Mindnote nodes](mindnote-nodes.md) covers listing nodes, creating children

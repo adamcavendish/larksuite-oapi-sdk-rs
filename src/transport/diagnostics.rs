@@ -29,6 +29,7 @@ pub(crate) enum SensitiveResource {
     MindnoteNodes,
     MinutesUpload,
     MinutesTranscript,
+    MinutesSpeakers,
     VcExport,
     AcsAccessPhoto,
     AcsUserFace,
@@ -501,6 +502,19 @@ impl SensitiveResource {
             if !token.is_empty() {
                 match (method, action) {
                     (&http::Method::GET, "transcript") => return Some(Self::MinutesTranscript),
+                    (&http::Method::GET, "transcript/speakerlist") => {
+                        return Some(Self::MinutesSpeakers);
+                    }
+                    (&http::Method::PUT, "transcript/speaker") => {
+                        return Some(Self::MinutesEdit(
+                            "/open-apis/minutes/v1/minutes/:minute_token/transcript/speaker",
+                        ));
+                    }
+                    (&http::Method::PUT, "transcript/word") => {
+                        return Some(Self::MinutesEdit(
+                            "/open-apis/minutes/v1/minutes/:minute_token/transcript/word",
+                        ));
+                    }
                     (&http::Method::PATCH, "") => {
                         return Some(Self::MinutesEdit(
                             "/open-apis/minutes/v1/minutes/:minute_token",
@@ -695,6 +709,9 @@ impl SensitiveResource {
             Self::MinutesTranscript => {
                 Some("/open-apis/minutes/v1/minutes/:minute_token/transcript")
             }
+            Self::MinutesSpeakers => {
+                Some("/open-apis/minutes/v1/minutes/:minute_token/transcript/speakerlist")
+            }
             Self::MinutesPermissionApply => {
                 Some("/open-apis/minutes/v1/minutes/:minute_token/permissions/apply")
             }
@@ -742,6 +759,7 @@ impl SensitiveResource {
             Self::CorehrFile => "CoreHR file",
             Self::CorehrSignatureFile => "CoreHR signature file",
             Self::MinutesTranscript => "Minutes transcript",
+            Self::MinutesSpeakers => "Minutes speakers",
             Self::MinutesPermissionApply => "Minutes permission request",
             Self::MinutesEdit(_) => "Minutes edit",
             Self::WhiteboardExport => "Whiteboard export",

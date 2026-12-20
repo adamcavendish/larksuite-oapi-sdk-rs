@@ -4,7 +4,7 @@ use common::{
     check, http_response, http_response_with_headers, mock_server_with_requests, success,
 };
 use larksuite_oapi_sdk_rs::service::minutes::{
-    GetTranscriptQuery, RequestedPermission, TodoOperation, UploadMinutesRespData,
+    GetTranscriptQuery, RequestedPermission, TodoOperation, UploadMinutesRespData, WordReplacement,
 };
 use larksuite_oapi_sdk_rs::{
     AccessTokenType, ApiReq, LarkClient, LarkError, ReqBody, RequestOption,
@@ -96,9 +96,22 @@ fn token_extraction_is_optional_and_uses_only_the_minutes_path_segment() {
     assert_eq!(UploadMinutesRespData::default().minute_token(), None);
 }
 
-async fn assert_user_writes_rejected(sdk: &LarkClient, option: &RequestOption) {
+async fn assert_user_operations_rejected(sdk: &LarkClient, option: &RequestOption) {
     let minutes = sdk.minutes().minutes;
+    let transcript = sdk.minutes().transcript;
     for err in [
+        transcript
+            .list_speakers("obcn123", option)
+            .await
+            .unwrap_err(),
+        transcript
+            .replace_speaker("obcn123", "id", "ou_user", option)
+            .await
+            .unwrap_err(),
+        transcript
+            .replace_words("obcn123", &[WordReplacement::new("a", "b")], option)
+            .await
+            .unwrap_err(),
         minutes.upload("boxcn123456", option).await.unwrap_err(),
         minutes
             .update_topic("obcn123", "Title", option)
@@ -200,7 +213,7 @@ async fn minutes_writes_reject_invalid_input_and_credential_overrides_before_io(
         http::header::AUTHORIZATION,
         "Bearer override".parse().unwrap(),
     );
-    // Upload and edits require a user token even with managed credentials.
+    // User-only operations require an explicit user token even with managed credentials.
     for option in [
         RequestOption::default(),
         RequestOption {
@@ -212,7 +225,7 @@ async fn minutes_writes_reject_invalid_input_and_credential_overrides_before_io(
             ..user()
         },
     ] {
-        assert_user_writes_rejected(&sdk, &option).await;
+        assert_user_operations_rejected(&sdk, &option).await;
     }
     let override_client = LarkClient::builder("app", "secret")
         .base_url(format!("http://{addr}"))
@@ -264,7 +277,7 @@ async fn minutes_writes_reject_invalid_input_and_credential_overrides_before_io(
         ),
     ] {
         let minutes = client.minutes().minutes;
-        assert_user_writes_rejected(client, &option).await;
+        assert_user_operations_rejected(client, &option).await;
         assert!(matches!(
             minutes
                 .apply_permission("obcn123", RequestedPermission::View, &option)
@@ -926,18 +939,27 @@ async fn edits_never_replay_after_timeout_redirect_or_token_rejection() {
         http_response(200, r#"{"code":99991663,"msg":"expired"}"#),
     ]
     .into_iter()
-    .flat_map(|response| std::iter::repeat_n(response, 3))
+    .flat_map(|response| std::iter::repeat_n(response, 5))
     .collect();
     let (addr, server, requests) = mock_server_with_requests(responses).await;
     let sdk = client(addr);
     let minutes = sdk.minutes().minutes;
     let option = user();
+    let transcript = sdk.minutes().transcript;
     let edit_errors = async || {
         let operations = [TodoOperation::Add {
             content: "Review",
             is_done: false,
         }];
         [
+            transcript
+                .replace_speaker("obcn123", "id", "ou_user", &option)
+                .await
+                .unwrap_err(),
+            transcript
+                .replace_words("obcn123", &[WordReplacement::new("a", "b")], &option)
+                .await
+                .unwrap_err(),
             minutes
                 .update_topic("obcn123", "Title", &option)
                 .await
@@ -961,7 +983,7 @@ async fn edits_never_replay_after_timeout_redirect_or_token_rejection() {
     for err in edit_errors().await {
         assert!(matches!(err, LarkError::Api(e) if e.code == 99991663));
     }
-    assert_eq!(requests.lock().unwrap().len(), 9);
+    assert_eq!(requests.lock().unwrap().len(), 15);
     server.abort();
 }
 
@@ -1063,6 +1085,277 @@ async fn edits_redact_typed_and_raw_content_and_keep_platform_diagnostics() {
     assert!(logs.contains("method=PUT"));
     assert!(logs.contains("/open-apis/minutes/v1/minutes/:minute_token/summary"));
     assert!(logs.contains("/open-apis/minutes/v1/minutes/:minute_token/todo"));
+    assert!(!logs.contains("private-"));
+    server.abort();
+}
+
+#[tokio::test]
+async fn transcript_speakers_keep_distinct_ids_and_replacement_uses_only_the_selected_id() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({"speakers":[
+            {"speaker_id":"first", "name":"同名"},
+            {"speaker_id":"second+/=", "name":"同名"}
+        ]})),
+        http_response(200, r#"{"code":0}"#),
+    ])
+    .await;
+    let sdk = client(addr);
+    let transcript = sdk.minutes().transcript;
+    let speakers = transcript
+        .list_speakers("文", &user())
+        .await
+        .unwrap()
+        .data
+        .unwrap()
+        .speakers
+        .unwrap();
+    assert_eq!(speakers.len(), 2);
+    assert_eq!(speakers[0].name.as_deref(), Some("同名"));
+    assert_eq!(speakers[0].name, speakers[1].name);
+    assert!(
+        transcript
+            .replace_speaker("文", &speakers[1].speaker_id, "ou_new", &user())
+            .await
+            .unwrap()
+            .success()
+    );
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    check(
+        &requests[0],
+        "GET /open-apis/minutes/v1/minutes/%E6%96%87/transcript/speakerlist",
+        "user",
+        None,
+    );
+    check(
+        &requests[1],
+        "PUT /open-apis/minutes/v1/minutes/%E6%96%87/transcript/speaker?user_id_type=open_id",
+        "user",
+        Some(json!({"from_speaker_id":"second+/=", "to_user_id":"ou_new"})),
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn transcript_words_preserve_target_text_and_partial_outcomes_in_server_order() {
+    let (addr, server, requests) =
+        mock_server_with_requests(vec![success(json!({"replace_word_counts":[
+            {"source_word":"Foo", "replace_count":0},
+            {"source_word":"foo", "replace_count":"2"},
+            {"source_word":"absent"}
+        ]}))])
+        .await;
+    let edits = [
+        WordReplacement::new(" foo ", "  替换\n"),
+        WordReplacement::new("Foo", ""),
+        WordReplacement::new("absent", "other"),
+        WordReplacement::new("omitted", "new"),
+    ];
+    let response = client(addr)
+        .minutes()
+        .transcript
+        .replace_words("文", &edits, &user())
+        .await
+        .unwrap();
+    let counts = response.data.unwrap().replace_word_counts.unwrap();
+    assert_eq!(
+        counts
+            .iter()
+            .map(|c| (c.source_word.as_str(), c.replace_count))
+            .collect::<Vec<_>>(),
+        [("Foo", Some(0)), ("foo", Some(2)), ("absent", None)]
+    );
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    check(
+        &requests[0],
+        "PUT /open-apis/minutes/v1/minutes/%E6%96%87/transcript/word",
+        "user",
+        Some(json!({"minute_token":"文","replace_words":[
+            {"source_word":"foo","target_word":"  替换\n"},
+            {"source_word":"Foo","target_word":""},
+            {"source_word":"absent","target_word":"other"},
+            {"source_word":"omitted","target_word":"new"}
+        ]})),
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn transcript_word_counts_distinguish_missing_empty_zero_and_invalid_results() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        http_response(200, r#"{"code":0}"#),
+        success(json!({})),
+        success(json!({"replace_word_counts":null})),
+        success(json!({"replace_word_counts":[]})),
+        success(json!({"replace_word_counts":[{"source_word":"x","replace_count":"0"}]})),
+        success(
+            json!({"replace_word_counts":[{"source_word":"x","replace_count":"private-invalid"}]}),
+        ),
+    ])
+    .await;
+    let sdk = client(addr);
+    let transcript = sdk.minutes().transcript;
+    let edits = [WordReplacement::new("x", "y")];
+    let option = user();
+    let replace = || transcript.replace_words("minute", &edits, &option);
+    for _ in 0..3 {
+        assert!(
+            replace()
+                .await
+                .unwrap()
+                .data
+                .and_then(|data| data.replace_word_counts)
+                .is_none()
+        );
+    }
+    let counts = async || {
+        replace()
+            .await
+            .unwrap()
+            .data
+            .unwrap()
+            .replace_word_counts
+            .unwrap()
+    };
+    assert!(counts().await.is_empty());
+    assert_eq!(counts().await[0].replace_count, Some(0));
+    let err = replace().await.unwrap_err();
+    assert!(!format!("{err:?} {err}").contains("private-"));
+    assert_eq!(requests.lock().unwrap().len(), 6);
+    server.abort();
+}
+
+#[tokio::test]
+async fn invalid_transcript_edits_fail_before_io_without_echoing_content() {
+    let (addr, server, requests) = mock_server_with_requests(vec![success(json!({}))]).await;
+    let sdk = client(addr);
+    let transcript = sdk.minutes().transcript;
+    let option = user();
+    let word = WordReplacement::new("private-source", "private-target");
+    let check_invalid = |err: LarkError| {
+        assert!(matches!(err, LarkError::IllegalParam(_)));
+        assert!(!format!("{err:?} {err}").contains("private-"));
+    };
+    for token in ["", "..", "private/token", "private%2Ftoken"] {
+        check_invalid(transcript.list_speakers(token, &option).await.unwrap_err());
+        check_invalid(
+            transcript
+                .replace_speaker(token, "id", "ou_user", &option)
+                .await
+                .unwrap_err(),
+        );
+        check_invalid(
+            transcript
+                .replace_words(token, &[word], &option)
+                .await
+                .unwrap_err(),
+        );
+    }
+    for (source, target) in [
+        ("  ", "ou_user"),
+        ("id", "private-user"),
+        ("id", "ou_"),
+        ("id", "ou_private user"),
+    ] {
+        check_invalid(
+            transcript
+                .replace_speaker("minute", source, target, &option)
+                .await
+                .unwrap_err(),
+        );
+    }
+    for edits in [
+        &[][..],
+        &[word, WordReplacement::new("  ", "x")],
+        &[word, WordReplacement::new(" private-source ", "x")],
+    ] {
+        check_invalid(
+            transcript
+                .replace_words("minute", edits, &option)
+                .await
+                .unwrap_err(),
+        );
+    }
+    assert!(requests.lock().unwrap().is_empty());
+    server.abort();
+}
+
+#[tokio::test]
+async fn transcript_operations_redact_typed_and_raw_diagnostics() {
+    static LOGS: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(Vec::new());
+    let guard = capture_logs(&LOGS);
+    let responses = [(403, 2091005), (200, 2091001), (200, 2091110)]
+        .into_iter()
+        .flat_map(|(status, code)| {
+            let response = http_response_with_headers(
+                status,
+                "Content-Type: application/json\r\nX-Tt-Logid: safe-id\r\n",
+                &json!({"code":code,"msg":"private-echo","data":"private-text"}).to_string(),
+            );
+            [response.clone(), response]
+        })
+        .collect();
+    let (addr, server, requests) = mock_server_with_requests(responses).await;
+    let sdk = LarkClient::builder("app", "secret")
+        .base_url(format!("http://{addr}"))
+        .log_req_at_debug()
+        .build()
+        .unwrap();
+    let transcript = sdk.minutes().transcript;
+    let option = user();
+    for (method, action, code) in [
+        (http::Method::GET, "speakerlist", 2091005),
+        (http::Method::PUT, "speaker", 2091001),
+        (http::Method::PUT, "word", 2091110),
+    ] {
+        let typed = match action {
+            "speakerlist" => transcript
+                .list_speakers("private-token", &option)
+                .await
+                .unwrap_err(),
+            "speaker" => transcript
+                .replace_speaker("private-token", "private-id", "ou_private-user", &option)
+                .await
+                .unwrap_err(),
+            _ => transcript
+                .replace_words(
+                    "private-token",
+                    &[WordReplacement::new("private-source", "private-target")],
+                    &option,
+                )
+                .await
+                .unwrap_err(),
+        };
+        let path = format!(
+            "/gateway/open-apis/minutes/v1/minutes/./private-extra/%2e%2e/private-token/transcript/{action}/?x=private-query"
+        );
+        let mut raw = ApiReq::new(method, path);
+        if raw.http_method == http::Method::PUT {
+            raw.body = Some(ReqBody::json(&json!({"text":"private-body"})).unwrap());
+        }
+        let raw = sdk
+            .raw_request_typed_with_token::<Value>(raw, AccessTokenType::User, &option)
+            .await
+            .unwrap_err();
+        for err in [typed, raw] {
+            assert!(!format!("{err:?} {err}").contains("private-"));
+            let LarkError::Api(e) = err else {
+                panic!("expected platform error")
+            };
+            assert_eq!(e.code, code);
+            assert_eq!(e.error.unwrap().log_id.as_deref(), Some("safe-id"));
+        }
+    }
+    drop(guard);
+    assert_eq!(requests.lock().unwrap().len(), 6);
+    let captured = LOGS.lock().unwrap();
+    let logs = String::from_utf8_lossy(&captured);
+    for action in ["speakerlist", "speaker", "word"] {
+        assert!(logs.contains(&format!(
+            "/open-apis/minutes/v1/minutes/:minute_token/transcript/{action}"
+        )));
+    }
     assert!(!logs.contains("private-"));
     server.abort();
 }
