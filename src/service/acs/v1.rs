@@ -4,7 +4,10 @@ use crate::config::Config;
 use crate::constants::AccessTokenType;
 use crate::error::LarkError;
 use crate::req::{FormDataField, RequestOption};
-use crate::service::common::{EmptyResp, PageQuery, RestRequest};
+use crate::service::common::{
+    DownloadResp, EmptyResp, PageQuery, RestRequest, validate_path_id, validate_tenant,
+};
+use crate::transport::SensitiveResource;
 
 // ── Domain types ──
 
@@ -794,6 +797,26 @@ impl<'a> GetAccessRecordAccessPhotoQuery<'a> {
 }
 
 impl AccessRecordAccessPhotoResource<'_> {
+    /// Download the buffered access photo for a record with a tenant token.
+    pub async fn download(
+        &self,
+        access_record_id: &str,
+        option: &RequestOption,
+    ) -> Result<DownloadResp, LarkError> {
+        validate_tenant(self.config, option)?;
+        validate_path_id("access_record_id", access_record_id)?;
+        RestRequest::new(
+            self.config,
+            http::Method::GET,
+            "/open-apis/acs/v1/access_records/:access_record_id/access_photo",
+            vec![AccessTokenType::Tenant],
+            option,
+        )
+        .path_param("access_record_id", access_record_id)
+        .download_checked(SensitiveResource::AcsAccessPhoto)
+        .await
+    }
+
     pub async fn get(
         &self,
         access_record_id: &str,
@@ -882,6 +905,29 @@ impl<'a> UpdateUserFaceQuery<'a> {
 }
 
 impl UserFaceResource<'_> {
+    /// Download a buffered face image with a tenant token. Omit `is_cropped`
+    /// for the platform default or set it to `false` to request the original.
+    pub async fn download_by_query(
+        &self,
+        query: &GetUserFaceQuery<'_>,
+        option: &RequestOption,
+    ) -> Result<DownloadResp, LarkError> {
+        validate_tenant(self.config, option)?;
+        validate_path_id("user_id", query.user_id)?;
+        RestRequest::new(
+            self.config,
+            http::Method::GET,
+            "/open-apis/acs/v1/users/:user_id/face",
+            vec![AccessTokenType::Tenant],
+            option,
+        )
+        .path_param("user_id", query.user_id)
+        .query("is_cropped", query.is_cropped)
+        .query("user_id_type", query.user_id_type)
+        .download_checked(SensitiveResource::AcsUserFace)
+        .await
+    }
+
     pub async fn get(
         &self,
         user_id: &str,

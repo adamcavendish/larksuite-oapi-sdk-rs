@@ -75,6 +75,17 @@ pub async fn mock_server_with_requests(
     tokio::task::JoinHandle<()>,
     Arc<Mutex<Vec<String>>>,
 ) {
+    mock_server_with_binary_responses(responses.into_iter().map(String::into_bytes).collect()).await
+}
+
+#[allow(dead_code)]
+pub async fn mock_server_with_binary_responses(
+    responses: Vec<Vec<u8>>,
+) -> (
+    std::net::SocketAddr,
+    tokio::task::JoinHandle<()>,
+    Arc<Mutex<Vec<String>>>,
+) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let responses = Arc::new(responses);
@@ -101,7 +112,7 @@ pub async fn mock_server_with_requests(
 
                     let idx = counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     let resp_idx = idx.min(responses.len() - 1);
-                    let _ = stream.write_all(responses[resp_idx].as_bytes()).await;
+                    let _ = stream.write_all(&responses[resp_idx]).await;
                     let _ = stream.shutdown().await;
                 });
             }
