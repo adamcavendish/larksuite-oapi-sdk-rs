@@ -87,6 +87,8 @@ examples, features, and coverage.
   artifacts and downloading the selected file version.
 - [Drive token lookup](drive-token-lookup.md) covers underlying object metadata
   resolution without implicit download or export.
+- [Moving from Wiki to Drive](drive-files.md#moving-from-wiki-to-drive) covers
+  root folder lookup, destination selection and asynchronous move results.
 - [File downloads](file-downloads.md) covers VC exports, ACS photos and
   CoreHR documents, including electronic signature files.
 - [Drive files and storage](drive-files.md) covers file history, version downloads,

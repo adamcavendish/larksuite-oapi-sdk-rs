@@ -1,5 +1,6 @@
 use super::*;
 use larksuite_oapi_sdk_rs::service::drive::CommentCreationTime;
+use larksuite_oapi_sdk_rs::service::wiki::DriveDestination;
 
 #[tokio::test]
 async fn drive_writes_separate_title_query_from_comment_body_and_preserve_timestamps() {
@@ -211,6 +212,12 @@ async fn drive_writes_do_not_retry_redirect_or_refresh_a_rejected_credential() {
                 )
                 .await
                 .unwrap_err(),
+            client
+                .wiki_v2()
+                .node
+                .move_to_drive("node", DriveDestination::Root, &option)
+                .await
+                .unwrap_err(),
         ] {
             assert!(!format!("{error:?}").contains("private-echo"));
             match status {
@@ -229,7 +236,7 @@ async fn drive_writes_do_not_retry_redirect_or_refresh_a_rejected_credential() {
             }
         }
         let requests = requests.lock().unwrap();
-        assert_eq!(requests.len(), 7);
+        assert_eq!(requests.len(), 8);
         assert!(requests[0].starts_with("POST /open-apis/auth/v3/tenant_access_token/internal "));
         assert!(requests[1].starts_with("PATCH /open-apis/drive/v1/files/doc?type=docx "));
         assert!(requests[2].starts_with("POST /open-apis/drive/v1/files/doc/new_comments "));
@@ -256,6 +263,12 @@ async fn drive_writes_do_not_retry_redirect_or_refresh_a_rejected_credential() {
             "POST /open-apis/drive/v1/permissions/doc/members/apply?type=docx",
             "user",
             Some(json!({"perm":"view"})),
+        );
+        check(
+            &requests[7],
+            "POST /open-apis/wiki/v2/nodes/node/move_wiki_to_docs",
+            "managed",
+            Some(json!({})),
         );
         server.abort();
     }
@@ -534,5 +547,168 @@ async fn permission_requests_preserve_remarks_and_optional_submission_status() {
             Some(expected),
         );
     }
+    server.abort();
+}
+
+#[tokio::test]
+async fn wiki_moves_require_an_explicit_destination_and_leave_task_reads_to_the_caller() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({"task_id":"signed/+%="})),
+        success(json!({"task_id":"second"})),
+    ])
+    .await;
+    let client = client_for(addr);
+    let nodes = client.wiki_v2().node;
+    // The transport gives an explicit user token precedence on dual-token endpoints.
+    let both = RequestOption {
+        tenant_access_token: Some("tenant".into()),
+        ..user()
+    };
+    let response = nodes
+        .move_to_drive("文", DriveDestination::Folder("fld"), &both)
+        .await
+        .unwrap();
+    assert_eq!(response.data.unwrap().task_id, "signed/+%=");
+    nodes
+        .move_to_drive("node", DriveDestination::Root, &tenant())
+        .await
+        .unwrap();
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    check(
+        &requests[0],
+        "POST /open-apis/wiki/v2/nodes/%E6%96%87/move_wiki_to_docs",
+        "user",
+        Some(json!({"folder_token":"fld"})),
+    );
+    check(
+        &requests[1],
+        "POST /open-apis/wiki/v2/nodes/node/move_wiki_to_docs",
+        "tenant",
+        Some(json!({})),
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn wiki_move_validation_never_falls_back_to_root_or_looks_up_a_token() {
+    let (addr, server, requests) = mock_server_with_requests(vec![success(json!({}))]).await;
+    let client = client_for(addr);
+    let wiki = client.wiki_v2();
+    let option = RequestOption::default();
+    for token in [
+        "",
+        " ",
+        ".",
+        "..",
+        "private/part",
+        "private%2Ftoken",
+        "private?query",
+        "private\u{202e}token",
+    ] {
+        for err in [
+            wiki.node
+                .move_to_drive(token, DriveDestination::Root, &option)
+                .await
+                .unwrap_err(),
+            wiki.node
+                .move_to_drive("node", DriveDestination::Folder(token), &option)
+                .await
+                .unwrap_err(),
+        ] {
+            assert!(matches!(err, LarkError::IllegalParam(_)));
+            assert!(!format!("{err} {err:?}").contains("private"));
+        }
+    }
+    for id in ["", " ", ".", ".."] {
+        assert!(matches!(
+            wiki.task.get_move_to_drive(id, &option).await,
+            Err(LarkError::IllegalParam(_))
+        ));
+    }
+    let mut headers = http::HeaderMap::new();
+    headers.insert("authorization", "Bearer override".parse().unwrap());
+    let overridden = LarkClient::builder("app", "secret")
+        .base_url(format!("http://{addr}"))
+        .default_headers(headers.clone())
+        .build()
+        .unwrap();
+    let manual = LarkClient::builder("app", "secret")
+        .base_url(format!("http://{addr}"))
+        .disable_token_cache()
+        .build()
+        .unwrap();
+    for (sdk, option) in [
+        (&manual, RequestOption::default()),
+        (&overridden, user()),
+        (
+            &client,
+            RequestOption {
+                headers: Some(headers),
+                ..tenant()
+            },
+        ),
+        (
+            &client,
+            RequestOption {
+                file_download: true,
+                ..user()
+            },
+        ),
+        (
+            &client,
+            RequestOption {
+                user_access_token: Some(" ".into()),
+                ..Default::default()
+            },
+        ),
+        (
+            &client,
+            RequestOption {
+                app_access_token: Some("app".into()),
+                ..user()
+            },
+        ),
+    ] {
+        for err in [
+            sdk.drive().meta.root_folder(&option).await.unwrap_err(),
+            sdk.wiki_v2()
+                .node
+                .move_to_drive("node", DriveDestination::Root, &option)
+                .await
+                .unwrap_err(),
+            sdk.wiki_v2()
+                .task
+                .get_move_to_drive("task", &option)
+                .await
+                .unwrap_err(),
+        ] {
+            assert!(matches!(err, LarkError::IllegalParam(_)));
+        }
+    }
+    assert!(requests.lock().unwrap().is_empty());
+    server.abort();
+}
+
+#[tokio::test]
+async fn wiki_move_rejects_unusable_acknowledgements_without_resubmission() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        http_response(200, r#"{"code":0}"#),
+        success(json!({})),
+        success(json!({"task_id":" "})),
+    ])
+    .await;
+    let client = client_for(addr);
+    for _ in 0..3 {
+        assert!(
+            client
+                .wiki_v2()
+                .node
+                .move_to_drive("node", DriveDestination::Root, &user())
+                .await
+                .is_err()
+        );
+    }
+    assert_eq!(requests.lock().unwrap().len(), 3);
     server.abort();
 }

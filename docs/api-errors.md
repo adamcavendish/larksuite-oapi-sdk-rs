@@ -39,6 +39,7 @@ Contact user searches, [IM message lists and batch reads](im-chat-and-feed-group
 [feed shortcuts](im-chat-and-feed-groups.md#feed-shortcuts), personal profile queries,
 [VC exports, ACS photos and CoreHR file downloads](file-downloads.md),
 [Drive file history and downloads](drive-files.md#file-history-and-version-downloads),
+[Drive root folder lookups, Wiki moves to Drive and Wiki task reads](drive-files.md#moving-from-wiki-to-drive),
 [media preview results and downloads](drive-media-preview.md),
 [version restores and deletions](drive-files.md#restoring-and-deleting-file-versions),
 [Drive access requests](drive-files.md#requesting-access),
@@ -66,7 +67,7 @@ Task agent writes, [Base v3 schema reads](base-v3-schema.md),
 [view lifecycle and configuration writes](base-v3-views.md) and the
 [Base v3 record](base-v3-records.md) methods `batch_get`, `list_history`,
 `create`, `update`, `batch_create`, `batch_update` and `batch_delete`. SDK logs use
-path templates for the Calendar, Contact, IM, OKR, Profile, Drive, Mindnote, Minutes,
+path templates for the Calendar, Contact, IM, OKR, Profile, Drive, Wiki, Mindnote, Minutes,
 Board, VC, Spark and Base routes listed here to protect path IDs, names and document tokens.
 These protections also apply to raw requests, including paths with literal
 or percent-encoded dot segments.

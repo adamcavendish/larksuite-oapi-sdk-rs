@@ -18,6 +18,9 @@ pub(crate) enum SensitiveResource {
     OkrComment(&'static str),
     UserProfiles,
     DriveTitle,
+    DriveRootFolder,
+    WikiMoveToDrive,
+    WikiTask,
     DrivePreview(&'static str),
     DriveHistory,
     DriveDownload,
@@ -468,15 +471,26 @@ impl SensitiveResource {
         }
         // A file or user ID may itself be "open-apis". Match a complete
         // resource prefix and exactly one ID before the optional action.
-        let download_path = path.trim_end_matches('/');
+        let resource_path = path.trim_end_matches('/');
         let matches_id = |prefix: &str, action: &str| {
-            download_path
+            resource_path
                 .rsplit_once(prefix)
                 .and_then(|(_, tail)| tail.strip_suffix(action))
                 .is_some_and(|id| !id.is_empty() && !id.contains('/'))
         };
+        if method == http::Method::POST
+            && matches_id("/open-apis/wiki/v2/nodes/", "/move_wiki_to_docs")
+        {
+            return Some(Self::WikiMoveToDrive);
+        }
         if method == http::Method::GET {
-            if download_path.ends_with("/open-apis/vc/v1/exports/download") {
+            if resource_path.ends_with("/open-apis/drive/explorer/v2/root_folder/meta") {
+                return Some(Self::DriveRootFolder);
+            }
+            if matches_id("/open-apis/wiki/v2/tasks/", "") {
+                return Some(Self::WikiTask);
+            }
+            if resource_path.ends_with("/open-apis/vc/v1/exports/download") {
                 return Some(Self::VcExport);
             }
             if matches_id("/open-apis/acs/v1/access_records/", "/access_photo") {
@@ -690,6 +704,9 @@ impl SensitiveResource {
             Self::DriveHistory => Some("/open-apis/drive/v1/files/:file_token/history"),
             Self::DriveDownload => Some("/open-apis/drive/v1/files/:file_token/download"),
             Self::DriveTitle => Some("/open-apis/drive/v1/files/:file_token"),
+            Self::DriveRootFolder => Some("/open-apis/drive/explorer/v2/root_folder/meta"),
+            Self::WikiMoveToDrive => Some("/open-apis/wiki/v2/nodes/:node_token/move_wiki_to_docs"),
+            Self::WikiTask => Some("/open-apis/wiki/v2/tasks/:task_id"),
             Self::DriveComment => Some("/open-apis/drive/v1/files/:file_token/new_comments"),
             Self::DrivePermissionApply => {
                 Some("/open-apis/drive/v1/permissions/:token/members/apply")
@@ -743,6 +760,9 @@ impl SensitiveResource {
             Self::OkrComment(_) => "OKR comment",
             Self::UserProfiles => "User profiles",
             Self::DriveTitle => "Drive file title",
+            Self::DriveRootFolder => "Drive root folder",
+            Self::WikiMoveToDrive => "Wiki move to Drive",
+            Self::WikiTask => "Wiki task",
             Self::DrivePreview(_) => "Drive media preview",
             Self::DriveHistory => "Drive file history",
             Self::DriveDownload => "Drive file download",
@@ -804,6 +824,7 @@ impl SensitiveResource {
                 | Self::VcBotControl(_)
                 | Self::OkrComment(_)
                 | Self::DrivePermissionApply
+                | Self::WikiMoveToDrive
                 | Self::DriveSecureLabel(_)
                 | Self::DrivePreview(_)
                 | Self::DriveVersionWrite(_)
