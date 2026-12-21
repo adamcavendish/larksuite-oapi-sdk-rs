@@ -20,7 +20,9 @@ use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::timeout;
 use tokio_tungstenite::accept_hdr_async;
+use tokio_tungstenite::tungstenite::Error as WsError;
 use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
+use tracing_subscriber::fmt::writer::{MakeWriter, MakeWriterExt};
 
 struct Provider<F>(F);
 
@@ -42,6 +44,207 @@ fn client(addr: SocketAddr) -> LarkClient {
         .timeout(Duration::from_secs(2))
         .build()
         .unwrap()
+}
+
+#[tokio::test]
+async fn invalid_gateway_settings_stop_before_token_lookup_in_both_modes() {
+    let (addr, server, requests) = mock_server_with_requests(vec![http_response(200, "{}")]).await;
+    let sdk = client(addr);
+    for reconnect in [true, false] {
+        let ws = || {
+            sdk.ws_client(EventDispatcher::new("", ""))
+                .auto_reconnect(reconnect)
+                .tenant_access_token_provider(Arc::new(Provider(
+                    || -> std::future::Ready<Result<String, LarkError>> {
+                        panic!("invalid gateway settings reached token retrieval")
+                    },
+                )))
+                .on_reconnecting(|| panic!("invalid gateway settings triggered a retry"))
+        };
+        for configured in [
+            ws().connection_host(""),
+            ws().connection_host("secret@host.example"),
+            ws().connection_host("host.example:99999"),
+            ws().connection_headers(HashMap::from([(
+                "sEc-WeBsOcKeT-Key".into(),
+                "secret".into(),
+            )])),
+        ] {
+            let result = configured.start().await;
+            assert!(
+                matches!(result, Err(LarkError::IllegalParam(message)) if !message.contains("secret"))
+            );
+        }
+    }
+    assert!(requests.lock().unwrap().is_empty());
+    server.abort();
+}
+
+#[tokio::test]
+async fn forbidden_gateway_keeps_the_wire_url_private_and_stops_reconnecting() {
+    static LOGS: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+    // Other tests can register the shared WebSocket callsites first. Give the
+    // test binary one subscriber, and capture only this current-thread runtime.
+    let owner = std::thread::current().id();
+    tracing::subscriber::set_global_default(
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::INFO)
+            .with_writer(
+                (|| LOGS.make_writer()).with_filter(move |_| std::thread::current().id() == owner),
+            )
+            .finish(),
+    )
+    .unwrap();
+    let (gateway, gateway_server, handshakes) =
+        mock_server_with_requests(vec![http_response_with_headers(
+            403,
+            "Handshake-Msg: private-echo\r\nX-Tt-Logid: gateway-id\r\n",
+            "private-body",
+        )])
+        .await;
+    let target =
+        "/private-path?device_id=private-device&service_id=515151&signature=private-signature";
+    let body = serde_json::json!({"code":0,"data":{"URL":format!("ws://{gateway}{target}")}});
+    let (addr, server, requests) =
+        mock_server_with_requests(vec![http_response(200, &body.to_string())]).await;
+    let (tx, mut errors) = mpsc::unbounded_channel();
+    let ws = client(addr)
+        .ws_client(EventDispatcher::new("", ""))
+        .tenant_access_token_provider(Arc::new(Provider(|| ready(Ok("private-token".into())))))
+        .on_error(move |error| tx.send(format!("{error} {error:?}")).unwrap())
+        .on_ready(|| panic!("rejected gateway became ready"));
+    let control = ws.control();
+    let ws = ws.on_reconnecting(move || control.close());
+    let result = timeout(Duration::from_secs(3), ws.start()).await.unwrap();
+    assert_eq!(requests.lock().unwrap().len(), 1);
+    let handshakes = handshakes.lock().unwrap();
+    assert_eq!(handshakes.len(), 1);
+    assert!(handshakes[0].starts_with(&format!("GET {target} HTTP/1.1")));
+    assert!(!handshakes[0].contains("private-token"));
+    let logs = String::from_utf8(LOGS.lock().unwrap().clone()).unwrap();
+    assert!(logs.contains(&format!("ws://{gateway}")), "{logs:?}");
+    assert!(!logs.contains("private-") && !logs.contains("515151"));
+    let error = result.unwrap_err();
+    let reported = errors.try_recv().unwrap();
+    assert_eq!(reported, format!("{error} {error:?}"));
+    assert!(!reported.contains("private-"));
+    assert!(errors.try_recv().is_err());
+    let LarkError::Api(api) = error else {
+        panic!("expected a gateway code")
+    };
+    assert_eq!(api.code, 403);
+    assert_eq!(api.error.unwrap().log_id.as_deref(), Some("gateway-id"));
+    gateway_server.abort();
+    server.abort();
+}
+
+#[tokio::test]
+async fn handshake_headers_override_http_status_and_only_connection_limits_stop_514() {
+    let response = http_response(
+        200,
+        r#"{"code":0,"data":{"URL":"wss://gateway.example/ws"}}"#,
+    );
+    let (addr, server, requests) = mock_server_with_requests(vec![response]).await;
+    let cases = [
+        (503, "403", "", 403, true),
+        (403, "0", "", 403, true),
+        (403, "invalid", "", 403, true),
+        (403, "514", "1000040350", 514, true),
+        (403, "514", "1000040351", 514, false),
+        (403, "514", "invalid", 514, false),
+        (503, "0", "", 503, false),
+    ];
+    for (status, code, auth, expected, terminal) in cases {
+        let (tx, mut errors) = mpsc::unbounded_channel();
+        let ws = client(addr)
+            .ws_client(EventDispatcher::new("", ""))
+            .websocket_connector(move |_| async move {
+                Err(WsError::Http(
+                    http::Response::builder()
+                        .status(status)
+                        .header("Handshake-Status", code)
+                        .header("Handshake-Autherrcode", auth)
+                        .header("Handshake-Msg", "private-message")
+                        .body(Some(b"private-body".to_vec()))
+                        .unwrap(),
+                ))
+            })
+            .on_error(move |err| {
+                let LarkError::Api(api) = err else {
+                    panic!("expected handshake status")
+                };
+                assert!(!format!("{err:?}").contains("private-"));
+                tx.send(api.code).unwrap();
+            });
+        let control = ws.control();
+        let ws = ws.on_reconnecting(move || control.close());
+        let result = timeout(Duration::from_secs(3), ws.start()).await.unwrap();
+        assert_eq!(errors.try_recv().unwrap(), expected);
+        assert_eq!(result.is_err(), terminal);
+    }
+    assert_eq!(requests.lock().unwrap().len(), cases.len());
+    server.abort();
+}
+
+#[tokio::test]
+async fn rejected_candidate_stream_never_becomes_ready() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gateway = listener.local_addr().unwrap();
+    let peer = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        tokio_tungstenite::accept_async(stream).await.unwrap()
+    });
+    let body =
+        serde_json::json!({"code":0,"data":{"URL":format!("ws://{gateway}/ws?device_id=unused")}});
+    let (addr, server, _) =
+        mock_server_with_requests(vec![http_response(200, &body.to_string())]).await;
+    let ws = client(addr)
+        .ws_client(EventDispatcher::new("", ""))
+        .websocket_connector(|url| async move {
+            let (stream, mut response) = tokio_tungstenite::connect_async(url).await?;
+            *response.status_mut() = http::StatusCode::FORBIDDEN;
+            Ok((stream, response))
+        })
+        .on_ready(|| panic!("rejected candidate became ready"))
+        .on_reconnecting(|| panic!("forbidden candidate triggered reconnect"));
+    let control = ws.control();
+    let result = timeout(Duration::from_secs(3), ws.start()).await.unwrap();
+    assert!(matches!(result, Err(LarkError::Api(api)) if api.code == 403));
+    assert!(control.connection_id().is_none());
+    drop(peer.await.unwrap());
+    server.abort();
+}
+
+#[tokio::test]
+async fn custom_connector_failure_hides_dial_details_and_keeps_one_attempt_semantics() {
+    let response = http_response(
+        200,
+        r#"{"code":0,"data":{"URL":"wss://gateway.example/private-path"}}"#,
+    );
+    let (addr, server, requests) = mock_server_with_requests(vec![response]).await;
+    let (tx, mut errors) = mpsc::unbounded_channel();
+    client(addr)
+        .ws_client(EventDispatcher::new("", ""))
+        .auto_reconnect(false)
+        .websocket_connector(|url| async move {
+            Err(WsError::Io(std::io::Error::new(
+                std::io::ErrorKind::ConnectionRefused,
+                url,
+            )))
+        })
+        .on_error(move |error| {
+            assert!(matches!(error, LarkError::DialFailed(_)));
+            tx.send(format!("{error} {error:?}")).unwrap();
+        })
+        .start()
+        .await
+        .unwrap();
+    let error = errors.try_recv().unwrap();
+    assert!(error.contains("ConnectionRefused"));
+    assert!(!error.contains("private-path"));
+    assert_eq!(requests.lock().unwrap().len(), 1);
+    server.abort();
 }
 
 #[tokio::test]

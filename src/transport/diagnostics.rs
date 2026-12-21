@@ -68,6 +68,8 @@ pub(crate) enum SensitiveResource {
     SparkAnalytics,
     #[cfg(feature = "ws")]
     WsTenantToken,
+    #[cfg(feature = "ws")]
+    WsHandshake,
 }
 
 // A raw reference can itself be named "open-apis". Locate the entire Base
@@ -871,6 +873,8 @@ impl SensitiveResource {
             Self::SparkAnalytics => "Spark analytics",
             #[cfg(feature = "ws")]
             Self::WsTenantToken => "WebSocket tenant token bootstrap",
+            #[cfg(feature = "ws")]
+            Self::WsHandshake => "WebSocket handshake",
         }
     }
 
