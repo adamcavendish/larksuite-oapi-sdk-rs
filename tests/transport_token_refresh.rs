@@ -380,3 +380,44 @@ async fn failed_reissuance_returns_the_token_error_without_another_resource_requ
     assert_eq!(requests.len(), 3);
     assert!(requests[2].starts_with("POST /open-apis/auth/v3/tenant_access_token/internal "));
 }
+
+#[tokio::test]
+async fn calendar_creation_refreshes_managed_credentials_only_with_a_stable_key() {
+    use larksuite_oapi_sdk_rs::service::calendar::{CreateEventQuery, CreateEventReqBody};
+    for key in [None, Some("stable")] {
+        let (addr, server, requests) = mock_server_with_requests(vec![
+            tenant_token("old"),
+            rejected_token(99991663, "expired"),
+            tenant_token("new"),
+            http_response(200, r#"{"code":0,"data":{"event":{"event_id":"one"}}}"#),
+        ])
+        .await;
+        let client = LarkClient::builder("app", "secret")
+            .base_url(format!("http://{addr}"))
+            .build()
+            .unwrap();
+        let body = CreateEventReqBody::default();
+        let query = CreateEventQuery::new("cal", &body).idempotency_key(key);
+        let result = client
+            .calendar()
+            .event
+            .create_by_query(&query, &RequestOption::default())
+            .await;
+        let requests = requests.lock().unwrap();
+        assert!(requests[1].contains("authorization: Bearer old\r\n"));
+        if key.is_some() {
+            assert!(result.unwrap().success());
+            assert_eq!(requests.len(), 4);
+            assert!(requests[3].contains("authorization: Bearer new\r\n"));
+            for index in [1, 3] {
+                assert!(requests[index].starts_with(
+                    "POST /open-apis/calendar/v4/calendars/cal/events?idempotency_key=stable "
+                ));
+            }
+        } else {
+            assert_rejection(result.unwrap_err(), 99991663, "expired");
+            assert_eq!(requests.len(), 2);
+        }
+        server.abort();
+    }
+}

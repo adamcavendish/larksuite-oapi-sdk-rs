@@ -170,6 +170,7 @@ requests connect directly. WebSocket connections use their separate connector.
 | Exchange or refresh OAuth tokens | [`examples/authen_oauth.rs`](examples/authen_oauth.rs) and [OAuth SSO guide](docs/oauth-sso.md) |
 | Use marketplace ClientAssertion authentication | [Marketplace ClientAssertion guide](docs/marketplace-client-assertion.md) |
 | Join a shared calendar event | [Events, WebSockets, and channels](docs/events-and-channels.md#calendar-share-token-joins) |
+| Create an event with an idempotency key and read meeting details | [Calendar events](docs/events-and-channels.md#creating-and-reading-calendar-events) |
 | Receive webhook events | [`examples/event_handler.rs`](examples/event_handler.rs) |
 | Send a validated interactive card | [`examples/card_send.rs`](examples/card_send.rs) and [Cards guide](docs/cards.md) |
 | Stream a CardKit document | [`examples/cardkit_stream.rs`](examples/cardkit_stream.rs) and [Cards guide](docs/cards.md) |

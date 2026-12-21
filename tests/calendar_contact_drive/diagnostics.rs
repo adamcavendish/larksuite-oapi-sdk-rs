@@ -841,3 +841,109 @@ async fn drive_root_and_wiki_moves_hide_tokens_and_results_in_typed_and_raw_diag
     assert!(!logs.contains("private-"));
     server.abort();
 }
+
+#[tokio::test]
+async fn event_diagnostics_hide_keys_attendees_and_meeting_notes_on_typed_and_raw_calls() {
+    use larksuite_oapi_sdk_rs::service::calendar::{
+        CreateEventQuery, CreateEventReqBody, GetEventQuery, ListEventQuery,
+    };
+    static LOGS: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+    let guard = capture_logs(&LOGS);
+    let mut responses = vec![
+        success(json!({"event":{"summary":"private-summary"}})),
+        success(json!({"event":{"vchat":{"meeting_settings":{"password":"private-pin"}}}})),
+        success(json!({"items":[{"attachments":[{"file_token":"private-file"}]}]})),
+        success(json!({"instance_relation_infos":[{"meeting_notes":["private-note"]}]})),
+    ];
+    responses.extend(std::iter::repeat_n(
+        http_response_with_headers(
+            403,
+            "Content-Type: application/json\r\nX-Tt-Logid: safe-id\r\n",
+            r#"{"code":123,"msg":"private-echo","data":"private-value"}"#,
+        ),
+        5,
+    ));
+    responses.push(http_response(200, r#"{"code":42,"msg":"neighbor"}"#));
+    let (addr, server, requests) = mock_server_with_requests(responses).await;
+    let client = LarkClient::builder("app", "secret")
+        .base_url(format!("http://{addr}"))
+        .log_req_at_debug()
+        .build()
+        .unwrap();
+    let events = client.calendar().event;
+    let body = CreateEventReqBody {
+        summary: Some("private-title".into()),
+        ..Default::default()
+    };
+    let query = CreateEventQuery::new("private-calendar", &body).idempotency_key("private-key");
+    events.create_by_query(&query, &user()).await.unwrap();
+    events
+        .get_by_query(
+            &GetEventQuery::new("private-calendar", "private-event").need_meeting_settings(true),
+            &user(),
+        )
+        .await
+        .unwrap();
+    events
+        .list_by_query(
+            &ListEventQuery::new("private-calendar").op_user_id("private-user"),
+            &tenant(),
+        )
+        .await
+        .unwrap();
+    events
+        .get_instance_relation("private-calendar", "private-id", &user())
+        .await
+        .unwrap();
+    let check_error = |err: LarkError| {
+        assert!(!format!("{err} {err:?}").contains("private-"));
+        let LarkError::Api(e) = err else {
+            panic!("expected API error")
+        };
+        assert_eq!(e.code, 123);
+        assert_eq!(e.error.unwrap().log_id.as_deref(), Some("safe-id"));
+    };
+    check_error(events.create_by_query(&query, &user()).await.unwrap_err());
+    for (method, tail) in [
+        (http::Method::POST, "private-calendar/events"),
+        (http::Method::GET, "open-apis/events"),
+        (http::Method::GET, "private-calendar/events/private-event"),
+        (
+            http::Method::POST,
+            "private-calendar/events/mget_instance_relation_info",
+        ),
+    ] {
+        let mut raw = ApiReq::new(
+            method,
+            format!(
+                "/gateway/open-apis/calendar/v4/calendars/./private-extra/%2e%2e/{tail}/?q=private-query"
+            ),
+        );
+        if raw.http_method == http::Method::POST {
+            raw.body = Some(ReqBody::json(&json!({"text":"private-body"})).unwrap());
+        }
+        check_error(
+            client
+                .raw_request_typed_with_token::<Value>(raw, AccessTokenType::User, &user())
+                .await
+                .unwrap_err(),
+        );
+    }
+    drop(guard);
+    let neighbor = ApiReq::new(
+        http::Method::GET,
+        "/open-apis/calendar/v4/calendars/cal/events/instance_view",
+    );
+    let err = client
+        .raw_request_typed_with_token::<Value>(neighbor, AccessTokenType::User, &user())
+        .await
+        .unwrap_err();
+    assert!(matches!(err, LarkError::Api(e) if e.msg == "neighbor"));
+    assert_eq!(requests.lock().unwrap().len(), 10);
+    let captured = LOGS.lock().unwrap();
+    let logs = String::from_utf8_lossy(&captured);
+    assert!(logs.contains("calendars/:calendar_id/events/:event_id"));
+    assert!(logs.contains("calendars/:calendar_id/events/mget_instance_relation_info"));
+    assert!(!logs.contains("private-"));
+    server.abort();
+}

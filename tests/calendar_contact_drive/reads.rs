@@ -1,4 +1,5 @@
 use super::*;
+use larksuite_oapi_sdk_rs::service::calendar::{GetEventQuery, ListEventQuery};
 
 #[tokio::test]
 async fn event_cards_preserve_highlights_times_filters_and_opaque_cursors() {
@@ -870,5 +871,198 @@ async fn wiki_move_task_reads_preserve_signed_ids_and_distinguish_completion_fro
         "user",
         None,
     );
+    server.abort();
+}
+
+#[tokio::test]
+async fn calendar_event_details_and_lists_retain_optional_fields_and_query_options() {
+    let event = json!({
+        "event_id":"id","description_rich":"<p>Review</p>", "self_rsvp_status":"accept",
+        "attachments":[{"file_token":"file","file_size":"9007199254740993","name":"notes","is_deleted":false}],
+        "schemas":[{"ui_name":"button","ui_status":"active","app_link":"https://example.org"}],
+        "event_check_in":{"enable_check_in":true,"need_notify_attendees":false,
+            "check_in_start_time":{"time_type":"before_event_start","duration":5},
+            "check_in_end_time":{"time_type":"after_event_end","duration":0}},
+        "create_time":"1783000000","source":"external",
+        "vchat":{"meeting_settings":{"open_lobby":false,"assign_hosts":["host"],"allow_attendees_start":true}},
+        "attendees":[],"has_more_attendee":false
+    });
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({"event":event})),
+        success(json!({"items":[event],"has_more":true,"page_token":"next"})),
+        success(json!({"event":{"summary":"simple"}})),
+        success(json!({"items":[]})),
+    ])
+    .await;
+    let client = client_for(addr);
+    let events = client.calendar().event;
+    let detail = GetEventQuery::new("cal/%", "id?#")
+        .user_id_type("open_id")
+        .need_meeting_settings(true)
+        .need_attendee(false)
+        .max_attendee_num(100)
+        .op_user_id("ou_1");
+    let found = events
+        .get_by_query(&detail, &tenant())
+        .await
+        .unwrap()
+        .data
+        .unwrap()
+        .event
+        .unwrap();
+    assert_eq!(json!(found), event);
+    let list = ListEventQuery::new("cal/%")
+        .page_size(20)
+        .page_token("a+/=")
+        .op_user_id("ou_1")
+        .user_id_type("open_id");
+    let page = events
+        .list_by_query(&list, &tenant())
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    assert_eq!(page.page_token.as_deref(), Some("next"));
+    assert_eq!(json!(page.items[0]), event);
+    let simple = events
+        .get("cal", "id", None, &user())
+        .await
+        .unwrap()
+        .data
+        .unwrap()
+        .event
+        .unwrap();
+    assert_eq!(json!(simple), json!({"summary":"simple"}));
+    events
+        .list_by_query(&ListEventQuery::new("cal"), &user())
+        .await
+        .unwrap();
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 4);
+    check(
+        &requests[0],
+        "GET /open-apis/calendar/v4/calendars/cal%2F%25/events/id%3F%23?max_attendee_num=100&need_attendee=false&need_meeting_settings=true&op_user_id=ou_1&user_id_type=open_id",
+        "tenant",
+        None,
+    );
+    check(
+        &requests[1],
+        "GET /open-apis/calendar/v4/calendars/cal%2F%25/events?op_user_id=ou_1&page_size=20&page_token=a%2B%2F%3D&user_id_type=open_id",
+        "tenant",
+        None,
+    );
+    check(
+        &requests[2],
+        "GET /open-apis/calendar/v4/calendars/cal/events/id",
+        "user",
+        None,
+    );
+    check(
+        &requests[3],
+        "GET /open-apis/calendar/v4/calendars/cal/events",
+        "user",
+        None,
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn event_relations_keep_all_ids_notes_and_per_instance_failures() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({"instance_relation_infos":[{
+            "instance_id":"one","meeting_instance_ids":["001","002"],"meeting_notes":["a","b"],"ai_meeting_notes":["ai"]
+        }],"failed_instance_ids":[]})),
+        success(json!({"failed_instance_ids":[{"instance_id":"two","fail_msg":"No Permission"}]})),
+    ]).await;
+    let client = client_for(addr);
+    let events = client.calendar().event;
+    let data = events
+        .get_instance_relation("cal/1", "one", &user())
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    let infos = data.instance_relation_infos.unwrap();
+    assert_eq!(infos[0].instance_id.as_deref(), Some("one"));
+    assert_eq!(
+        infos[0].meeting_instance_ids.as_ref().unwrap(),
+        &["001", "002"]
+    );
+    assert_eq!(infos[0].meeting_notes.as_ref().unwrap(), &["a", "b"]);
+    assert_eq!(infos[0].ai_meeting_notes.as_ref().unwrap(), &["ai"]);
+    assert!(data.failed_instance_ids.unwrap().is_empty());
+    let data = events
+        .get_instance_relation("cal/1", "two", &user())
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    assert!(data.instance_relation_infos.is_none());
+    let failures = data.failed_instance_ids.unwrap();
+    assert_eq!(failures[0].instance_id.as_deref(), Some("two"));
+    assert_eq!(failures[0].fail_msg.as_deref(), Some("No Permission"));
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    for (request, id) in requests.iter().zip(["one", "two"]) {
+        check(
+            request,
+            "POST /open-apis/calendar/v4/calendars/cal%2F1/events/mget_instance_relation_info",
+            "user",
+            Some(
+                json!({"instance_ids":[id],"need_meeting_instance_ids":true,"need_meeting_notes":true,"need_ai_meeting_notes":false}),
+            ),
+        );
+    }
+    server.abort();
+}
+
+#[tokio::test]
+async fn invalid_event_filters_and_credentials_fail_before_lookup() {
+    let (addr, server, requests) = mock_server_with_requests(vec![success(json!({}))]).await;
+    let client = client_for(addr);
+    let events = client.calendar().event;
+    let query = GetEventQuery::new("cal", "id");
+    let list = ListEventQuery::new("cal");
+    for err in [
+        events
+            .get_by_query(&query.max_attendee_num(-1), &user())
+            .await
+            .unwrap_err(),
+        events
+            .get_by_query(&query.max_attendee_num(101), &user())
+            .await
+            .unwrap_err(),
+        events
+            .get_by_query(&query.op_user_id("ou_1"), &user())
+            .await
+            .unwrap_err(),
+        events
+            .list_by_query(&list.op_user_id("ou_1"), &user())
+            .await
+            .unwrap_err(),
+        events
+            .list_by_query(&list.op_user_id("  "), &tenant())
+            .await
+            .unwrap_err(),
+        events
+            .get_instance_relation("cal", "one", &tenant())
+            .await
+            .unwrap_err(),
+        events
+            .get_instance_relation("cal", "one", &RequestOption::default())
+            .await
+            .unwrap_err(),
+        events
+            .get_instance_relation("cal", "  ", &user())
+            .await
+            .unwrap_err(),
+        events
+            .get_instance_relation("..", "one", &user())
+            .await
+            .unwrap_err(),
+    ] {
+        assert!(matches!(err, LarkError::IllegalParam(_)));
+    }
+    assert!(requests.lock().unwrap().is_empty());
     server.abort();
 }
