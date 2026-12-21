@@ -173,6 +173,7 @@ requests connect directly. WebSocket connections use their separate connector.
 | Create an event with an idempotency key and read meeting details | [Calendar events](docs/events-and-channels.md#creating-and-reading-calendar-events) |
 | Write Markdown, attachments and check-in settings | [Calendar event updates](docs/events-and-channels.md#writing-descriptions-attachments-and-check-in-settings) |
 | Read an agenda or page through a recurring series | [Calendar occurrences](docs/events-and-channels.md#reading-calendar-occurrences) |
+| Delete an event, clear one exception or reply to an invitation | [Calendar deletion and RSVP](docs/events-and-channels.md#deleting-events-and-replying-to-invitations) |
 | Invite and remove attendees or read room forms | [Calendar attendees](docs/events-and-channels.md#managing-event-attendees) |
 | Receive webhook events | [`examples/event_handler.rs`](examples/event_handler.rs) |
 | Send a validated interactive card | [`examples/card_send.rs`](examples/card_send.rs) and [Cards guide](docs/cards.md) |

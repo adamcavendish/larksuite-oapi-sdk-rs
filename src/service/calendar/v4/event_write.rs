@@ -1,7 +1,9 @@
 use serde::Serialize;
 
-use super::{CheckInTime, EventCheckIn, PatchEventReqBody};
+use super::{CheckInTime, EventCheckIn, Instance, PatchEventReqBody, ReplyEventReqBody};
 use crate::error::LarkError;
+use crate::resp::CodeError;
+use crate::service::common::{EmptyResp, validate_path_id};
 
 /// An uploaded Calendar file to attach, or an existing attachment to remove.
 #[derive(Clone, Copy, Serialize)]
@@ -216,5 +218,120 @@ impl<'a> PatchEventQuery<'a> {
     pub fn options(mut self, options: EventWriteOptions<'a>) -> Self {
         self.options = options;
         self
+    }
+}
+
+/// Delete one event or explicitly clear one recurring exception.
+#[derive(Clone, Copy)]
+#[must_use]
+pub struct DeleteEventQuery<'a> {
+    pub(super) calendar_id: &'a str,
+    pub(super) event_id: &'a str,
+    pub(super) need_notification: Option<bool>,
+    pub(super) delete_exception: bool,
+}
+
+impl<'a> DeleteEventQuery<'a> {
+    /// Delete an event normally. Cancelling an occurrence retains its placeholder.
+    pub fn new(calendar_id: &'a str, event_id: &'a str) -> Self {
+        Self {
+            calendar_id,
+            event_id,
+            need_notification: None,
+            delete_exception: false,
+        }
+    }
+
+    /// Control attendee notifications for a normal deletion. Defaults to true.
+    /// Exception cleanup requires an explicit false and sets it automatically.
+    pub fn need_notification(mut self, value: impl Into<Option<bool>>) -> Self {
+        self.need_notification = value.into();
+        self
+    }
+
+    /// Clear a single exception, including a cancelled placeholder, without notifying attendees.
+    ///
+    /// Use only when preparing a series-wide change. Clearing the exception
+    /// can make the original occurrence visible again. The SDK uses the supplied
+    /// instance without reading the series or changing its master event.
+    pub fn for_exception_cleanup(
+        calendar_id: &'a str,
+        instance: &'a Instance,
+    ) -> Result<Self, LarkError> {
+        let Some(event_id) = instance.event_id.as_deref() else {
+            return Err(LarkError::IllegalParam("missing exception event_id".into()));
+        };
+        validate_path_id("calendar_id", calendar_id)?;
+        validate_path_id("event_id", event_id)?;
+        if instance.is_exception != Some(true)
+            || instance.recurring_event_id.as_deref() == Some(event_id)
+        {
+            return Err(LarkError::IllegalParam(
+                "expected a recurring event exception".into(),
+            ));
+        }
+        Ok(Self {
+            calendar_id,
+            event_id,
+            need_notification: Some(false),
+            delete_exception: true,
+        })
+    }
+}
+
+/// Result of [super::CalendarEventResource::delete_if_exists].
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub enum DeleteEventOutcome {
+    /// Calendar accepted the deletion.
+    Deleted(Box<EmptyResp>),
+    /// Calendar returned code 193003. Retain the sanitized error and diagnostic ID.
+    AlreadyDeleted(Box<CodeError>),
+}
+
+/// A response to a calendar invitation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RsvpStatus {
+    /// Accept the invitation.
+    Accept,
+    /// Decline the invitation.
+    Decline,
+    /// Indicate tentative attendance.
+    Tentative,
+}
+
+impl RsvpStatus {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Accept => "accept",
+            Self::Decline => "decline",
+            Self::Tentative => "tentative",
+        }
+    }
+}
+
+impl ReplyEventReqBody {
+    /// Build a reply with a supported RSVP status.
+    pub fn new(status: RsvpStatus) -> Self {
+        Self {
+            rsvp_status: Some(status.as_str().into()),
+        }
+    }
+
+    pub(super) fn validate(&self) -> Result<(), LarkError> {
+        if ![
+            RsvpStatus::Accept,
+            RsvpStatus::Decline,
+            RsvpStatus::Tentative,
+        ]
+        .iter()
+        .any(|status| self.rsvp_status.as_deref() == Some(status.as_str()))
+        {
+            return Err(LarkError::IllegalParam(
+                "expected an accept, decline or tentative RSVP".into(),
+            ));
+        }
+        Ok(())
     }
 }
