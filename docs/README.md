@@ -19,6 +19,8 @@ examples, features, and coverage.
   dispatch, long connections, trusted user channels, replies, and updates.
 - [Creating and reading calendar events](events-and-channels.md#creating-and-reading-calendar-events)
   covers retry behavior, attendees, meeting settings and meeting notes.
+- [Event descriptions, attachments and check-in settings](events-and-channels.md#writing-descriptions-attachments-and-check-in-settings)
+  covers Markdown, file tokens, notifications and single-attempt updates.
 - [Calendar event search and sharing](events-and-channels.md#finding-and-sharing-events)
   covers filtered searches and retrieving share links.
 - [Contact user search](../src/service/contact/v3/user_search.rs) shows how

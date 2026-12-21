@@ -845,7 +845,8 @@ async fn drive_root_and_wiki_moves_hide_tokens_and_results_in_typed_and_raw_diag
 #[tokio::test]
 async fn event_diagnostics_hide_keys_attendees_and_meeting_notes_on_typed_and_raw_calls() {
     use larksuite_oapi_sdk_rs::service::calendar::{
-        CreateEventQuery, CreateEventReqBody, GetEventQuery, ListEventQuery,
+        CreateEventQuery, CreateEventReqBody, EventAttachmentChange, EventWriteOptions,
+        GetEventQuery, ListEventQuery, PatchEventQuery, PatchEventReqBody,
     };
     static LOGS: Mutex<Vec<u8>> = Mutex::new(Vec::new());
     let guard = capture_logs(&LOGS);
@@ -861,7 +862,7 @@ async fn event_diagnostics_hide_keys_attendees_and_meeting_notes_on_typed_and_ra
             "Content-Type: application/json\r\nX-Tt-Logid: safe-id\r\n",
             r#"{"code":123,"msg":"private-echo","data":"private-value"}"#,
         ),
-        5,
+        7,
     ));
     responses.push(http_response(200, r#"{"code":42,"msg":"neighbor"}"#));
     let (addr, server, requests) = mock_server_with_requests(responses).await;
@@ -904,7 +905,16 @@ async fn event_diagnostics_hide_keys_attendees_and_meeting_notes_on_typed_and_ra
         assert_eq!(e.error.unwrap().log_id.as_deref(), Some("safe-id"));
     };
     check_error(events.create_by_query(&query, &user()).await.unwrap_err());
+    let changes = [EventAttachmentChange::remove("private-token")];
+    let body = PatchEventReqBody::default();
+    let patch = PatchEventQuery::new("private-calendar", "private-event", &body).options(
+        EventWriteOptions::new()
+            .description_rich("private-description")
+            .attachments(&changes),
+    );
+    check_error(events.patch_by_query(&patch, &tenant()).await.unwrap_err());
     for (method, tail) in [
+        (http::Method::PATCH, "private-calendar/events/private-event"),
         (http::Method::POST, "private-calendar/events"),
         (http::Method::GET, "open-apis/events"),
         (http::Method::GET, "private-calendar/events/private-event"),
@@ -919,7 +929,7 @@ async fn event_diagnostics_hide_keys_attendees_and_meeting_notes_on_typed_and_ra
                 "/gateway/open-apis/calendar/v4/calendars/./private-extra/%2e%2e/{tail}/?q=private-query"
             ),
         );
-        if raw.http_method == http::Method::POST {
+        if raw.http_method != http::Method::GET {
             raw.body = Some(ReqBody::json(&json!({"text":"private-body"})).unwrap());
         }
         check_error(
@@ -939,7 +949,7 @@ async fn event_diagnostics_hide_keys_attendees_and_meeting_notes_on_typed_and_ra
         .await
         .unwrap_err();
     assert!(matches!(err, LarkError::Api(e) if e.msg == "neighbor"));
-    assert_eq!(requests.lock().unwrap().len(), 10);
+    assert_eq!(requests.lock().unwrap().len(), 12);
     let captured = LOGS.lock().unwrap();
     let logs = String::from_utf8_lossy(&captured);
     assert!(logs.contains("calendars/:calendar_id/events/:event_id"));
