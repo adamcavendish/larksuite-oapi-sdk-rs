@@ -286,6 +286,61 @@ and preserves any AI notes the server includes. A missing entry leaves
 the outcome unknown. Keep meeting settings, document tokens and raw
 responses out of application logs.
 
+### Reading calendar occurrences
+
+Use `instance_view_range` for an agenda across the calendar or
+`instances_iterator_by_query` to follow pages for one recurring series.
+Both accept user or tenant credentials through SDK token options in JSON
+mode, with a scope such as `calendar:calendar.event:read`. Both expose
+`Instance::description_rich` alongside the plain description and
+`Instance::self_rsvp_status` for the current calendar.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::service::calendar::InstancesEventQuery;
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+
+# async fn read(client: &LarkClient, calendar_id: &str, series_id: &str, option: &RequestOption) -> Result<(), LarkError> {
+let events = client.calendar().event;
+let agenda = events
+    .instance_view_range(calendar_id, 1_767_225_600, 1_772_323_199, Some("open_id"), option)
+    .await?;
+
+let query = InstancesEventQuery::new(calendar_id, series_id)
+    .start_time("1767225600")
+    .end_time("1772323199")
+    .page_size(50);
+let mut series = events.instances_iterator_by_query(&query).limit(100);
+while let Some(occurrence) = series.next(option).await? {
+    if occurrence.is_exception == Some(true) {
+        // A changed or cancelled occurrence can differ from its series.
+        let status = occurrence.status.as_deref();
+    }
+}
+# Ok(())
+# }
+```
+
+The agenda helper accepts inclusive Unix seconds. It reads earlier windows
+first, keeping each interval shorter than 40 days. Calendar errors
+`193103` (range too long) and `193104` (too many events) can trigger
+smaller requests. Splitting stops after ten levels, or for `193104` when
+the span is already two hours or less. An unrecoverable error discards
+partial results. Use `instance_view_by_query` for a single window without
+automatic splitting.
+
+The helper keeps the first occurrence with a given event ID, start and end.
+It distinguishes all-day dates and time zones, preserves rows missing a
+key field and includes cancellations. Results follow window and response
+order. The SDK never infers the current user's RSVP from the room list.
+
+For a recurring series, supply the master event ID and a window of at most
+two years. Use `InstancesEventQuery::page_token` to resume. The iterator
+fetches lazily with the same filters and stops on an empty page, the last
+page or the item limit. Use the same credentials for every call to `next`.
+A page token resumes at a page boundary and can skip buffered items if the
+limit falls inside a page. For exact page boundaries and response metadata,
+use `instances_by_query` directly.
+
 ### Managing event attendees
 
 Use `client.calendar().attendee` for invitations, removals and one-page
