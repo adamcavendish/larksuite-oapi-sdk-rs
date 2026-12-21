@@ -1,8 +1,9 @@
 use super::*;
 use larksuite_oapi_sdk_rs::service::calendar::{
     AttendeeIdentity, CheckInTime, CreateAttendeeQuery, CreateAttendeeReqBody, CreateEventQuery,
-    CreateEventReqBody, DeleteAttendeeQuery, DeleteAttendeeReqBody, EventAttachmentChange,
-    EventAttendee, EventCheckIn, EventWriteOptions, PatchEventQuery, PatchEventReqBody,
+    CreateEventReqBody, DeleteAttendeeQuery, DeleteAttendeeReqBody, DeleteEventOutcome,
+    DeleteEventQuery, EventAttachmentChange, EventAttendee, EventCheckIn, EventWriteOptions,
+    Instance, PatchEventQuery, PatchEventReqBody, ReplyEventReqBody, RsvpStatus,
 };
 use larksuite_oapi_sdk_rs::service::drive::CommentCreationTime;
 use larksuite_oapi_sdk_rs::service::wiki::DriveDestination;
@@ -1288,5 +1289,302 @@ async fn attendee_writes_validate_batch_limits_and_identities_before_sending() {
         .await
         .unwrap();
     assert_eq!(requests.lock().unwrap().len(), 2);
+    server.abort();
+}
+
+#[tokio::test]
+async fn only_explicit_exception_cleanup_deletes_the_placeholder_without_notifications() {
+    let (addr, server, requests) = mock_server_with_requests(vec![success(json!({})); 5]).await;
+    let client = client_for(addr);
+    let events = client.calendar().event;
+    let mut instance = Instance::default();
+    instance.event_id = Some("例/%".into());
+    instance.recurring_event_id = Some("master".into());
+    instance.is_exception = Some(true);
+    events
+        .delete("cal", "master", None, &tenant())
+        .await
+        .unwrap();
+    events
+        .delete("cal", "例/%", Some(true), &user())
+        .await
+        .unwrap();
+    let regular = DeleteEventQuery::new("cal", "normal").need_notification(false);
+    let result = events.delete_if_exists(&regular, &user()).await.unwrap();
+    assert!(matches!(result, DeleteEventOutcome::Deleted(response) if response.success()));
+    for status in ["confirmed", "cancelled"] {
+        instance.status = Some(status.into());
+        let cleanup = DeleteEventQuery::for_exception_cleanup("c/%", &instance).unwrap();
+        events.delete_by_query(&cleanup, &tenant()).await.unwrap();
+    }
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 5);
+    check(
+        &requests[0],
+        "DELETE /open-apis/calendar/v4/calendars/cal/events/master",
+        "tenant",
+        None,
+    );
+    check(
+        &requests[1],
+        "DELETE /open-apis/calendar/v4/calendars/cal/events/%E4%BE%8B%2F%25?need_notification=true",
+        "user",
+        None,
+    );
+    check(
+        &requests[2],
+        "DELETE /open-apis/calendar/v4/calendars/cal/events/normal?need_notification=false",
+        "user",
+        None,
+    );
+    for request in &requests[3..] {
+        check(
+            request,
+            "DELETE /open-apis/calendar/v4/calendars/c%2F%25/events/%E4%BE%8B%2F%25?delete_exception=true&need_notification=false",
+            "tenant",
+            None,
+        );
+    }
+    server.abort();
+}
+
+#[tokio::test]
+async fn only_delete_if_exists_accepts_calendar_code_193003_and_preserves_the_log_id() {
+    let gone = |status| {
+        http_response_with_headers(
+            status,
+            "X-Tt-Logid: safe-id\r\n",
+            r#"{"code":193003,"msg":"private-echo"}"#,
+        )
+    };
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        gone(200),
+        gone(400),
+        gone(200),
+        gone(404),
+        http_response(404, r#"{"code":193004,"msg":"event is deleted"}"#),
+        gone(200),
+    ])
+    .await;
+    let client = client_for(addr);
+    let events = client.calendar().event;
+    let query = DeleteEventQuery::new("cal", "evt");
+    let err = events
+        .delete("cal", "evt", None, &user())
+        .await
+        .unwrap_err();
+    assert!(matches!(err, LarkError::Api(e) if e.code == 193003));
+    let err = events.delete_by_query(&query, &tenant()).await.unwrap_err();
+    assert!(matches!(err, LarkError::Api(e) if e.code == 193003));
+    let instance: Instance =
+        serde_json::from_value(json!({"event_id":"ex","is_exception":true})).unwrap();
+    let cleanup = DeleteEventQuery::for_exception_cleanup("cal", &instance).unwrap();
+    for request in [query, cleanup] {
+        let result = events.delete_if_exists(&request, &user()).await.unwrap();
+        assert!(!format!("{result:?}").contains("private-"));
+        let DeleteEventOutcome::AlreadyDeleted(error) = result else {
+            panic!("expected an already deleted event")
+        };
+        assert_eq!(error.code, 193003);
+        assert_eq!(error.error.unwrap().log_id.as_deref(), Some("safe-id"));
+    }
+    let err = events.delete_if_exists(&query, &user()).await.unwrap_err();
+    assert!(matches!(err, LarkError::Api(e) if e.code == 193004));
+    let err = events
+        .reply(
+            "cal",
+            "evt",
+            &ReplyEventReqBody::new(RsvpStatus::Accept),
+            &user(),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(err, LarkError::Api(e) if e.code == 193003));
+    assert_eq!(requests.lock().unwrap().len(), 6);
+    server.abort();
+}
+
+#[tokio::test]
+async fn calendar_reply_encodes_ids_and_sends_only_the_selected_rsvp_status() {
+    let (addr, server, requests) = mock_server_with_requests(vec![success(json!({})); 3]).await;
+    let client = client_for(addr);
+    let events = client.calendar().event;
+    for (body, status, option, token) in [
+        (
+            ReplyEventReqBody::new(RsvpStatus::Accept),
+            "accept",
+            user(),
+            "user",
+        ),
+        (
+            ReplyEventReqBody::new(RsvpStatus::Decline),
+            "decline",
+            tenant(),
+            "tenant",
+        ),
+        (
+            ReplyEventReqBody {
+                rsvp_status: Some("tentative".into()),
+            },
+            "tentative",
+            user(),
+            "user",
+        ),
+    ] {
+        let reply = events.reply("cal/%", "会/1", &body, &option).await.unwrap();
+        assert!(reply.success());
+        let requests = requests.lock().unwrap();
+        check(
+            requests.last().unwrap(),
+            "POST /open-apis/calendar/v4/calendars/cal%2F%25/events/%E4%BC%9A%2F1/reply",
+            token,
+            Some(json!({"rsvp_status":status})),
+        );
+    }
+    assert_eq!(requests.lock().unwrap().len(), 3);
+    server.abort();
+}
+
+#[tokio::test]
+async fn invalid_calendar_deletes_and_replies_fail_before_token_lookup() {
+    let (addr, server, requests) = mock_server_with_requests(vec![success(json!({}))]).await;
+    let client = client_for(addr);
+    let events = client.calendar().event;
+    let managed = RequestOption::default();
+    let valid = ReplyEventReqBody::new(RsvpStatus::Tentative);
+    for id in ["", " ", ".", ".."] {
+        for (calendar, event) in [("cal", id), (id, "evt")] {
+            assert!(matches!(
+                events.delete(calendar, event, None, &managed).await,
+                Err(LarkError::IllegalParam(_))
+            ));
+            assert!(matches!(
+                events.reply(calendar, event, &valid, &managed).await,
+                Err(LarkError::IllegalParam(_))
+            ));
+        }
+    }
+    for status in [
+        None,
+        Some(""),
+        Some(" accept "),
+        Some("needs_action"),
+        Some("private-invalid"),
+    ] {
+        let body = ReplyEventReqBody {
+            rsvp_status: status.map(str::to_owned),
+        };
+        let error = events
+            .reply("cal", "evt", &body, &managed)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, LarkError::IllegalParam(_)));
+        assert!(!format!("{error:?}").contains("private-"));
+    }
+    for data in [
+        json!({"event_id":"master"}),
+        json!({"event_id":"master","is_exception":false}),
+        json!({"event_id":"master","is_exception":true,"recurring_event_id":"master"}),
+        json!({"is_exception":true}),
+        json!({"event_id":"..","is_exception":true}),
+    ] {
+        let instance: Instance = serde_json::from_value(data).unwrap();
+        assert!(matches!(
+            DeleteEventQuery::for_exception_cleanup("cal", &instance),
+            Err(LarkError::IllegalParam(_))
+        ));
+    }
+    let instance: Instance =
+        serde_json::from_value(json!({"is_exception":true,"event_id":"ex"})).unwrap();
+    let cleanup = DeleteEventQuery::for_exception_cleanup("cal", &instance).unwrap();
+    for notification in [None, Some(true)] {
+        assert!(matches!(
+            events
+                .delete_by_query(&cleanup.need_notification(notification), &managed)
+                .await,
+            Err(LarkError::IllegalParam(_))
+        ));
+    }
+    let mut headers = http::HeaderMap::new();
+    headers.insert("authorization", "Bearer override".parse().unwrap());
+    let overridden = LarkClient::builder("app", "secret")
+        .base_url(format!("http://{addr}"))
+        .default_headers(headers.clone())
+        .build()
+        .unwrap();
+    for (sdk, option) in [
+        (&overridden, user()),
+        (
+            &client,
+            RequestOption {
+                headers: Some(headers),
+                ..tenant()
+            },
+        ),
+        (
+            &client,
+            RequestOption {
+                file_download: true,
+                ..user()
+            },
+        ),
+        (
+            &client,
+            RequestOption {
+                user_access_token: Some(" ".into()),
+                ..tenant()
+            },
+        ),
+    ] {
+        let resource = sdk.calendar().event;
+        assert!(matches!(
+            resource.delete_if_exists(&cleanup, &option).await,
+            Err(LarkError::IllegalParam(_))
+        ));
+        assert!(matches!(
+            resource.reply("cal", "evt", &valid, &option).await,
+            Err(LarkError::IllegalParam(_))
+        ));
+    }
+    assert!(requests.lock().unwrap().is_empty());
+    server.abort();
+}
+
+#[tokio::test]
+async fn calendar_deletes_and_replies_never_replay_or_follow_redirects() {
+    let failures = [
+        http_response(504, ""),
+        http_response_with_headers(307, "Location: /other\r\n", ""),
+        http_response(200, r#"{"code":99991663,"msg":"expired"}"#),
+    ];
+    let (addr, server, requests) =
+        mock_server_with_requests([failures.clone(), failures].concat()).await;
+    let client = client_for(addr);
+    let events = client.calendar().event;
+    let query = DeleteEventQuery::new("cal", "evt");
+    let reply = ReplyEventReqBody::new(RsvpStatus::Accept);
+    for delete in [true, false] {
+        for attempt in 0..3 {
+            let error = if delete {
+                events
+                    .delete_if_exists(&query, &tenant())
+                    .await
+                    .unwrap_err()
+            } else {
+                events
+                    .reply("cal", "evt", &reply, &user())
+                    .await
+                    .unwrap_err()
+            };
+            match attempt {
+                0 => assert!(matches!(error, LarkError::ServerTimeout(_))),
+                1 => assert!(
+                    matches!(error, LarkError::Http(aioduct::Error::Status(code)) if code == 307)
+                ),
+                _ => assert!(matches!(error, LarkError::Api(e) if e.code == 99991663)),
+            }
+        }
+    }
+    assert_eq!(requests.lock().unwrap().len(), 6);
     server.abort();
 }

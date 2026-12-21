@@ -341,6 +341,62 @@ A page token resumes at a page boundary and can skip buffered items if the
 limit falls inside a page. For exact page boundaries and response metadata,
 use `instances_by_query` directly.
 
+### Deleting events and replying to invitations
+
+Use `event.delete` or `event.delete_by_query` for normal deletion. Calendar
+notifies attendees by default. Cancelling a single occurrence keeps a
+placeholder so Calendar can exclude it when expanding the series.
+Both methods return the platform error if the event was already deleted.
+
+When the desired outcome is that the event is absent, use
+`delete_if_exists`. It sends one DELETE and maps only Calendar code
+`193003` to `DeleteEventOutcome::AlreadyDeleted`, retaining the diagnostic
+ID when available. Other errors, including unrelated HTTP 404 responses,
+still propagate.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::service::calendar::{DeleteEventOutcome, DeleteEventQuery};
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+
+# async fn cancel(client: &LarkClient, calendar_id: &str, event_id: &str, option: &RequestOption) -> Result<bool, LarkError> {
+let query = DeleteEventQuery::new(calendar_id, event_id).need_notification(false);
+let outcome = client.calendar().event.delete_if_exists(&query, option).await?;
+Ok(matches!(outcome, DeleteEventOutcome::AlreadyDeleted(_)))
+# }
+```
+
+**Clearing an exception can make the original occurrence visible again.**
+Use `DeleteEventQuery::for_exception_cleanup(calendar_id, &instance)?`
+only for a selected exception during a series-wide change. Pass the
+instance returned by the series read for this calendar. The SDK checks
+`is_exception` and the event ID locally, without fetching the series or
+verifying the instance against the server. It sends `delete_exception=true`
+and `need_notification=false` for that one record, including a cancelled
+placeholder. It never scans for other exceptions or deletes the master
+as a follow-up.
+
+To respond to an invitation, choose `RsvpStatus::Accept`,
+`RsvpStatus::Decline` or `RsvpStatus::Tentative`.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::service::calendar::{ReplyEventReqBody, RsvpStatus};
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+
+# async fn respond(client: &LarkClient, calendar_id: &str, event_id: &str, option: &RequestOption) -> Result<(), LarkError> {
+let reply = ReplyEventReqBody::new(RsvpStatus::Tentative);
+client.calendar().event.reply(calendar_id, event_id, &reply, option).await?;
+# Ok(())
+# }
+```
+
+Use a user or tenant token with `calendar:calendar.event:delete` for
+deletion or `calendar:calendar.event:reply` for replies. Both operations
+now validate IDs and SDK token options before sending. Custom Authorization
+headers and download mode are rejected. The existing string-based reply
+body accepts only `accept`, `decline` and `tentative`. Typed calls send once
+without redirects or retries. Check the event state after a timeout before
+deciding whether to resubmit.
+
 ### Managing event attendees
 
 Use `client.calendar().attendee` for invitations, removals and one-page

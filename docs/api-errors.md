@@ -32,6 +32,7 @@ use the error handling described below.
 
 HTTP debug logs omit request and response bodies for user approval submissions,
 [calendar event creation, updates, details, lists and meeting relations](events-and-channels.md#creating-and-reading-calendar-events),
+[calendar deletions and replies](events-and-channels.md#deleting-events-and-replying-to-invitations),
 [calendar views and recurring series](events-and-channels.md#reading-calendar-occurrences),
 [attendee changes, lists and invited chat members](events-and-channels.md#managing-event-attendees),
 event card searches and share links,

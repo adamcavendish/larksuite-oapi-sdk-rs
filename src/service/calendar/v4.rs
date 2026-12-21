@@ -1840,6 +1840,8 @@ impl<'a> CalendarEventResource<'a> {
         .await
     }
 
+    /// Delete one event without retries or redirects. Code 193003 remains an error.
+    /// Use [Self::delete_if_exists] to accept an already deleted event.
     pub async fn delete(
         &self,
         calendar_id: &str,
@@ -1847,17 +1849,59 @@ impl<'a> CalendarEventResource<'a> {
         need_notification: Option<bool>,
         option: &RequestOption,
     ) -> Result<EmptyResp, LarkError> {
-        let path = format!("/open-apis/calendar/v4/calendars/{calendar_id}/events/{event_id}");
+        self.delete_by_query(
+            &DeleteEventQuery::new(calendar_id, event_id).need_notification(need_notification),
+            option,
+        )
+        .await
+    }
+
+    /// Delete an event or clean up one exception with a user or tenant token
+    /// and `calendar:calendar.event:delete`. Send once without following redirects.
+    /// Ordinary deletions notify attendees by default.
+    pub async fn delete_by_query(
+        &self,
+        query: &DeleteEventQuery<'_>,
+        option: &RequestOption,
+    ) -> Result<EmptyResp, LarkError> {
+        validate_user_or_tenant_json(self.config, option)?;
+        validate_path_id("calendar_id", query.calendar_id)?;
+        validate_path_id("event_id", query.event_id)?;
+        if query.delete_exception && query.need_notification != Some(false) {
+            return Err(LarkError::IllegalParam(
+                "exception cleanup requires notifications disabled".into(),
+            ));
+        }
         RestRequest::new(
             self.config,
             http::Method::DELETE,
-            path,
+            "/open-apis/calendar/v4/calendars/:calendar_id/events/:event_id",
             vec![AccessTokenType::Tenant, AccessTokenType::User],
             option,
         )
-        .query("need_notification", need_notification)
+        .path_param("calendar_id", query.calendar_id)
+        .path_param("event_id", query.event_id)
+        .query("need_notification", query.need_notification)
+        .query("delete_exception", query.delete_exception.then_some(true))
+        .without_replay()
         .send_empty()
         .await
+    }
+
+    /// Like [Self::delete_by_query], but return [DeleteEventOutcome::AlreadyDeleted]
+    /// for Calendar code 193003. This never looks up the event or retries the deletion.
+    pub async fn delete_if_exists(
+        &self,
+        query: &DeleteEventQuery<'_>,
+        option: &RequestOption,
+    ) -> Result<DeleteEventOutcome, LarkError> {
+        match self.delete_by_query(query, option).await {
+            Ok(response) => Ok(DeleteEventOutcome::Deleted(Box::new(response))),
+            Err(LarkError::Api(error)) if error.code == 193003 => {
+                Ok(DeleteEventOutcome::AlreadyDeleted(error))
+            }
+            Err(error) => Err(error),
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1994,6 +2038,8 @@ impl<'a> CalendarEventResource<'a> {
         .await
     }
 
+    /// Reply with accept, decline or tentative using a user or tenant token
+    /// and `calendar:calendar.event:reply`. Send once without retries or redirects.
     pub async fn reply(
         &self,
         calendar_id: &str,
@@ -2001,16 +2047,21 @@ impl<'a> CalendarEventResource<'a> {
         body: &ReplyEventReqBody,
         option: &RequestOption,
     ) -> Result<EmptyResp, LarkError> {
-        let path =
-            format!("/open-apis/calendar/v4/calendars/{calendar_id}/events/{event_id}/reply");
+        validate_user_or_tenant_json(self.config, option)?;
+        validate_path_id("calendar_id", calendar_id)?;
+        validate_path_id("event_id", event_id)?;
+        body.validate()?;
         RestRequest::new(
             self.config,
             http::Method::POST,
-            path,
+            "/open-apis/calendar/v4/calendars/:calendar_id/events/:event_id/reply",
             vec![AccessTokenType::Tenant, AccessTokenType::User],
             option,
         )
+        .path_param("calendar_id", calendar_id)
+        .path_param("event_id", event_id)
         .json_body(body)?
+        .without_replay()
         .send_empty()
         .await
     }

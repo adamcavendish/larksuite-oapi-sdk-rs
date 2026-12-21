@@ -421,3 +421,41 @@ async fn calendar_creation_refreshes_managed_credentials_only_with_a_stable_key(
         server.abort();
     }
 }
+
+#[tokio::test]
+async fn calendar_delete_and_reply_stop_on_managed_token_rejection() {
+    use larksuite_oapi_sdk_rs::service::calendar::{ReplyEventReqBody, RsvpStatus};
+
+    for delete in [true, false] {
+        let (addr, server, requests) = mock_server_with_requests(vec![
+            tenant_token("old"),
+            rejected_token(99991663, "expired"),
+            tenant_token("new"),
+            http_response(200, r#"{"code":0}"#),
+        ])
+        .await;
+        let client = LarkClient::builder("app", "secret")
+            .base_url(format!("http://{addr}"))
+            .build()
+            .unwrap();
+        let events = client.calendar().event;
+        let option = RequestOption::default();
+        let result = if delete {
+            events.delete("cal", "evt", None, &option).await
+        } else {
+            events
+                .reply(
+                    "cal",
+                    "evt",
+                    &ReplyEventReqBody::new(RsvpStatus::Tentative),
+                    &option,
+                )
+                .await
+        };
+        assert_rejection(result.unwrap_err(), 99991663, "expired");
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[1].contains("authorization: Bearer old\r\n"));
+        server.abort();
+    }
+}
