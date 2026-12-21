@@ -100,6 +100,22 @@ This policy applies to the WebSocket upgrade after endpoint discovery.
 An HTTP 403 from tenant token endpoint discovery still follows the
 [bootstrap retry policy](#connect-with-a-tenant-access-token).
 
+## AppSecret and ClientAssertion endpoint discovery
+
+The default WebSocket client requests a gateway from
+`POST /callback/ws/endpoint`. Supply an AppSecret or configure a
+[ClientAssertion provider](marketplace-client-assertion.md#websocket-connections).
+Without either credential or a tenant token provider, `start()` returns
+`LarkError::ClientAssertion` before making a request.
+
+The SDK accepts a gateway and its reconnect settings only after an HTTP
+200 response with code zero and a valid WebSocket URL. With automatic
+reconnects enabled, an empty assertion or a permanent business rejection
+ends the run after `on_error`. Codes `1` and `1000040343`, non-200 responses
+and provider failures follow the configured retry policy. When reconnects
+are disabled, runtime failures still reach `on_error` and the run returns
+`Ok(())`.
+
 ## Connect with a tenant access token
 
 Use an external token provider when the configured domain supports

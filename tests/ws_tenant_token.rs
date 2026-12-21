@@ -14,7 +14,7 @@ use common::{http_response, http_response_with_headers, mock_server_with_request
 use larksuite_oapi_sdk_rs::ws::TenantAccessTokenProvider;
 use larksuite_oapi_sdk_rs::{
     ClientAssertionProvider, CodeError, CodeErrorInfo, EventDispatcher, LarkClient, LarkError,
-    Token,
+    TargetInfo, Token,
 };
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot};
@@ -352,6 +352,200 @@ async fn tenant_token_bootstrap_rotates_on_reconnect_and_keeps_headers_separate(
         assert!(!headers.contains("x-handshake:"));
     }
     bootstrap.abort();
+}
+
+#[derive(Debug)]
+enum Assertion {
+    Empty,
+    Unavailable,
+    Proxy(SocketAddr),
+}
+
+impl ClientAssertionProvider for Assertion {
+    fn retrieve_token(
+        &self,
+        audience: &str,
+    ) -> Pin<Box<dyn Future<Output = Result<Token, LarkError>> + Send + '_>> {
+        let result = match self {
+            Self::Empty => Ok(Token {
+                value: String::new(),
+                target_info: None,
+            }),
+            Self::Unavailable => Err(CodeError {
+                code: 19001,
+                msg: "private-provider".into(),
+                error: Some(CodeErrorInfo {
+                    log_id: Some("provider-id".into()),
+                    message: Some("private-details".into()),
+                    ..Default::default()
+                }),
+            }
+            .into()),
+            Self::Proxy(addr) => {
+                assert_eq!(audience, "logical.example");
+                Ok(Token {
+                    value: "private-assertion".into(),
+                    target_info: Some(TargetInfo {
+                        target_service: format!("http://{addr}"),
+                        target_prefix: "/proxy".into(),
+                    }),
+                })
+            }
+        };
+        Box::pin(ready(result))
+    }
+}
+
+#[tokio::test]
+async fn missing_credentials_and_empty_assertions_stop_before_bootstrap() {
+    let (addr, server, requests) = mock_server_with_requests(vec![http_response(200, "{}")]).await;
+    let domain = format!("http://{addr}");
+    let missing = LarkClient::builder("app", "")
+        .base_url(&domain)
+        .build()
+        .unwrap();
+    let empty = LarkClient::builder("app", "unused")
+        .base_url(&domain)
+        .client_assertion_provider(Arc::new(Assertion::Empty))
+        .build()
+        .unwrap();
+    for client in [missing, empty] {
+        let result = client
+            .ws_client(EventDispatcher::new("", ""))
+            .on_reconnecting(|| panic!("missing credentials must stop the client"))
+            .start()
+            .await;
+        assert!(matches!(result, Err(LarkError::ClientAssertion(_))));
+    }
+    assert!(requests.lock().unwrap().is_empty());
+    server.abort();
+}
+
+#[tokio::test]
+async fn assertion_provider_failure_retries_without_leaking_details_or_using_the_secret() {
+    let (addr, server, requests) = mock_server_with_requests(vec![http_response(200, "{}")]).await;
+    let (tx, mut errors) = mpsc::unbounded_channel();
+    let ws = LarkClient::builder("app", "unused")
+        .base_url(format!("http://{addr}"))
+        .client_assertion_provider(Arc::new(Assertion::Unavailable))
+        .build()
+        .unwrap()
+        .ws_client(EventDispatcher::new("", ""))
+        .on_error(move |error| tx.send(format!("{error} {error:?}")).unwrap());
+    let control = ws.control();
+    let ws = ws.on_reconnecting(move || control.close());
+    timeout(Duration::from_secs(3), ws.start())
+        .await
+        .unwrap()
+        .unwrap();
+    let error = errors.try_recv().unwrap();
+    assert!(!error.contains("private-"));
+    assert!(error.contains("19001") && error.contains("provider-id"));
+    assert!(requests.lock().unwrap().is_empty());
+    server.abort();
+}
+
+#[tokio::test]
+async fn app_secret_and_proxied_assertion_stop_on_redacted_bootstrap_rejection() {
+    let denied = http_response_with_headers(
+        200,
+        "X-Tt-Logid: rejected-id\r\n",
+        r#"{"code":19001,"msg":"private-echo","data":[]}"#,
+    );
+    let (addr, server, requests) = mock_server_with_requests(vec![denied; 2]).await;
+    let proxy = LarkClient::builder("app-id", "unused-secret")
+        .base_url("https://logical.example")
+        .oauth_audience("oauth-only.example")
+        .client_assertion_provider(Arc::new(Assertion::Proxy(addr)))
+        .build()
+        .unwrap();
+    for sdk in [client(addr), proxy] {
+        let (tx, mut errors) = mpsc::unbounded_channel();
+        let result = sdk
+            .ws_client(EventDispatcher::new("", ""))
+            .channel_tag("trusted")
+            .headers(HashMap::from([(
+                "x-TaRget-service".into(),
+                "caller.example".into(),
+            )]))
+            .on_error(move |error| tx.send(format!("{error} {error:?}")).unwrap())
+            .on_reconnecting(|| panic!("credential rejection must stop the client"))
+            .start()
+            .await;
+        let error = result.unwrap_err();
+        let reported = errors.try_recv().unwrap();
+        assert_eq!(reported, format!("{error} {error:?}"));
+        assert!(!reported.contains("private-"));
+        assert!(errors.try_recv().is_err());
+        let LarkError::Api(api) = error else {
+            panic!("expected a platform rejection")
+        };
+        assert_eq!(api.code, 19001);
+        assert_eq!(api.error.unwrap().log_id.as_deref(), Some("rejected-id"));
+    }
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[0].starts_with("POST /callback/ws/endpoint "));
+    assert!(requests[0].contains(r#""AppSecret":"app-secret""#));
+    let (headers, body) = requests[1].split_once("\r\n\r\n").unwrap();
+    assert!(headers.starts_with("POST /proxy/callback/ws/endpoint "));
+    let targets: Vec<_> = headers
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .filter(|(name, _)| name.eq_ignore_ascii_case("x-target-service"))
+        .map(|(_, value)| value.trim())
+        .collect();
+    assert_eq!(targets, ["logical.example"]);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(body).unwrap(),
+        serde_json::json!({
+            "AppID":"app-id","AppSecret":"","ClientAssertion":"private-assertion","ChannelTag":"trusted"
+        })
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn app_secret_bootstrap_accepts_only_http_200_and_retries_temporary_failures() {
+    let cases = [
+        (
+            201,
+            r#"{"code":0,"data":{"URL":"wss://gateway.example","ClientConfig":{"ReconnectCount":0}}}"#,
+        ),
+        (401, r#"{"code":19001,"msg":"private-echo"}"#),
+        (503, "private-body"),
+        (200, r#"{"code":1,"msg":"private-busy"}"#),
+        (200, r#"{"code":1000040343,"msg":"private-error"}"#),
+        (
+            200,
+            r#"{"code":0,"data":{"URL":"https://private-endpoint"}}"#,
+        ),
+    ];
+    let responses = cases
+        .iter()
+        .map(|(status, body)| {
+            http_response_with_headers(*status, "X-Request-Id: transient-id\r\n", body)
+        })
+        .collect();
+    let (addr, server, requests) = mock_server_with_requests(responses).await;
+    for (status, _) in cases {
+        let (tx, mut errors) = mpsc::unbounded_channel();
+        let ws = client(addr)
+            .ws_client(EventDispatcher::new("", ""))
+            .websocket_connector(|_| async { panic!("invalid bootstrap reached the gateway") })
+            .on_error(move |error| tx.send(format!("{error} {error:?}")).unwrap());
+        let control = ws.control();
+        let ws = ws.on_reconnecting(move || control.close());
+        timeout(Duration::from_secs(3), ws.start())
+            .await
+            .unwrap()
+            .unwrap();
+        let error = errors.try_recv().unwrap();
+        assert!(error.contains(&format!("HTTP {status}")) && error.contains("transient-id"));
+        assert!(!error.contains("private-"));
+    }
+    assert_eq!(requests.lock().unwrap().len(), cases.len());
+    server.abort();
 }
 
 #[derive(Debug)]

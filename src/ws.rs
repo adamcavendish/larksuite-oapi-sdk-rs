@@ -137,13 +137,6 @@ fn pong_wait(ping_interval_secs: u64) -> Duration {
 // ── WS endpoint response ──
 
 #[derive(serde::Deserialize)]
-struct WsEndpointResp {
-    code: i32,
-    msg: Option<String>,
-    data: Option<WsEndpointData>,
-}
-
-#[derive(serde::Deserialize)]
 struct WsEndpointData {
     #[serde(rename = "URL")]
     url: String,
@@ -461,9 +454,21 @@ pub trait TenantAccessTokenProvider: Send + Sync {
 fn redact_provider_error(error: LarkError) -> LarkError {
     const MESSAGE: &str = "WebSocket tenant access token provider failed";
     match error {
+        LarkError::Http(aioduct::Error::Status(_)) => error,
+        LarkError::Http(_) => LarkError::Http(aioduct::Error::Other(MESSAGE.into())),
+        _ => redact_credential_error(error, MESSAGE, LarkError::Token),
+    }
+}
+
+fn redact_credential_error(
+    error: LarkError,
+    message: &'static str,
+    fallback: fn(String) -> LarkError,
+) -> LarkError {
+    match error {
         LarkError::Api(api) => CodeError {
             code: api.code,
-            msg: MESSAGE.into(),
+            msg: message.into(),
             error: api
                 .error
                 .and_then(|info| info.log_id)
@@ -476,19 +481,18 @@ fn redact_provider_error(error: LarkError) -> LarkError {
         .into(),
         LarkError::OAuthTokenRejected { code, .. } => LarkError::OAuthTokenRejected {
             code,
-            message: MESSAGE.into(),
+            message: message.into(),
             challenge_url: None,
             hint: None,
         },
         LarkError::Http(aioduct::Error::Status(_)) | LarkError::MaxRetries => error,
-        LarkError::Http(_) => LarkError::Http(aioduct::Error::Other(MESSAGE.into())),
-        LarkError::ClientTimeout(_) => LarkError::ClientTimeout(MESSAGE.into()),
-        LarkError::ServerTimeout(_) => LarkError::ServerTimeout(MESSAGE.into()),
-        LarkError::RateLimited(_) => LarkError::RateLimited(MESSAGE.into()),
-        LarkError::DialFailed(_) => LarkError::DialFailed(MESSAGE.into()),
-        LarkError::IllegalParam(_) => LarkError::IllegalParam(MESSAGE.into()),
-        LarkError::ClientAssertion(_) => LarkError::ClientAssertion(MESSAGE.into()),
-        _ => LarkError::Token(MESSAGE.into()),
+        LarkError::ClientTimeout(_) => LarkError::ClientTimeout(message.into()),
+        LarkError::ServerTimeout(_) => LarkError::ServerTimeout(message.into()),
+        LarkError::RateLimited(_) => LarkError::RateLimited(message.into()),
+        LarkError::DialFailed(_) => LarkError::DialFailed(message.into()),
+        LarkError::IllegalParam(_) => LarkError::IllegalParam(message.into()),
+        LarkError::ClientAssertion(_) => LarkError::ClientAssertion(message.into()),
+        _ => fallback(message.into()),
     }
 }
 
@@ -945,12 +949,13 @@ impl WsClient {
     }
 
     /// Run the WebSocket connection. Automatic reconnects follow the gateway
-    /// retry budget. A malformed tenant token, permanent v2 business rejection,
-    /// forbidden gateway or connection limit ends automatic reconnects and
-    /// returns the reported error.
+    /// retry budget. Empty assertions, malformed tenant tokens, permanent
+    /// bootstrap rejections, forbidden gateways and connection limits end
+    /// automatic reconnects and return the reported error.
     /// With reconnects disabled, runtime failures go to the error callback
-    /// and the run returns after one attempt. Invalid gateway settings and
-    /// a missing AppID in tenant token mode fail before token retrieval.
+    /// and the run returns after one attempt. Invalid gateway settings,
+    /// missing credentials and a missing AppID in tenant token mode fail
+    /// before token retrieval.
     pub async fn start(self) -> Result<(), LarkError> {
         let _run = self.run_control.begin();
         self.run().await
@@ -975,6 +980,12 @@ impl WsClient {
                     "WebSocket tenant token bootstrap does not support a channel tag".into(),
                 ));
             }
+        } else if self.config.client_assertion_provider.is_none()
+            && self.config.app_secret.is_empty()
+        {
+            return Err(LarkError::ClientAssertion(
+                "WebSocket bootstrap requires an AppSecret or a credential provider".into(),
+            ));
         }
         let mut consecutive_failures: u32 = 0;
         loop {
@@ -1173,7 +1184,10 @@ impl<'a> WsGateway<'a> {
             .map_err(|e| LarkError::Event(format!("invalid locale header: {e}")))?;
 
         for (key, value) in &self.client.headers {
-            if authorization.is_some() && key.eq_ignore_ascii_case(AUTHORIZATION.as_str()) {
+            if (authorization.is_some() && key.eq_ignore_ascii_case(AUTHORIZATION.as_str()))
+                || (target_service_header.is_some()
+                    && key.eq_ignore_ascii_case(HEADER_X_TARGET_SERVICE))
+            {
                 continue;
             }
             req = req
@@ -1186,37 +1200,20 @@ impl<'a> WsGateway<'a> {
                 .map_err(|e| LarkError::Event(format!("invalid target service header: {e}")))?;
         }
 
-        let tenant_token = authorization.is_some();
-        if let Some(authorization) = authorization {
+        let resource = if let Some(authorization) = authorization {
             req = req.header(AUTHORIZATION, authorization);
-        }
+            SensitiveResource::WsTenantToken
+        } else {
+            SensitiveResource::WsBootstrap
+        };
 
         let response = req
             .json(&body)
             .map_err(|e| LarkError::Event(format!("failed to serialize endpoint body: {e}")))?
             .send()
-            .await;
-        let (mut url, config) = if tenant_token {
-            let response = response.map_err(|_| {
-                LarkError::Event("WebSocket tenant token bootstrap request failed".into())
-            })?;
-            Self::decode_tenant_token_endpoint(response).await?
-        } else {
-            let response = response.map_err(|e| LarkError::Http(e.into_error()))?;
-            let body: WsEndpointResp = response.json().await.map_err(LarkError::from)?;
-            if body.code != 0 {
-                return Err(LarkError::Event(format!(
-                    "ws endpoint returned code {}: {}",
-                    body.code,
-                    body.msg.unwrap_or_default()
-                ))
-                .into());
-            }
-            let data = body
-                .data
-                .ok_or_else(|| LarkError::Event("ws endpoint returned no data".to_string()))?;
-            (parse_ws_endpoint_url(&data.url)?, data.client_config)
-        };
+            .await
+            .map_err(|_| LarkError::Event(format!("{} request failed", resource.name())))?;
+        let (mut url, config) = Self::decode_endpoint(response, resource).await?;
         if let Some(ref config) = config {
             self.client.apply_config(config);
         }
@@ -1236,7 +1233,7 @@ impl<'a> WsGateway<'a> {
     async fn legacy_bootstrap(
         &self,
         base: &str,
-    ) -> Result<(String, serde_json::Value, Option<String>), LarkError> {
+    ) -> Result<(String, serde_json::Value, Option<String>), ConnectionDisposition> {
         let mut url = format!("{base}/callback/ws/endpoint");
         let mut body = serde_json::json!({
             "AppID": self.client.config.app_id,
@@ -1248,14 +1245,18 @@ impl<'a> WsGateway<'a> {
         let mut target_service_header = None;
 
         if let Some(ref provider) = self.client.config.client_assertion_provider {
-            let aud = extract_ws_aud(&self.client.domain)?;
-            let assertion = provider.retrieve_token(&aud).await.map_err(|e| {
-                LarkError::ClientAssertion(format!("retrieve client assertion token failed: {e}"))
+            let aud = extract_ws_aud(&self.client.domain).map_err(ConnectionDisposition::Stop)?;
+            let assertion = provider.retrieve_token(&aud).await.map_err(|error| {
+                redact_credential_error(
+                    error,
+                    "WebSocket client assertion provider failed",
+                    LarkError::ClientAssertion,
+                )
             })?;
             if assertion.value.is_empty() {
-                return Err(LarkError::ClientAssertion(
+                return Err(ConnectionDisposition::Stop(LarkError::ClientAssertion(
                     "client assertion token is empty".to_string(),
-                ));
+                )));
             }
             body["AppSecret"] = serde_json::Value::String(String::new());
             body["ClientAssertion"] = serde_json::Value::String(assertion.value);
@@ -1272,19 +1273,15 @@ impl<'a> WsGateway<'a> {
                 );
                 target_service_header = Some(aud);
             }
-        } else if self.client.config.app_secret.is_empty() {
-            return Err(LarkError::ClientAssertion(
-                "appSecret and clientAssertionProvider cannot be nil".to_string(),
-            ));
         }
 
         Ok((url, body, target_service_header))
     }
 
-    async fn decode_tenant_token_endpoint(
+    async fn decode_endpoint(
         response: aioduct::Response,
+        resource: SensitiveResource,
     ) -> Result<(url::Url, Option<ClientConfig>), ConnectionDisposition> {
-        let resource = SensitiveResource::WsTenantToken;
         let mut api_resp = ApiResp {
             status_code: response.status().as_u16(),
             header: response.headers().clone(),
@@ -1692,7 +1689,7 @@ fn extract_ws_aud(raw_url: &str) -> Result<String, LarkError> {
     parsed
         .host_str()
         .map(ToString::to_string)
-        .ok_or_else(|| LarkError::ClientAssertion(format!("invalid ws domain: {raw_url}")))
+        .ok_or_else(|| LarkError::ClientAssertion("WebSocket domain has no host".into()))
 }
 
 #[cfg(test)]
