@@ -1,10 +1,13 @@
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use larksuite_oapi_sdk_rs::event::{
     CallbackAction, CardAction, CardActionHandler, CardHandlerResult, CustomResp, EventDispatcher,
     EventReq, EventResp, ToastI18n,
 };
+use larksuite_oapi_sdk_rs::http_handler;
+use tracing_subscriber::fmt::writer::{MakeWriter, MakeWriterExt};
 
 // ── EventResp ──
 
@@ -1544,4 +1547,136 @@ fn event_base_serde() {
     assert_eq!(base.uuid, "uuid-123");
     assert_eq!(base.token, "tok");
     assert_eq!(base.event_type, "event_callback");
+}
+
+fn webhook_request(body: serde_json::Value) -> http::Request<Vec<u8>> {
+    http::Request::post("/hook?private-request")
+        .body(serde_json::to_vec(&body).unwrap())
+        .unwrap()
+}
+
+fn assert_recovered(response: http::Response<Vec<u8>>) {
+    assert_eq!(response.status(), 500);
+    assert_eq!(response.headers()["content-type"], "application/json");
+    assert_eq!(response.body(), br#"{"msg":"Server Internal Error"}"#);
+}
+
+#[tokio::test]
+async fn webhook_recovers_a_panic_before_the_event_future_is_created() {
+    static LOGS: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+    // One subscriber covers shared callsites. Capture this test thread only.
+    let owner = std::thread::current().id();
+    tracing::subscriber::set_global_default(
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(
+                (|| LOGS.make_writer()).with_filter(move |_| std::thread::current().id() == owner),
+            )
+            .finish(),
+    )
+    .unwrap();
+    let dispatcher = EventDispatcher::new("token", "").on_event("test.event", |event| {
+        if event["fail"] == true {
+            panic!("private-event");
+        }
+        async { Ok(()) }
+    });
+    let send = |fail| {
+        let req = webhook_request(serde_json::json!({
+            "schema": "2.0", "header": {"event_type":"test.event","token":"token"},
+            "event": {"fail": fail}
+        }));
+        http_handler::event_handler(&dispatcher, req)
+    };
+    assert_recovered(send(true).await);
+    assert_eq!(send(false).await.status(), 200);
+    let logs = String::from_utf8(LOGS.lock().unwrap().clone()).unwrap();
+    assert!(logs.contains("webhook handler panicked"), "{logs}");
+    assert!(!logs.contains("private-"));
+}
+
+#[tokio::test]
+async fn webhook_recovers_an_interactive_callback_panic_after_suspension() {
+    let dispatcher = EventDispatcher::new("token", "").on_card_action_trigger(|_| async {
+        tokio::task::yield_now().await;
+        panic!("private-callback");
+    });
+    let req = webhook_request(serde_json::json!({
+        "schema":"2.0","header":{"event_type":"card.action.trigger","token":"token"},"event":{}
+    }));
+    assert_recovered(http_handler::event_handler(&dispatcher, req).await);
+}
+
+#[tokio::test]
+async fn webhook_recovers_a_legacy_card_panic_after_suspension() {
+    let cards = CardActionHandler::new_custom("", "", |_| async {
+        tokio::task::yield_now().await;
+        panic!("private-card");
+    });
+    let req = webhook_request(serde_json::json!({"action":{"tag":"button"}}));
+    assert_recovered(http_handler::card_action_handler(&cards, req).await);
+}
+
+#[tokio::test]
+async fn raw_card_responses_preserve_serialized_json_and_distinguish_no_update() {
+    const CARD: &str = " { \"title\": \"已更新\", \"amount\": 1.00 }\n";
+    let cards = CardActionHandler::new_raw("", "", |action| async move {
+        Ok(match action.action.tag.as_str() {
+            "button" => Some(CARD.to_owned()),
+            "empty" => Some(String::new()),
+            _ => None,
+        })
+    });
+    for (tag, expected) in [
+        ("button", CARD),
+        ("empty", ""),
+        ("other", r#"{"msg":"success"}"#),
+    ] {
+        let req = webhook_request(serde_json::json!({"action":{"tag":tag}}));
+        let response = http_handler::card_action_handler(&cards, req).await;
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.headers()["content-type"], "application/json");
+        assert_eq!(response.body(), expected.as_bytes());
+    }
+
+    let typed = CardActionHandler::new("", "", |_| async { Ok(serde_json::json!(CARD)) });
+    let req = webhook_request(serde_json::json!({"action":{}}));
+    let response = http_handler::card_action_handler(&typed, req).await;
+    assert_eq!(response.body(), &serde_json::to_vec(CARD).unwrap());
+}
+
+#[tokio::test]
+async fn raw_card_handlers_only_run_for_authenticated_actions() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let observed = Arc::clone(&calls);
+    let cards = CardActionHandler::new_raw("token", "", move |_| {
+        observed.fetch_add(1, Ordering::Relaxed);
+        async { Ok(None) }
+    });
+    let challenge = webhook_request(serde_json::json!({
+        "type":"url_verification","challenge":"abc","token":"token"
+    }));
+    let response = http_handler::card_action_handler(&cards, challenge).await;
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.body(), br#"{"challenge":"abc"}"#);
+
+    let unsigned = webhook_request(serde_json::json!({"action":{}}));
+    let response = http_handler::card_action_handler(&cards, unsigned).await;
+    assert_eq!(response.status(), 500);
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+
+    let body = r#"{"action":{}}"#;
+    let signed = http::Request::post("/card")
+        .header("X-Lark-Request-Timestamp", "1620000000")
+        .header("X-Lark-Request-Nonce", "nonce")
+        .header(
+            "X-Lark-Signature",
+            compute_sha1_sig("1620000000", "nonce", "token", body),
+        )
+        .body(body.as_bytes().to_vec())
+        .unwrap();
+    let response = http_handler::card_action_handler(&cards, signed).await;
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.body(), br#"{"msg":"success"}"#);
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
 }

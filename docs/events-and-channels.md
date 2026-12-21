@@ -231,6 +231,37 @@ static-credential utilities; use `handle` for request-scoped dynamic credentials
 See [`examples/event_handler.rs`](../examples/event_handler.rs) for a local
 snapshot and complete-pair rotation example.
 
+### HTTP webhook responses
+
+If an event handler, interactive callback or legacy card action panics,
+the HTTP adapters return status 500 with `{"msg":"Server Internal Error"}`.
+The SDK omits the panic payload from the response and tracing. Recovery
+requires unwinding and the process panic hook can still print the payload.
+Handlers that return an error keep their existing error responses.
+WebSocket delivery has [separate ACK behavior](#websocket-callbacks-and-shutdown).
+
+For legacy card actions, use `CardActionHandler::new_raw` when you already
+have a serialized JSON response. It sends `Some(text)` verbatim with HTTP
+200 and `application/json`. Supply trusted JSON because the SDK does not
+validate or reformat it. Return `None` to acknowledge the action with
+`{"msg":"success"}` without updating the card.
+
+```rust
+use larksuite_oapi_sdk_rs::CardActionHandler;
+
+let handler = CardActionHandler::new_raw("VERIFICATION_TOKEN", "", |action| async move {
+    if action.action.tag == "button" {
+        Ok(Some(r#"{"toast":{"type":"success","content":"Saved"}}"#.to_owned()))
+    } else {
+        Ok(None)
+    }
+});
+```
+
+Use `CardActionHandler::new` to serialize a JSON value, including a JSON
+string. Use `new_custom` to choose the HTTP status. All three constructors
+use the same signature, credential rotation and URL challenge checks.
+
 ## Creating and reading calendar events
 
 **The existing `event.create` method now sends one request.** A timeout can

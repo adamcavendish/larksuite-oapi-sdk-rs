@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -10,7 +10,7 @@ use crate::error::LarkError;
 use super::callback::CallbackAction;
 use super::{
     DispatchPipeline, EventReq, EventResp, PipelineResult, SignAlgorithm,
-    WebhookCredentialsProvider,
+    WebhookCredentialsProvider, recover_webhook,
 };
 
 /// Return type for card action handlers.
@@ -42,16 +42,17 @@ pub struct CustomResp {
     pub body: BTreeMap<String, crate::JsonValue>,
 }
 
-pub type CardHandlerFn = Arc<
-    dyn Fn(CardAction) -> Pin<Box<dyn Future<Output = Result<CardHandlerResult, LarkError>> + Send>>
-        + Send
-        + Sync,
+/// A legacy card handler returning a JSON value or custom HTTP response.
+pub type CardHandlerFn = ActionHandler<CardHandlerResult>;
+
+type ActionHandler<T> = Arc<
+    dyn Fn(CardAction) -> Pin<Box<dyn Future<Output = Result<T, LarkError>> + Send>> + Send + Sync,
 >;
 
 #[must_use]
 pub struct CardActionHandler {
     pipeline: DispatchPipeline,
-    handler: CardHandlerFn,
+    handler: ActionHandler<EventResp>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -95,23 +96,43 @@ impl CardActionHandler {
         Fut: Future<Output = Result<T, LarkError>> + Send + 'static,
         T: Into<crate::JsonValue> + Send + 'static,
     {
-        Self {
-            pipeline: DispatchPipeline::new(
-                verification_token.into(),
-                event_encrypt_key.into(),
-                SignAlgorithm::Sha1,
-            ),
-            handler: Arc::new(
-                move |action: CardAction| -> Pin<
-                    Box<dyn Future<Output = Result<CardHandlerResult, LarkError>> + Send>,
-                > {
-                    let fut = handler(action);
-                    Box::pin(
-                        async move { fut.await.map(|value| CardHandlerResult::Json(value.into())) },
-                    )
-                },
-            ),
-        }
+        Self::with_response(
+            verification_token.into(),
+            event_encrypt_key.into(),
+            handler,
+            |value| EventResp::success(value.into()),
+        )
+    }
+
+    /// Return an already serialized legacy card response with HTTP 200.
+    ///
+    /// `Some(body)` sends the supplied UTF-8 text as JSON without validation
+    /// or re-encoding. Only return trusted response bodies. `None` acknowledges
+    /// the action with `{"msg":"success"}` and leaves the card unchanged.
+    /// Use [`Self::new`] for values that still need JSON serialization.
+    pub fn new_raw<F, Fut>(
+        verification_token: impl Into<String>,
+        event_encrypt_key: impl Into<String>,
+        handler: F,
+    ) -> Self
+    where
+        F: Fn(CardAction) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Option<String>, LarkError>> + Send + 'static,
+    {
+        Self::with_response(
+            verification_token.into(),
+            event_encrypt_key.into(),
+            handler,
+            |body| {
+                EventResp::json_bytes(
+                    200,
+                    match body {
+                        Some(text) => text.into_bytes(),
+                        None => br#"{"msg":"success"}"#.to_vec(),
+                    },
+                )
+            },
+        )
     }
 
     /// Create a card action handler that can return a [`CustomResp`] with a
@@ -125,17 +146,44 @@ impl CardActionHandler {
         F: Fn(CardAction) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<CardHandlerResult, LarkError>> + Send + 'static,
     {
+        Self::with_response(
+            verification_token.into(),
+            event_encrypt_key.into(),
+            handler,
+            |result| match result {
+                CardHandlerResult::Json(value) => EventResp::success(value),
+                CardHandlerResult::Custom(custom) => {
+                    let mut response = EventResp::success(custom.body);
+                    if custom.status_code != 0 {
+                        response.status_code = custom.status_code;
+                    }
+                    response
+                }
+            },
+        )
+    }
+
+    fn with_response<F, Fut, T>(
+        verification_token: String,
+        event_encrypt_key: String,
+        handler: F,
+        respond: fn(T) -> EventResp,
+    ) -> Self
+    where
+        F: Fn(CardAction) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<T, LarkError>> + Send + 'static,
+        T: 'static,
+    {
         Self {
             pipeline: DispatchPipeline::new(
-                verification_token.into(),
-                event_encrypt_key.into(),
+                verification_token,
+                event_encrypt_key,
                 SignAlgorithm::Sha1,
             ),
-            handler: Arc::new(
-                move |action: CardAction| -> Pin<
-                    Box<dyn Future<Output = Result<CardHandlerResult, LarkError>> + Send>,
-                > { Box::pin(handler(action)) },
-            ),
+            handler: Arc::new(move |action| {
+                let future = handler(action);
+                Box::pin(async move { future.await.map(respond) })
+            }),
         }
     }
 
@@ -155,14 +203,19 @@ impl CardActionHandler {
         self
     }
 
+    /// Authenticate and dispatch a legacy card action. A handler panic that
+    /// unwinds returns a fixed HTTP 500 response without the panic payload.
     pub async fn handle(&self, req: EventReq) -> EventResp {
-        match self.do_handle(req).await {
-            Ok(resp) => resp,
-            Err(e) => {
-                tracing::error!("card action handler error: {e}");
-                EventResp::error(500, &e.to_string())
+        recover_webhook(async {
+            match self.do_handle(req).await {
+                Ok(resp) => resp,
+                Err(e) => {
+                    tracing::error!("card action handler error: {e}");
+                    EventResp::error(500, &e.to_string())
+                }
             }
-        }
+        })
+        .await
     }
 
     async fn do_handle(&self, req: EventReq) -> Result<EventResp, LarkError> {
@@ -178,25 +231,6 @@ impl CardActionHandler {
             .map_err(|e| LarkError::Event(format!("failed to parse card action: {e}")))?;
         action.req = Some(req);
 
-        let result = (self.handler)(action).await?;
-        match result {
-            CardHandlerResult::Json(val) => Ok(EventResp::success(val)),
-            CardHandlerResult::Custom(custom) => {
-                let status = if custom.status_code == 0 {
-                    200
-                } else {
-                    custom.status_code
-                };
-                let body_bytes = serde_json::to_vec(&custom.body).unwrap_or_default();
-                Ok(EventResp {
-                    status_code: status,
-                    headers: HashMap::from([(
-                        "Content-Type".to_string(),
-                        "application/json".to_string(),
-                    )]),
-                    body: body_bytes,
-                })
-            }
-        }
+        (self.handler)(action).await
     }
 }

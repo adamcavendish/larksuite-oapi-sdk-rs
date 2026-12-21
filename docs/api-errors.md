@@ -83,6 +83,13 @@ code and available diagnostic ID. The SDK replaces server messages that
 could echo private data. Treat successful responses and raw bytes as private
 when adding application logs.
 
+## HTTP webhook panics
+
+If a webhook handler panics and unwinds, the SDK returns HTTP 500 with
+`{"msg":"Server Internal Error"}` and logs a fixed message. The process
+panic hook may still print the panic value. See [HTTP webhook responses](events-and-channels.md#http-webhook-responses)
+for the distinction between HTTP responses and WebSocket acknowledgements.
+
 ## WebSocket gateway failures
 
 A [rejected WebSocket upgrade](events-and-channels.md#gateway-handshake-failures)
