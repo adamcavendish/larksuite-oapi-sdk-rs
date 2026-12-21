@@ -9,6 +9,7 @@ use crate::resp::{ApiResp, CodeError, CodeErrorInfo};
 pub(crate) enum SensitiveResource {
     ApprovalInitiation,
     CalendarSearch,
+    CalendarEvent(&'static str),
     CalendarShare,
     CalendarFreeBusy(&'static str),
     ContactUserSearch,
@@ -469,9 +470,33 @@ impl SensitiveResource {
         {
             return Some(Self::DrivePermissionApply);
         }
-        // A file or user ID may itself be "open-apis". Match a complete
-        // resource prefix and exactly one ID before the optional action.
+        // A resource ID may itself be "open-apis". Match the full route prefix.
         let resource_path = path.trim_end_matches('/');
+        if let Some((calendar_id, tail)) = resource_path
+            .rsplit_once("/open-apis/calendar/v4/calendars/")
+            .and_then(|(_, tail)| tail.split_once('/'))
+            && !calendar_id.is_empty()
+        {
+            let template = match (method, tail) {
+                (&http::Method::GET | &http::Method::POST, "events") => {
+                    Some("/open-apis/calendar/v4/calendars/:calendar_id/events")
+                }
+                (&http::Method::POST, "events/mget_instance_relation_info") => Some(
+                    "/open-apis/calendar/v4/calendars/:calendar_id/events/mget_instance_relation_info",
+                ),
+                (&http::Method::GET, path)
+                    if path
+                        .strip_prefix("events/")
+                        .is_some_and(|id| id != "instance_view" && !id.contains('/')) =>
+                {
+                    Some("/open-apis/calendar/v4/calendars/:calendar_id/events/:event_id")
+                }
+                _ => None,
+            };
+            if let Some(template) = template {
+                return Some(Self::CalendarEvent(template));
+            }
+        }
         let matches_id = |prefix: &str, action: &str| {
             resource_path
                 .rsplit_once(prefix)
@@ -734,6 +759,7 @@ impl SensitiveResource {
             }
             Self::WhiteboardExport => Some("/open-apis/board/v1/whiteboards/:whiteboard_id/export"),
             Self::CalendarFreeBusy(template)
+            | Self::CalendarEvent(template)
             | Self::DriveSecureLabel(template)
             | Self::DrivePreview(template)
             | Self::DriveVersionWrite(template)
@@ -751,7 +777,7 @@ impl SensitiveResource {
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::ApprovalInitiation => "Approval initiation",
-            Self::CalendarSearch | Self::CalendarShare => "Calendar event",
+            Self::CalendarSearch | Self::CalendarShare | Self::CalendarEvent(_) => "Calendar event",
             Self::CalendarFreeBusy(_) => "Calendar scheduling",
             Self::ContactUserSearch => "Contact user search",
             Self::ImChatMemberList => "IM chat member list",

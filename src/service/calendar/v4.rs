@@ -4,10 +4,15 @@ use crate::config::Config;
 use crate::constants::AccessTokenType;
 use crate::error::LarkError;
 use crate::req::RequestOption;
-use crate::service::common::{EmptyResp, PageQuery, RestRequest};
+use crate::service::common::{
+    EmptyResp, PageQuery, RestRequest, validate_path_id, validate_tenant_json,
+    validate_user_or_tenant_json,
+};
 
+mod event_details;
 mod event_search;
 mod freebusy;
+pub use event_details::*;
 pub use event_search::*;
 pub use freebusy::*;
 
@@ -181,6 +186,27 @@ pub struct CalendarEvent {
     pub attendees: Option<Vec<EventAttendee>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub has_more_attendee: Option<bool>,
+    /// Rich text supplied alongside the plain description.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description_rich: Option<String>,
+    /// Current calendar's RSVP status.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub self_rsvp_status: Option<String>,
+    /// Attached files, including entries marked as deleted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachments: Option<Vec<EventAttachment>>,
+    /// Check-in window and notification settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_check_in: Option<EventCheckIn>,
+    /// Creation timestamp in Unix seconds, as a decimal string.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub create_time: Option<String>,
+    /// Custom UI items on the event.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schemas: Option<Vec<EventSchema>>,
+    /// Event origin as reported by the platform.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -223,6 +249,15 @@ pub struct MeetingSettings {
     pub enable_waiting_room: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_record: Option<bool>,
+    /// Designated meeting hosts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assign_hosts: Option<Vec<String>>,
+    /// Whether the meeting lobby is enabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_lobby: Option<bool>,
+    /// Whether attendees can start the meeting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_attendees_start: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1260,12 +1295,54 @@ pub struct CalendarEventResource<'a> {
     config: &'a Config,
 }
 
+/// Create an event with an optional app- and calendar-scoped key.
+#[derive(Clone, Copy)]
+#[must_use]
+pub struct CreateEventQuery<'a> {
+    calendar_id: &'a str,
+    body: &'a CreateEventReqBody,
+    user_id_type: Option<&'a str>,
+    idempotency_key: Option<&'a str>,
+}
+
+impl<'a> CreateEventQuery<'a> {
+    /// Start with a single-attempt creation request.
+    pub fn new(calendar_id: &'a str, body: &'a CreateEventReqBody) -> Self {
+        Self {
+            calendar_id,
+            body,
+            user_id_type: None,
+            idempotency_key: None,
+        }
+    }
+
+    /// Select the user ID type for this request.
+    pub fn user_id_type(mut self, value: impl Into<Option<&'a str>>) -> Self {
+        self.user_id_type = value.into();
+        self
+    }
+
+    /// Reuse one nonblank key for every attempt to create the same event.
+    pub fn idempotency_key(mut self, value: impl Into<Option<&'a str>>) -> Self {
+        self.idempotency_key = value.into();
+        self
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 #[non_exhaustive]
 pub struct GetEventQuery<'a> {
     pub calendar_id: &'a str,
     pub event_id: &'a str,
     pub user_id_type: Option<&'a str>,
+    /// Read on behalf of this user with tenant credentials.
+    pub op_user_id: Option<&'a str>,
+    /// Request VC settings for an editable event. Defaults to false.
+    pub need_meeting_settings: Option<bool>,
+    /// Include attendees. Defaults to false.
+    pub need_attendee: Option<bool>,
+    /// Maximum attendees to return. The platform default is 10 and the maximum is 100.
+    pub max_attendee_num: Option<i32>,
 }
 
 impl<'a> GetEventQuery<'a> {
@@ -1273,12 +1350,44 @@ impl<'a> GetEventQuery<'a> {
         Self {
             calendar_id,
             event_id,
+            op_user_id: None,
+            need_meeting_settings: None,
+            need_attendee: None,
+            max_attendee_num: None,
             user_id_type: None,
         }
     }
 
     pub fn user_id_type(mut self, value: impl Into<Option<&'a str>>) -> Self {
         self.user_id_type = value.into();
+        self
+    }
+
+    /// Read on behalf of this user with tenant credentials.
+    #[must_use]
+    pub fn op_user_id(mut self, value: impl Into<Option<&'a str>>) -> Self {
+        self.op_user_id = value.into();
+        self
+    }
+
+    /// Request VC settings for an editable event. Defaults to false.
+    #[must_use]
+    pub fn need_meeting_settings(mut self, value: impl Into<Option<bool>>) -> Self {
+        self.need_meeting_settings = value.into();
+        self
+    }
+
+    /// Include attendees. Defaults to false.
+    #[must_use]
+    pub fn need_attendee(mut self, value: impl Into<Option<bool>>) -> Self {
+        self.need_attendee = value.into();
+        self
+    }
+
+    /// Maximum attendees to return. The platform default is 10 and the maximum is 100.
+    #[must_use]
+    pub fn max_attendee_num(mut self, value: impl Into<Option<i32>>) -> Self {
+        self.max_attendee_num = value.into();
         self
     }
 }
@@ -1318,6 +1427,8 @@ pub struct ListEventQuery<'a> {
     pub start_time: Option<&'a str>,
     pub end_time: Option<&'a str>,
     pub user_id_type: Option<&'a str>,
+    /// Read on behalf of this user with tenant credentials.
+    pub op_user_id: Option<&'a str>,
 }
 
 impl<'a> ListEventQuery<'a> {
@@ -1329,6 +1440,7 @@ impl<'a> ListEventQuery<'a> {
             sync_token: None,
             start_time: None,
             end_time: None,
+            op_user_id: None,
             user_id_type: None,
         }
     }
@@ -1365,6 +1477,13 @@ impl<'a> ListEventQuery<'a> {
 
     pub fn user_id_type(mut self, value: impl Into<Option<&'a str>>) -> Self {
         self.user_id_type = value.into();
+        self
+    }
+
+    /// Read on behalf of this user with tenant credentials.
+    #[must_use]
+    pub fn op_user_id(mut self, value: impl Into<Option<&'a str>>) -> Self {
+        self.op_user_id = value.into();
         self
     }
 }
@@ -1481,7 +1600,27 @@ impl<'a> SearchEventQuery<'a> {
     }
 }
 
+fn validate_event_read(
+    config: &Config,
+    option: &RequestOption,
+    calendar_id: &str,
+    op_user_id: Option<&str>,
+) -> Result<(), LarkError> {
+    validate_path_id("calendar_id", calendar_id)?;
+    if let Some(id) = op_user_id {
+        if id.trim().is_empty() || option.user_access_token.is_some() {
+            return Err(LarkError::IllegalParam(
+                "op_user_id requires a nonblank ID and tenant credentials".into(),
+            ));
+        }
+        validate_tenant_json(config, option)?;
+    }
+    Ok(())
+}
+
 impl<'a> CalendarEventResource<'a> {
+    /// Create an event once without a key, retries or redirects.
+    /// Use [Self::create_by_query] to supply an idempotency key.
     pub async fn create(
         &self,
         calendar_id: &str,
@@ -1489,18 +1628,53 @@ impl<'a> CalendarEventResource<'a> {
         user_id_type: Option<&str>,
         option: &RequestOption,
     ) -> Result<CreateEventResp, LarkError> {
-        let path = format!("/open-apis/calendar/v4/calendars/{calendar_id}/events");
-        RestRequest::new(
+        self.create_by_query(
+            &CreateEventQuery::new(calendar_id, body).user_id_type(user_id_type),
+            option,
+        )
+        .await
+    }
+
+    /// Create with a user or tenant token and `calendar:calendar.event:create`.
+    ///
+    /// Without a key the SDK submits once. With a nonblank key the SDK
+    /// retries the original request within the configured attempt budget.
+    /// Neither mode follows redirects. Reuse a key only for the same logical
+    /// creation in the same app and calendar.
+    pub async fn create_by_query(
+        &self,
+        query: &CreateEventQuery<'_>,
+        option: &RequestOption,
+    ) -> Result<CreateEventResp, LarkError> {
+        validate_user_or_tenant_json(self.config, option)?;
+        validate_path_id("calendar_id", query.calendar_id)?;
+        if query
+            .idempotency_key
+            .is_some_and(|key| key.trim().is_empty())
+        {
+            return Err(LarkError::IllegalParam(
+                "idempotency_key must not be blank".into(),
+            ));
+        }
+        let request = RestRequest::new(
             self.config,
             http::Method::POST,
-            path,
+            "/open-apis/calendar/v4/calendars/:calendar_id/events",
             vec![AccessTokenType::Tenant, AccessTokenType::User],
             option,
         )
-        .query("user_id_type", user_id_type)
-        .json_body(body)?
-        .send_response::<CalendarEventData, CreateEventResp>()
-        .await
+        .path_param("calendar_id", query.calendar_id)
+        .query("user_id_type", query.user_id_type)
+        .query("idempotency_key", query.idempotency_key)
+        .json_body(query.body)?;
+        let request = if query.idempotency_key.is_some() {
+            request.retry_same_request()
+        } else {
+            request.without_replay()
+        };
+        request
+            .send_response::<CalendarEventData, CreateEventResp>()
+            .await
     }
 
     pub async fn get(
@@ -1519,17 +1693,29 @@ impl<'a> CalendarEventResource<'a> {
         query: &GetEventQuery<'_>,
         option: &RequestOption,
     ) -> Result<GetEventResp, LarkError> {
-        let path = format!(
-            "/open-apis/calendar/v4/calendars/{}/events/{}",
-            query.calendar_id, query.event_id
-        );
+        validate_event_read(self.config, option, query.calendar_id, query.op_user_id)?;
+        validate_path_id("event_id", query.event_id)?;
+        if query
+            .max_attendee_num
+            .is_some_and(|n| !(0..=100).contains(&n))
+        {
+            return Err(LarkError::IllegalParam(
+                "max_attendee_num must be between 0 and 100".into(),
+            ));
+        }
         RestRequest::new(
             self.config,
             http::Method::GET,
-            path,
+            "/open-apis/calendar/v4/calendars/:calendar_id/events/:event_id",
             vec![AccessTokenType::Tenant, AccessTokenType::User],
             option,
         )
+        .path_param("calendar_id", query.calendar_id)
+        .path_param("event_id", query.event_id)
+        .query("need_meeting_settings", query.need_meeting_settings)
+        .query("need_attendee", query.need_attendee)
+        .query("max_attendee_num", query.max_attendee_num)
+        .query("op_user_id", query.op_user_id)
         .query("user_id_type", query.user_id_type)
         .send_response::<CalendarEventData, GetEventResp>()
         .await
@@ -1632,6 +1818,7 @@ impl<'a> CalendarEventResource<'a> {
     ) -> Result<ListEventResp, LarkError> {
         let query = ListEventQuery {
             calendar_id,
+            op_user_id: None,
             page: PageQuery::from_parts(page_size, page_token),
             anchor_time,
             sync_token,
@@ -1647,22 +1834,21 @@ impl<'a> CalendarEventResource<'a> {
         query: &ListEventQuery<'_>,
         option: &RequestOption,
     ) -> Result<ListEventResp, LarkError> {
-        let path = format!(
-            "/open-apis/calendar/v4/calendars/{}/events",
-            query.calendar_id
-        );
+        validate_event_read(self.config, option, query.calendar_id, query.op_user_id)?;
         RestRequest::new(
             self.config,
             http::Method::GET,
-            path,
+            "/open-apis/calendar/v4/calendars/:calendar_id/events",
             vec![AccessTokenType::Tenant, AccessTokenType::User],
             option,
         )
+        .path_param("calendar_id", query.calendar_id)
         .page_query(query.page)
         .query("anchor_time", query.anchor_time)
         .query("sync_token", query.sync_token)
         .query("start_time", query.start_time)
         .query("end_time", query.end_time)
+        .query("op_user_id", query.op_user_id)
         .query("user_id_type", query.user_id_type)
         .send_response::<CalendarEventListData, ListEventResp>()
         .await

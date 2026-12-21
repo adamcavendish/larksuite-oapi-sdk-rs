@@ -1,4 +1,5 @@
 use super::*;
+use larksuite_oapi_sdk_rs::service::calendar::{CreateEventQuery, CreateEventReqBody};
 use larksuite_oapi_sdk_rs::service::drive::CommentCreationTime;
 use larksuite_oapi_sdk_rs::service::wiki::DriveDestination;
 
@@ -710,5 +711,102 @@ async fn wiki_move_rejects_unusable_acknowledgements_without_resubmission() {
         );
     }
     assert_eq!(requests.lock().unwrap().len(), 3);
+    server.abort();
+}
+
+#[tokio::test]
+async fn event_creation_retries_only_with_the_original_query_key() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        http_response(504, ""),
+        http_response(504, ""),
+        success(json!({"event":{"event_id":"one"}})),
+    ])
+    .await;
+    let client = client_for(addr);
+    let events = client.calendar().event;
+    let body = CreateEventReqBody {
+        summary: Some("Review".into()),
+        need_notification: Some(false),
+        ..Default::default()
+    };
+    let err = events
+        .create("cal", &body, Some("open_id"), &user())
+        .await
+        .unwrap_err();
+    assert!(matches!(err, LarkError::ServerTimeout(_)));
+    assert_eq!(requests.lock().unwrap().len(), 1);
+    let query = CreateEventQuery::new("文/%", &body)
+        .user_id_type("open_id")
+        .idempotency_key("ID +/=?");
+    let response = events.create_by_query(&query, &tenant()).await.unwrap();
+    assert_eq!(
+        response.data.unwrap().event.unwrap().event_id.as_deref(),
+        Some("one")
+    );
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    let expected = json!({"summary":"Review","need_notification":false});
+    check(
+        &requests[0],
+        "POST /open-apis/calendar/v4/calendars/cal/events?user_id_type=open_id",
+        "user",
+        Some(expected.clone()),
+    );
+    for request in &requests[1..] {
+        check(
+            request,
+            "POST /open-apis/calendar/v4/calendars/%E6%96%87%2F%25/events?idempotency_key=ID+%2B%2F%3D%3F&user_id_type=open_id",
+            "tenant",
+            Some(expected.clone()),
+        );
+    }
+    server.abort();
+}
+
+#[tokio::test]
+async fn event_creation_never_redirects_or_retries_an_explicit_token_rejection() {
+    let redirect = http_response_with_headers(307, "Location: /no-key\r\n", "");
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        redirect.clone(),
+        redirect,
+        http_response(200, r#"{"code":99991663,"msg":"expired"}"#),
+    ])
+    .await;
+    let client = client_for(addr);
+    let events = client.calendar().event;
+    let body = CreateEventReqBody::default();
+    let query = CreateEventQuery::new("cal", &body);
+    let keyed = query.idempotency_key("stable");
+    for create in [query, keyed] {
+        let err = events.create_by_query(&create, &user()).await.unwrap_err();
+        assert!(matches!(err,LarkError::Http(aioduct::Error::Status(code)) if code == 307));
+    }
+    let err = events.create_by_query(&keyed, &user()).await.unwrap_err();
+    assert!(matches!(err,LarkError::Api(e) if e.code==99991663));
+    assert_eq!(requests.lock().unwrap().len(), 3);
+    server.abort();
+}
+
+#[tokio::test]
+async fn invalid_event_creation_inputs_fail_before_token_lookup() {
+    let (addr, server, requests) = mock_server_with_requests(vec![success(json!({}))]).await;
+    let client = client_for(addr);
+    let body = CreateEventReqBody::default();
+    let query = CreateEventQuery::new("cal", &body);
+    for invalid in [
+        query.idempotency_key(""),
+        query.idempotency_key("  \t　"),
+        CreateEventQuery::new("..", &body),
+    ] {
+        assert!(matches!(
+            client
+                .calendar()
+                .event
+                .create_by_query(&invalid, &RequestOption::default())
+                .await,
+            Err(LarkError::IllegalParam(_))
+        ));
+    }
+    assert!(requests.lock().unwrap().is_empty());
     server.abort();
 }

@@ -252,6 +252,12 @@ impl<'a> RestRequest<'a> {
         self
     }
 
+    /// Keep SDK retries on the original request, without HTTP redirects.
+    pub(crate) fn retry_same_request(mut self) -> Self {
+        self.policy.replay = ReplayPolicy::SameRequest;
+        self
+    }
+
     pub(crate) fn sensitive(mut self, resource: SensitiveResource) -> Self {
         self.policy.sensitive = Some(resource);
         self

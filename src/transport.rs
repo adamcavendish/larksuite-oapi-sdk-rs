@@ -25,6 +25,8 @@ type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub(crate) enum ReplayPolicy {
     #[default]
     Standard,
+    /// Retry at the SDK boundary only. A redirect can drop a query key.
+    SameRequest,
     Never,
 }
 
@@ -50,6 +52,10 @@ enum SendMode {
 }
 
 impl SendMode {
+    fn restrict_http_replay(self) -> bool {
+        matches!(self, Self::Resource(policy) if policy.replay != ReplayPolicy::Standard)
+    }
+
     fn without_replay(self) -> bool {
         matches!(self, Self::Resource(policy) if policy.replay == ReplayPolicy::Never)
     }
@@ -497,7 +503,7 @@ where
 {
     let mode = SendMode::Resource(policy);
     let attempts = match policy.replay {
-        ReplayPolicy::Standard => config.max_retries,
+        ReplayPolicy::Standard | ReplayPolicy::SameRequest => config.max_retries,
         ReplayPolicy::Never => 1,
     };
     let mut refreshed: Option<ResolvedCredentials> = None;
@@ -672,7 +678,7 @@ fn receive_response<'a>(
             send_http_response(config, api_req, option, bearer_token, mode).await?;
         let status = response.status();
         // Some resources decode the redirect itself to preserve diagnostic IDs.
-        if mode.without_replay()
+        if mode.restrict_http_replay()
             && status.is_redirection()
             && !mode
                 .sensitive()
@@ -816,7 +822,7 @@ async fn send_http_response(
             .headers
             .as_ref()
             .is_some_and(|headers| headers.contains_key("dpop"));
-    let client = if mode.without_replay() {
+    let client = if mode.restrict_http_replay() {
         &config.non_replaying_http_client
     } else if has_dpop && config.platform_url_resolver.is_some() {
         &config.dpop_http_client

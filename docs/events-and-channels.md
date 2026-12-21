@@ -165,6 +165,74 @@ static-credential utilities; use `handle` for request-scoped dynamic credentials
 See [`examples/event_handler.rs`](../examples/event_handler.rs) for a local
 snapshot and complete-pair rotation example.
 
+## Creating and reading calendar events
+
+**The existing `event.create` method now sends one request.** A timeout can
+occur after the server has saved the event. Check the calendar before
+resubmitting an unkeyed request. Creation requires a user or tenant token
+with a scope such as `calendar:calendar.event:create` and a writable calendar.
+Use JSON mode and pass credentials through the SDK's token options.
+
+For retries, generate a unique key (for example a UUID) and save it with
+the intended event before the first submission. The key is scoped to the app
+and calendar. Reuse it with the same calendar, identity and body when resuming
+that operation. Generate a fresh key for a different event.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::service::calendar::{CreateEventQuery, CreateEventReqBody};
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+
+# async fn submit(client: &LarkClient, calendar_id: &str, saved_key: &str, body: &CreateEventReqBody, option: &RequestOption) -> Result<(), LarkError> {
+let query = CreateEventQuery::new(calendar_id, body)
+    .user_id_type("open_id")
+    .idempotency_key(saved_key);
+let created = client.calendar().event.create_by_query(&query, option).await?;
+# Ok(())
+# }
+```
+
+Omitting the key also selects a single attempt. An explicitly blank key is
+rejected locally. With a key, the SDK reuses the original query and body for
+eligible retries within `max_retries`, including replacement of a rejected
+managed token. Neither creation method follows redirects because a new URL
+could drop the key. These guarantees apply to the typed creation methods.
+
+### Event details and meeting notes
+
+With `calendar:calendar.event:read`, request attendees and VC settings
+explicitly. Both flags default to false. The attendee limit defaults to 10
+and can be raised to 100. Meeting settings require a VC event and edit access.
+When using a tenant token, `GetEventQuery` and `ListEventQuery` also accept
+`op_user_id` to read a specific user's data.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::service::calendar::GetEventQuery;
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+
+# async fn inspect(client: &LarkClient, calendar_id: &str, event_id: &str, instance_id: &str, user_options: &RequestOption) -> Result<(), LarkError> {
+let events = client.calendar().event;
+let query = GetEventQuery::new(calendar_id, event_id)
+    .need_meeting_settings(true)
+    .need_attendee(true)
+    .max_attendee_num(25);
+let details = events.get_by_query(&query, user_options).await?;
+let relations = events.get_instance_relation(calendar_id, instance_id, user_options).await?;
+if let Some(data) = relations.data {
+    let failures = data.failed_instance_ids;
+    let meetings = data.instance_relation_infos;
+}
+# Ok(())
+# }
+```
+
+For a recurring event, pass the specific occurrence's instance ID.
+`get_instance_relation` requires a user token and reads one instance per
+call. Check `failed_instance_ids` even after a successful request. The SDK
+retains all returned meeting IDs and note tokens. It requests regular notes
+and preserves any AI notes the server includes. A missing entry leaves
+the outcome unknown. Keep meeting settings, document tokens and raw
+responses out of application logs.
+
 ## Finding and sharing events
 
 Use `client.calendar().event.search_event(&query, &option)` to find event
