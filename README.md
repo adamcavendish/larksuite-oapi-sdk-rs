@@ -172,6 +172,7 @@ requests connect directly. WebSocket connections use their separate connector.
 | Join a shared calendar event | [Events, WebSockets, and channels](docs/events-and-channels.md#calendar-share-token-joins) |
 | Create an event with an idempotency key and read meeting details | [Calendar events](docs/events-and-channels.md#creating-and-reading-calendar-events) |
 | Write Markdown, attachments and check-in settings | [Calendar event updates](docs/events-and-channels.md#writing-descriptions-attachments-and-check-in-settings) |
+| Invite and remove attendees or read room forms | [Calendar attendees](docs/events-and-channels.md#managing-event-attendees) |
 | Receive webhook events | [`examples/event_handler.rs`](examples/event_handler.rs) |
 | Send a validated interactive card | [`examples/card_send.rs`](examples/card_send.rs) and [Cards guide](docs/cards.md) |
 | Stream a CardKit document | [`examples/cardkit_stream.rs`](examples/cardkit_stream.rs) and [Cards guide](docs/cards.md) |
