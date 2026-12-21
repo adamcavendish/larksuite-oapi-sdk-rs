@@ -82,6 +82,22 @@ protocol-owned headers such as `Host`, `Upgrade`, and `Sec-WebSocket-*` are
 rejected. These settings are for trusted application configuration and should
 not be populated directly from end-user input.
 
+### WebSocket callbacks and shutdown
+
+`on_ready` runs for each active connection. After a retry, including a
+replacement following a clean gateway close, `on_reconnected` runs first.
+Calling `close()` there skips the next `on_ready`. The SDK clears the device
+ID before `on_disconnected`. Dropping the running `start()` future also
+clears the ID, but does not run the disconnect callback.
+
+With panic unwinding enabled, a panic in a lifecycle or error callback
+does not change the connection result or retry policy. If a WebSocket
+event or interactive callback panics, the SDK sends no ACK for that frame
+and continues handling other messages. Returning an error still produces
+a 500 ACK. SDK tracing omits panic values. The process panic hook still
+runs and may print them, so keep secrets out of panic messages.
+`panic=abort` terminates the process.
+
 ### Gateway handshake failures
 
 `start()` checks the gateway host and handshake headers before retrieving

@@ -19,6 +19,7 @@
 
 use std::collections::HashMap;
 use std::future::Future;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::RwLock;
@@ -27,7 +28,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use futures_util::stream::FuturesUnordered;
-use futures_util::{SinkExt as _, StreamExt as _};
+use futures_util::{FutureExt as _, SinkExt as _, StreamExt as _};
 use http::header::{AUTHORIZATION, HeaderValue};
 use prost::Message as ProstMessage;
 use tokio::sync::{Mutex, watch};
@@ -163,12 +164,13 @@ struct WsRunControl {
 }
 
 // Dropping start() must also release waiters, including when its task is aborted.
-struct WsRunGuard<'a>(&'a WsRunControl);
+struct WsRunGuard<'a>(&'a WsClient);
 
 impl Drop for WsRunGuard<'_> {
     fn drop(&mut self) {
-        self.0.shutdown_tx.send_replace(true);
-        self.0.completion_tx.send_replace(true);
+        self.0.run_control.shutdown_tx.send_replace(true);
+        self.0.set_connection_id(None);
+        self.0.run_control.completion_tx.send_replace(true);
     }
 }
 
@@ -178,12 +180,6 @@ impl WsRunControl {
             shutdown_tx: watch::Sender::new(false),
             completion_tx: watch::Sender::new(true),
         }
-    }
-
-    fn begin(&self) -> WsRunGuard<'_> {
-        // A control handle can subscribe after the run has already started.
-        self.completion_tx.send_replace(false);
-        WsRunGuard(self)
     }
 
     fn is_running(&self) -> bool {
@@ -931,6 +927,14 @@ impl WsClient {
         ws_log_enabled(self.log_level, level)
     }
 
+    fn invoke_callback(&self, name: &'static str, callback: impl FnOnce()) {
+        if catch_unwind(AssertUnwindSafe(callback)).is_err()
+            && self.log_enabled(tracing::Level::ERROR)
+        {
+            tracing::error!("ws {name} callback panicked");
+        }
+    }
+
     fn apply_config(&self, conf: &ClientConfig) {
         self.reconnect_count
             .store(i64::from(conf.reconnect_count), Ordering::Relaxed);
@@ -957,7 +961,9 @@ impl WsClient {
     /// missing credentials and a missing AppID in tenant token mode fail
     /// before token retrieval.
     pub async fn start(self) -> Result<(), LarkError> {
-        let _run = self.run_control.begin();
+        // A control handle can subscribe after the run has already started.
+        self.run_control.completion_tx.send_replace(false);
+        let _run = WsRunGuard(&self);
         self.run().await
     }
 
@@ -988,11 +994,12 @@ impl WsClient {
             ));
         }
         let mut consecutive_failures: u32 = 0;
+        // A clean peer close resets the failure budget but still replaces a connection.
+        let mut was_reconnecting = false;
         loop {
             if self.run_control.is_shutdown() {
                 return Ok(());
             }
-            let was_reconnecting = consecutive_failures > 0;
             let result = self.run_once(was_reconnecting).await;
             match &result {
                 Ok(()) => {
@@ -1006,7 +1013,7 @@ impl WsClient {
                         tracing::warn!("ws connection error: {e}");
                     }
                     if let Some(ref handler) = self.on_error {
-                        handler(e);
+                        self.invoke_callback("error", || handler(e));
                     }
                     consecutive_failures += 1;
                 }
@@ -1044,8 +1051,9 @@ impl WsClient {
             if self.log_enabled(tracing::Level::INFO) {
                 tracing::info!("reconnecting in {wait:?}");
             }
+            was_reconnecting = true;
             if let Some(ref handler) = self.on_reconnecting {
-                handler();
+                self.invoke_callback("reconnecting", handler.as_ref());
             }
             tokio::select! {
                 _ = self.run_control.cancelled() => return Ok(()),
@@ -1101,24 +1109,33 @@ impl WsClient {
             }
         };
 
+        if self.run_control.is_shutdown() {
+            return Ok(());
+        }
         self.set_connection_id(endpoint.connection_id);
 
         if self.log_enabled(tracing::Level::INFO) {
             tracing::info!("ws connected");
         }
         if was_reconnecting && let Some(ref handler) = self.on_reconnected {
-            handler();
+            self.invoke_callback("reconnected", handler.as_ref());
         }
-        if let Some(ref handler) = self.on_ready {
-            handler();
+        if !self.run_control.is_shutdown()
+            && let Some(ref handler) = self.on_ready
+        {
+            self.invoke_callback("ready", handler.as_ref());
         }
 
-        let session_result = WsSession::new(self, endpoint.service_id)
-            .run(ws_stream)
-            .await;
+        let session_result = if self.run_control.is_shutdown() {
+            Ok(())
+        } else {
+            WsSession::new(self, endpoint.service_id)
+                .run(ws_stream)
+                .await
+        };
         self.set_connection_id(None);
         if let Some(ref handler) = self.on_disconnected {
-            handler();
+            self.invoke_callback("disconnected", handler.as_ref());
         }
         session_result.map_err(ConnectionDisposition::Retry)
     }
@@ -1567,7 +1584,17 @@ impl<'a> WsFrameHandler<'a> {
         S: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
     {
         let start = Instant::now();
-        let outcome = Self::dispatch_event(client, payload).await;
+        // Match the gateway client in the Go SDK: discard only the panicking
+        // dispatch, without acknowledging it or unwinding sibling handlers.
+        let Ok(outcome) = AssertUnwindSafe(Self::dispatch_event(client, payload))
+            .catch_unwind()
+            .await
+        else {
+            if client.log_enabled(tracing::Level::ERROR) {
+                tracing::error!("ws event handler panicked");
+            }
+            return Ok(());
+        };
         let biz_rt = start.elapsed().as_millis().to_string();
         let response = outcome.response();
 
