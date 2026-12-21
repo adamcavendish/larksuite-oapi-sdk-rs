@@ -83,6 +83,16 @@ code and available diagnostic ID. The SDK replaces server messages that
 could echo private data. Treat successful responses and raw bytes as private
 when adding application logs.
 
+## WebSocket gateway failures
+
+A [rejected WebSocket upgrade](events-and-channels.md#gateway-handshake-failures)
+now produces `LarkError::Api` with the effective handshake status in
+`CodeError::code` and the diagnostic ID when available. The message includes
+the HTTP status and, for a 514 rejection, any numeric authentication code.
+The SDK omits the handshake message and response body. Other connector
+failures produce `LarkError::DialFailed` without the connector's raw error
+text. Connection logs show only the gateway scheme, host and port.
+
 ## WebSocket tenant token failures
 
 [Tenant token endpoint discovery](events-and-channels.md#connect-with-a-tenant-access-token)

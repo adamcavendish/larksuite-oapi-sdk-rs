@@ -29,6 +29,10 @@ let control = ws_client.control();
 let task = tokio::spawn(ws_client.start());
 
 while control.connection_id().is_none() {
+    if task.is_finished() {
+        task.await??;
+        return Ok(());
+    }
     tokio::time::sleep(Duration::from_millis(50)).await;
 }
 control.attach_user("USER_ACCESS_TOKEN").await?;
@@ -77,6 +81,24 @@ connection headers are copied to every handshake, including reconnects;
 protocol-owned headers such as `Host`, `Upgrade`, and `Sec-WebSocket-*` are
 rejected. These settings are for trusted application configuration and should
 not be populated directly from end-user input.
+
+### Gateway handshake failures
+
+`start()` checks the gateway host and handshake headers before retrieving
+credentials or contacting the bootstrap endpoint. Invalid settings return
+`LarkError::IllegalParam` even when automatic reconnects are disabled.
+
+For rejected upgrades, the SDK uses the numeric `Handshake-Status` header.
+If it is missing, invalid or zero, the HTTP status takes its place. With
+automatic reconnects enabled, status `403` or status `514` with
+`Handshake-Autherrcode: 1000040350` (connection limit) stops the client
+after `on_error` and returns the error from `start()`. Other handshake
+failures follow the configured retry policy. With `auto_reconnect(false)`,
+runtime failures still reach `on_error` and the run returns `Ok(())`.
+
+This policy applies to the WebSocket upgrade after endpoint discovery.
+An HTTP 403 from tenant token endpoint discovery still follows the
+[bootstrap retry policy](#connect-with-a-tenant-access-token).
 
 ## Connect with a tenant access token
 

@@ -33,8 +33,8 @@ use prost::Message as ProstMessage;
 use tokio::sync::{Mutex, watch};
 use tokio::time::{sleep, timeout_at};
 use tokio_tungstenite::connect_async;
-use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 
 use crate::config::Config;
 use crate::constants::HEADER_X_TARGET_SERVICE;
@@ -115,13 +115,12 @@ const QUERY_SERVICE_ID: &str = "service_id";
 
 // Handshake error header keys (matching Go SDK consts)
 const HEADER_HANDSHAKE_STATUS: &str = "Handshake-Status";
-const HEADER_HANDSHAKE_MSG: &str = "Handshake-Msg";
 const HEADER_HANDSHAKE_AUTH_ERR_CODE: &str = "Handshake-Autherrcode";
 
 // Handshake error codes (matching Go SDK consts)
-const AUTH_FAILED: i32 = 514;
-const FORBIDDEN: i32 = 403;
-const EXCEED_CONN_LIMIT: i32 = 1000040350;
+const AUTH_FAILED: i64 = 514;
+const FORBIDDEN: i64 = 403;
+const EXCEED_CONN_LIMIT: i64 = 1000040350;
 
 // The two retryable business codes from WebSocket endpoint discovery.
 const SYSTEM_BUSY: i64 = 1;
@@ -338,7 +337,10 @@ fn append_ws_query_params(url: &mut url::Url, params: &HashMap<String, String>) 
 }
 
 fn validate_connection_host(host: &str) -> Result<(), LarkError> {
-    if host.trim().is_empty() || host.contains(['/', '?', '#']) {
+    if host.contains(['/', '?', '#', '@', '\\'])
+        || host.contains(char::is_whitespace)
+        || url::Url::parse(&format!("ws://{host}")).is_err()
+    {
         return Err(LarkError::IllegalParam(
             "invalid WebSocket connection host".to_string(),
         ));
@@ -349,9 +351,9 @@ fn validate_connection_host(host: &str) -> Result<(), LarkError> {
 fn validate_connection_headers(headers: &HashMap<String, String>) -> Result<(), LarkError> {
     for name in headers.keys() {
         if http::HeaderName::try_from(name.as_str()).is_err() {
-            return Err(LarkError::IllegalParam(format!(
-                "invalid WebSocket connection header: {name}"
-            )));
+            return Err(LarkError::IllegalParam(
+                "invalid WebSocket connection header name".into(),
+            ));
         }
         let lower = name.to_ascii_lowercase();
         if lower == "host"
@@ -421,30 +423,9 @@ fn ws_query_param(url: &url::Url, key: &str) -> Option<String> {
 }
 
 fn sanitize_ws_url(raw_url: &str) -> String {
-    let Ok(mut url) = url::Url::parse(raw_url) else {
-        return raw_url.to_string();
-    };
-    let retained = url
-        .query_pairs()
-        .map(|(key, value)| {
-            let value = if matches!(key.as_ref(), "access_key" | "ticket") {
-                "<redacted>".to_string()
-            } else {
-                value.into_owned()
-            };
-            (key.into_owned(), value)
-        })
-        .collect::<Vec<_>>();
-    {
-        let mut query = url.query_pairs_mut();
-        query.clear();
-        query.extend_pairs(
-            retained
-                .iter()
-                .map(|(key, value)| (key.as_str(), value.as_str())),
-        );
-    }
-    url.into()
+    url::Url::parse(raw_url)
+        .map(|url| url.origin().ascii_serialization())
+        .unwrap_or_else(|_| "WebSocket endpoint".into())
 }
 
 // ── WebSocket client ──
@@ -679,6 +660,32 @@ enum ConnectionDisposition {
 impl From<LarkError> for ConnectionDisposition {
     fn from(error: LarkError) -> Self {
         Self::Retry(error)
+    }
+}
+
+impl ConnectionDisposition {
+    fn handshake(response: tokio_tungstenite::tungstenite::handshake::client::Response) -> Self {
+        let (parts, _) = response.into_parts();
+        let header_code = |name: &str| parts.headers.get(name)?.to_str().ok()?.parse::<i64>().ok();
+        let code = header_code(HEADER_HANDSHAKE_STATUS)
+            .filter(|code| *code != 0)
+            .unwrap_or_else(|| i64::from(parts.status.as_u16()));
+        let auth_code = header_code(HEADER_HANDSHAKE_AUTH_ERR_CODE);
+        let response = ApiResp {
+            status_code: parts.status.as_u16(),
+            header: parts.headers,
+            raw_body: Vec::new(),
+        };
+        let mut rejection = SensitiveResource::WsHandshake.rejection(&response, code, None);
+        if code == AUTH_FAILED
+            && let Some(auth_code) = auth_code
+        {
+            rejection.msg.push_str(&format!(" (auth code {auth_code})"));
+        }
+        match (code, auth_code) {
+            (FORBIDDEN, _) | (AUTH_FAILED, Some(EXCEED_CONN_LIMIT)) => Self::Stop(rejection.into()),
+            _ => Self::Retry(rejection.into()),
+        }
     }
 }
 
@@ -938,17 +945,19 @@ impl WsClient {
     }
 
     /// Run the WebSocket connection. Automatic reconnects follow the gateway
-    /// retry budget. A malformed tenant token or a permanent v2 business
-    /// rejection ends automatic reconnects and returns the reported error.
+    /// retry budget. A malformed tenant token, permanent v2 business rejection,
+    /// forbidden gateway or connection limit ends automatic reconnects and
+    /// returns the reported error.
     /// With reconnects disabled, runtime failures go to the error callback
-    /// and the run returns after one attempt. A missing AppID in tenant
-    /// token mode fails before token retrieval in either case.
+    /// and the run returns after one attempt. Invalid gateway settings and
+    /// a missing AppID in tenant token mode fail before token retrieval.
     pub async fn start(self) -> Result<(), LarkError> {
         let _run = self.run_control.begin();
         self.run().await
     }
 
     async fn run(&self) -> Result<(), LarkError> {
+        validate_connection_config(self.connection_host.as_deref(), &self.connection_headers)?;
         if self.tenant_access_token_provider.is_some() {
             if self.config.app_id.trim().is_empty() {
                 return Err(LarkError::IllegalParam(
@@ -1035,7 +1044,6 @@ impl WsClient {
     }
 
     async fn run_once(&self, was_reconnecting: bool) -> Result<(), ConnectionDisposition> {
-        validate_connection_config(self.connection_host.as_deref(), &self.connection_headers)?;
         let gateway = WsGateway { client: self };
         let endpoint = gateway.endpoint();
         tokio::pin!(endpoint);
@@ -1054,16 +1062,33 @@ impl WsClient {
             replace_connection_host(&endpoint.url, self.connection_host.as_deref())?;
         let connect = (self.websocket_connector)(connection_url, self.connection_headers.clone());
         tokio::pin!(connect);
-        let (ws_stream, resp) = tokio::select! {
+        let connected = tokio::select! {
             _ = self.run_control.cancelled() => return Ok(()),
             result = &mut connect => result,
-        }
-        .map_err(|e| LarkError::Event(format!("ws connect failed: {e}")))?;
-
-        // Parse handshake error headers on non-101 responses (Go SDK parseErr)
-        if resp.status() != http::StatusCode::SWITCHING_PROTOCOLS {
-            return Err(self.parse_handshake_error(&resp).into());
-        }
+        };
+        // Tungstenite returns rejected upgrades as HTTP errors. A custom
+        // connector can also return the response alongside a candidate stream.
+        let ws_stream = match connected {
+            Ok((stream, response))
+                if response.status() == http::StatusCode::SWITCHING_PROTOCOLS =>
+            {
+                stream
+            }
+            Ok((_, response)) | Err(WsError::Http(response)) => {
+                return Err(ConnectionDisposition::handshake(response));
+            }
+            Err(error) => {
+                let reason = match error {
+                    WsError::Io(error) => {
+                        format!("WebSocket gateway I/O failure ({:?})", error.kind())
+                    }
+                    WsError::Tls(_) => "WebSocket gateway TLS failure".into(),
+                    WsError::Protocol(_) => "WebSocket gateway protocol failure".into(),
+                    _ => "WebSocket gateway connection failed".into(),
+                };
+                return Err(LarkError::DialFailed(reason).into());
+            }
+        };
 
         self.set_connection_id(endpoint.connection_id);
 
@@ -1102,41 +1127,6 @@ impl WsClient {
         S: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
     {
         send_message_with_timeout(write, message, self.write_timeout).await
-    }
-
-    fn parse_handshake_error(
-        &self,
-        resp: &tokio_tungstenite::tungstenite::handshake::client::Response,
-    ) -> LarkError {
-        let headers = resp.headers();
-
-        let code_str = headers
-            .get(HEADER_HANDSHAKE_STATUS)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or_default();
-        let msg = headers
-            .get(HEADER_HANDSHAKE_MSG)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or_default();
-
-        let code: i32 = code_str.parse().unwrap_or(0);
-
-        match code {
-            AUTH_FAILED => {
-                let auth_code_str = headers
-                    .get(HEADER_HANDSHAKE_AUTH_ERR_CODE)
-                    .and_then(|v| v.to_str().ok())
-                    .unwrap_or_default();
-                let auth_code: i32 = auth_code_str.parse().unwrap_or(0);
-                if auth_code == EXCEED_CONN_LIMIT {
-                    LarkError::Event(format!("ws client error: code={code}, msg={msg}"))
-                } else {
-                    LarkError::Event(format!("ws server error: code={code}, msg={msg}"))
-                }
-            }
-            FORBIDDEN => LarkError::Event(format!("ws client error: code={code}, msg={msg}")),
-            _ => LarkError::Event(format!("ws server error: code={code}, msg={msg}")),
-        }
     }
 }
 
@@ -2205,7 +2195,7 @@ mod tests {
             "gateway.example".to_string(),
         )]));
 
-        let result = client.run_once(false).await;
+        let result = client.start().await;
 
         assert!(result.is_err());
         assert!(

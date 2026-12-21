@@ -84,6 +84,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     if let (Some(control), Some(user_access_token)) = (control, user_access_token) {
         while control.connection_id().is_none() {
+            if ws_task.is_finished() {
+                ws_task.await??;
+                worker.await?;
+                return Ok(());
+            }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         control.attach_user(&user_access_token).await?;
