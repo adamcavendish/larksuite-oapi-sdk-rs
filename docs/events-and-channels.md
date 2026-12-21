@@ -197,6 +197,59 @@ eligible retries within `max_retries`, including replacement of a rejected
 managed token. Neither creation method follows redirects because a new URL
 could drop the key. These guarantees apply to the typed creation methods.
 
+### Writing descriptions, attachments and check-in settings
+
+Pass `EventWriteOptions` to `CreateEventQuery::options` or
+`PatchEventQuery::options`. Leave the request body's plain `description`
+unset when supplying Markdown in `description_rich`. Even an empty string
+counts as supplied. Use uploaded URLs for inline images. The SDK passes
+Markdown through without reading local files.
+
+Upload attachments first with `client.drive().media.upload_all`, using
+`calendar` as the parent type and the calendar ID as the parent node.
+The platform enforces a 25 MB total attachment limit. Use
+`EventAttachmentChange::remove(file_token)` only on updates.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::service::calendar::{
+    CheckInTime, EventAttachmentChange, EventCheckIn, EventWriteOptions,
+    PatchEventQuery, PatchEventReqBody,
+};
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+
+# async fn update(client: &LarkClient, calendar_id: &str, event_id: &str, file_token: &str, option: &RequestOption) -> Result<(), LarkError> {
+let files = [EventAttachmentChange::add(file_token)];
+let mut check_in = EventCheckIn::new(true);
+check_in.check_in_start_time = Some(CheckInTime::new("before_event_start", 15));
+check_in.check_in_end_time = Some(CheckInTime::new("after_event_start", 5));
+check_in.need_notify_attendees = Some(false);
+
+let fields = EventWriteOptions::new()
+    .description_rich("**Agenda**\n- Review the attached proposal")
+    .attachments(&files)
+    .event_check_in(&check_in)
+    .source("schedule");
+let body = PatchEventReqBody {
+    need_notification: Some(false),
+    ..Default::default()
+};
+let query = PatchEventQuery::new(calendar_id, event_id, &body).options(fields);
+let updated = client.calendar().event.patch_by_query(&query, option).await?;
+# Ok(())
+# }
+```
+
+Use `EventCheckIn::new(false)` to disable check-in. Offsets are in minutes.
+The SDK rejects invalid offsets and windows it can rule out without knowing
+the event duration. Calendar checks the remaining timing constraints.
+Check-in notifications are independent of event update notifications.
+
+Both `event.patch` and `event.patch_by_query` now send once without redirects
+or retries. Use a user or tenant token with a scope such as
+`calendar:calendar.event:update` through the SDK's token options. Custom
+Authorization headers and download mode are rejected. If an update times out,
+read the event before resubmitting to avoid sending duplicate notifications.
+
 ### Event details and meeting notes
 
 With `calendar:calendar.event:read`, request attendees and VC settings

@@ -1,5 +1,8 @@
 use super::*;
-use larksuite_oapi_sdk_rs::service::calendar::{CreateEventQuery, CreateEventReqBody};
+use larksuite_oapi_sdk_rs::service::calendar::{
+    CheckInTime, CreateEventQuery, CreateEventReqBody, EventAttachmentChange, EventCheckIn,
+    EventWriteOptions, PatchEventQuery, PatchEventReqBody,
+};
 use larksuite_oapi_sdk_rs::service::drive::CommentCreationTime;
 use larksuite_oapi_sdk_rs::service::wiki::DriveDestination;
 
@@ -804,6 +807,227 @@ async fn invalid_event_creation_inputs_fail_before_token_lookup() {
                 .event
                 .create_by_query(&invalid, &RequestOption::default())
                 .await,
+            Err(LarkError::IllegalParam(_))
+        ));
+    }
+    assert!(requests.lock().unwrap().is_empty());
+    server.abort();
+}
+
+#[tokio::test]
+async fn event_writes_keep_rich_fields_in_the_body_and_reuse_them_on_keyed_retry() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        http_response(504, ""),
+        success(json!({"event":{"event_id":"created"}})),
+        success(json!({"event":{"description_rich":"**更新**"}})),
+        success(json!({})),
+    ])
+    .await;
+    let client = client_for(addr);
+    let events = client.calendar().event;
+    let mut settings = EventCheckIn::new(true);
+    settings.check_in_start_time = Some(CheckInTime::new("before_event_start", 15));
+    settings.check_in_end_time = Some(CheckInTime::new("after_event_start", 0));
+    settings.need_notify_attendees = Some(false);
+    let changes = [
+        EventAttachmentChange::add("new"),
+        EventAttachmentChange::remove("old"),
+    ];
+    let options = EventWriteOptions::new()
+        .description_rich("**更新**")
+        .source("schedule")
+        .attachments(&changes[..1])
+        .event_check_in(&settings);
+    let create = CreateEventReqBody {
+        summary: Some("Review".into()),
+        ..Default::default()
+    };
+    events
+        .create_by_query(
+            &CreateEventQuery::new("cal", &create)
+                .options(options)
+                .idempotency_key("key"),
+            &user(),
+        )
+        .await
+        .unwrap();
+    let patch = PatchEventReqBody {
+        need_notification: Some(false),
+        ..Default::default()
+    };
+    let disabled = EventCheckIn::new(false);
+    let query = PatchEventQuery::new("a/b", "文/%", &patch)
+        .user_id_type("open_id")
+        .options(options.attachments(&changes).event_check_in(&disabled));
+    let result = events.patch_by_query(&query, &tenant()).await.unwrap();
+    assert_eq!(
+        result
+            .data
+            .unwrap()
+            .event
+            .unwrap()
+            .description_rich
+            .as_deref(),
+        Some("**更新**")
+    );
+    let plain = PatchEventReqBody {
+        description: Some("plain".into()),
+        ..Default::default()
+    };
+    events
+        .patch("cal", "evt", &plain, None, &user())
+        .await
+        .unwrap();
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 4);
+    for request in &requests[..2] {
+        check(
+            request,
+            "POST /open-apis/calendar/v4/calendars/cal/events?idempotency_key=key",
+            "user",
+            Some(json!({
+                "summary":"Review","description_rich":"**更新**","source":"schedule",
+                "attachments":[{"file_token":"new"}],
+                "event_check_in":{"enable_check_in":true,"need_notify_attendees":false,
+                    "check_in_start_time":{"time_type":"before_event_start","duration":15},
+                    "check_in_end_time":{"time_type":"after_event_start","duration":0}}
+            })),
+        );
+    }
+    check(
+        &requests[2],
+        "PATCH /open-apis/calendar/v4/calendars/a%2Fb/events/%E6%96%87%2F%25?user_id_type=open_id",
+        "tenant",
+        Some(json!({
+            "need_notification":false,"description_rich":"**更新**","source":"schedule",
+            "attachments":[{"file_token":"new"},{"file_token":"old","is_deleted":true}],
+            "event_check_in":{"enable_check_in":false}
+        })),
+    );
+    check(
+        &requests[3],
+        "PATCH /open-apis/calendar/v4/calendars/cal/events/evt",
+        "user",
+        Some(json!({"description":"plain"})),
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn event_updates_never_replay_notifications_or_follow_redirects() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        http_response(504, ""),
+        http_response_with_headers(307, "Location: /another-event\r\n", ""),
+        http_response(200, r#"{"code":99991663,"msg":"expired"}"#),
+    ])
+    .await;
+    let client = client_for(addr);
+    let events = client.calendar().event;
+    let body = PatchEventReqBody {
+        need_notification: Some(true),
+        ..Default::default()
+    };
+    let query = PatchEventQuery::new("cal", "event", &body);
+    assert!(matches!(
+        events.patch("cal", "event", &body, None, &user()).await,
+        Err(LarkError::ServerTimeout(_))
+    ));
+    let redirect = events.patch_by_query(&query, &tenant()).await.unwrap_err();
+    assert!(matches!(redirect, LarkError::Http(aioduct::Error::Status(code)) if code == 307));
+    let expired = events.patch_by_query(&query, &user()).await.unwrap_err();
+    assert!(matches!(expired, LarkError::Api(e) if e.code == 99991663));
+    assert_eq!(requests.lock().unwrap().len(), 3);
+    server.abort();
+}
+
+#[tokio::test]
+async fn event_write_conflicts_and_invalid_offsets_fail_before_token_lookup() {
+    let (addr, server, requests) = mock_server_with_requests(vec![success(json!({}))]).await;
+    let client = client_for(addr);
+    let events = client.calendar().event;
+    let option = RequestOption::default();
+    let create = CreateEventReqBody::default();
+    let patch = PatchEventReqBody::default();
+    let new = CreateEventQuery::new("cal", &create);
+    let update = PatchEventQuery::new("cal", "evt", &patch);
+    let rich = EventWriteOptions::new().description_rich("");
+    let plain_create = CreateEventReqBody {
+        description: Some("text".into()),
+        ..Default::default()
+    };
+    let plain_patch = PatchEventReqBody {
+        description: Some("".into()),
+        ..Default::default()
+    };
+    let remove = [EventAttachmentChange::remove("file")];
+    for invalid in [
+        CreateEventQuery::new("cal", &plain_create).options(rich),
+        new.options(EventWriteOptions::new().attachments(&remove)),
+    ] {
+        assert!(matches!(
+            events.create_by_query(&invalid, &option).await,
+            Err(LarkError::IllegalParam(_))
+        ));
+    }
+    for invalid in [
+        PatchEventQuery::new("cal", "evt", &plain_patch).options(rich),
+        PatchEventQuery::new(".", "evt", &patch),
+        PatchEventQuery::new("cal", "..", &patch),
+    ] {
+        assert!(matches!(
+            events.patch_by_query(&invalid, &option).await,
+            Err(LarkError::IllegalParam(_))
+        ));
+    }
+    let mut settings = vec![EventCheckIn::default()];
+    for (anchor, minutes) in [
+        ("before_event_start", 0),
+        ("after_event_end", -5),
+        ("after_event_start", 10),
+        ("unknown", 15),
+        ("after_event_start", 15),
+        ("after_event_end", 30),
+    ] {
+        let mut setting = EventCheckIn::new(true);
+        setting.check_in_start_time = Some(CheckInTime::new(anchor, minutes));
+        setting.check_in_end_time = Some(CheckInTime::new("after_event_start", 15));
+        settings.push(setting);
+    }
+    let blank = [EventAttachmentChange::add("  ")];
+    for options in settings
+        .iter()
+        .map(|setting| EventWriteOptions::new().event_check_in(setting))
+        .chain([EventWriteOptions::new().attachments(&blank)])
+    {
+        assert!(matches!(
+            events.create_by_query(&new.options(options), &option).await,
+            Err(LarkError::IllegalParam(_))
+        ));
+        assert!(matches!(
+            events
+                .patch_by_query(&update.options(options), &option)
+                .await,
+            Err(LarkError::IllegalParam(_))
+        ));
+    }
+    let mut headers = http::HeaderMap::new();
+    headers.insert("authorization", "Bearer override".parse().unwrap());
+    for invalid in [
+        RequestOption {
+            headers: Some(headers),
+            ..tenant()
+        },
+        RequestOption {
+            file_download: true,
+            ..user()
+        },
+        RequestOption {
+            user_access_token: Some(" ".into()),
+            ..Default::default()
+        },
+    ] {
+        assert!(matches!(
+            events.patch_by_query(&update, &invalid).await,
             Err(LarkError::IllegalParam(_))
         ));
     }

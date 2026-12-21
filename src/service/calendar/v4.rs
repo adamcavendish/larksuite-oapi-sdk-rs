@@ -11,9 +11,11 @@ use crate::service::common::{
 
 mod event_details;
 mod event_search;
+mod event_write;
 mod freebusy;
 pub use event_details::*;
 pub use event_search::*;
+pub use event_write::*;
 pub use freebusy::*;
 
 // ── Domain types ──
@@ -1303,6 +1305,7 @@ pub struct CreateEventQuery<'a> {
     body: &'a CreateEventReqBody,
     user_id_type: Option<&'a str>,
     idempotency_key: Option<&'a str>,
+    options: EventWriteOptions<'a>,
 }
 
 impl<'a> CreateEventQuery<'a> {
@@ -1313,12 +1316,19 @@ impl<'a> CreateEventQuery<'a> {
             body,
             user_id_type: None,
             idempotency_key: None,
+            options: EventWriteOptions::new(),
         }
     }
 
     /// Select the user ID type for this request.
     pub fn user_id_type(mut self, value: impl Into<Option<&'a str>>) -> Self {
         self.user_id_type = value.into();
+        self
+    }
+
+    /// Set additional event fields in the JSON body.
+    pub fn options(mut self, options: EventWriteOptions<'a>) -> Self {
+        self.options = options;
         self
     }
 
@@ -1656,6 +1666,9 @@ impl<'a> CalendarEventResource<'a> {
                 "idempotency_key must not be blank".into(),
             ));
         }
+        query
+            .options
+            .validate(query.body.description.as_deref(), http::Method::POST)?;
         let request = RestRequest::new(
             self.config,
             http::Method::POST,
@@ -1666,7 +1679,10 @@ impl<'a> CalendarEventResource<'a> {
         .path_param("calendar_id", query.calendar_id)
         .query("user_id_type", query.user_id_type)
         .query("idempotency_key", query.idempotency_key)
-        .json_body(query.body)?;
+        .json_body(&event_write::EventWriteBody {
+            body: query.body,
+            options: query.options,
+        })?;
         let request = if query.idempotency_key.is_some() {
             request.retry_same_request()
         } else {
@@ -1761,6 +1777,7 @@ impl<'a> CalendarEventResource<'a> {
         .await
     }
 
+    /// Update an event once. Use [Self::patch_by_query] for additional event fields.
     pub async fn patch(
         &self,
         calendar_id: &str,
@@ -1769,16 +1786,43 @@ impl<'a> CalendarEventResource<'a> {
         user_id_type: Option<&str>,
         option: &RequestOption,
     ) -> Result<PatchEventResp, LarkError> {
-        let path = format!("/open-apis/calendar/v4/calendars/{calendar_id}/events/{event_id}");
+        self.patch_by_query(
+            &PatchEventQuery::new(calendar_id, event_id, body).user_id_type(user_id_type),
+            option,
+        )
+        .await
+    }
+
+    /// Update an event with a user or tenant token and `calendar:calendar.event:update`.
+    ///
+    /// Updates can notify attendees. The SDK sends one request without redirects
+    /// or retries, even if the outcome is uncertain.
+    pub async fn patch_by_query(
+        &self,
+        query: &PatchEventQuery<'_>,
+        option: &RequestOption,
+    ) -> Result<PatchEventResp, LarkError> {
+        validate_user_or_tenant_json(self.config, option)?;
+        validate_path_id("calendar_id", query.calendar_id)?;
+        validate_path_id("event_id", query.event_id)?;
+        query
+            .options
+            .validate(query.body.description.as_deref(), http::Method::PATCH)?;
         RestRequest::new(
             self.config,
             http::Method::PATCH,
-            path,
+            "/open-apis/calendar/v4/calendars/:calendar_id/events/:event_id",
             vec![AccessTokenType::Tenant, AccessTokenType::User],
             option,
         )
-        .query("user_id_type", user_id_type)
-        .json_body(body)?
+        .path_param("calendar_id", query.calendar_id)
+        .path_param("event_id", query.event_id)
+        .query("user_id_type", query.user_id_type)
+        .json_body(&event_write::EventWriteBody {
+            body: query.body,
+            options: query.options,
+        })?
+        .without_replay()
         .send_response::<CalendarEventData, PatchEventResp>()
         .await
     }
