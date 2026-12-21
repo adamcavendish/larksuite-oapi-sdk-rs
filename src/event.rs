@@ -14,9 +14,11 @@
 //! ```
 
 use std::collections::HashMap;
-use std::future::Future;
+use std::future::{Future, poll_fn};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
 use std::sync::Arc;
+use std::task::Poll;
 
 use serde::{Deserialize, Serialize};
 
@@ -92,22 +94,34 @@ impl DispatchOutcome {
 
 impl EventResp {
     pub fn success(body: impl Serialize) -> Self {
-        let body_bytes = serde_json::to_vec(&body).unwrap_or_default();
-        Self {
-            status_code: 200,
-            headers: HashMap::from([("Content-Type".to_string(), "application/json".to_string())]),
-            body: body_bytes,
-        }
+        Self::json_bytes(200, serde_json::to_vec(&body).unwrap_or_default())
     }
 
     pub fn error(status: u16, msg: &str) -> Self {
         let body = serde_json::json!({ "msg": msg });
+        Self::json_bytes(status, serde_json::to_vec(&body).unwrap_or_default())
+    }
+
+    fn json_bytes(status_code: u16, body: Vec<u8>) -> Self {
         Self {
-            status_code: status,
+            status_code,
             headers: HashMap::from([("Content-Type".to_string(), "application/json".to_string())]),
-            body: serde_json::to_vec(&body).unwrap_or_default(),
+            body,
         }
     }
+}
+
+// Keep recovery local to the HTTP request. Poll in place so cancellation
+// still drops the handler and bare webhook builds need no WebSocket features.
+async fn recover_webhook(response: impl Future<Output = EventResp>) -> EventResp {
+    let mut response = std::pin::pin!(response);
+    poll_fn(|cx| {
+        catch_unwind(AssertUnwindSafe(|| response.as_mut().poll(cx))).unwrap_or_else(|_| {
+            tracing::error!("webhook handler panicked");
+            Poll::Ready(EventResp::error(500, "Server Internal Error"))
+        })
+    })
+    .await
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -309,12 +323,10 @@ impl DispatchPipeline {
 
     fn process(&self, req: EventReq) -> Result<PipelineResult, LarkError> {
         let credentials = match &self.credentials_provider {
-            Some(provider) => {
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| provider.credentials()))
-                    .map_err(|_| WebhookCredentialsError)
-                    .and_then(|result| result)
-                    .map_err(|_| LarkError::Event(WebhookCredentialsError.to_string()))?
-            }
+            Some(provider) => catch_unwind(AssertUnwindSafe(|| provider.credentials()))
+                .map_err(|_| WebhookCredentialsError)
+                .and_then(|result| result)
+                .map_err(|_| LarkError::Event(WebhookCredentialsError.to_string()))?,
             None => WebhookCredentials {
                 verification_token: self.verification_token.clone(),
                 encrypt_key: self.event_encrypt_key.clone(),
@@ -663,10 +675,15 @@ impl EventDispatcher {
         crypto::event_decrypt(&self.pipeline.event_encrypt_key, cipher_event_json)
     }
 
+    /// Authenticate and dispatch an HTTP webhook. A handler panic that unwinds
+    /// returns a fixed HTTP 500 response without exposing the panic payload.
     pub async fn handle(&self, req: EventReq) -> EventResp {
-        self.dispatch(self.pipeline.process(req))
-            .await
-            .into_response()
+        recover_webhook(async {
+            self.dispatch(self.pipeline.process(req))
+                .await
+                .into_response()
+        })
+        .await
     }
 
     #[cfg(feature = "ws")]
