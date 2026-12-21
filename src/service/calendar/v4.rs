@@ -14,11 +14,13 @@ mod event_details;
 mod event_search;
 mod event_write;
 mod freebusy;
+mod occurrences;
 pub use attendee::*;
 pub use event_details::*;
 pub use event_search::*;
 pub use event_write::*;
 pub use freebusy::*;
+pub use occurrences::*;
 
 // ── Domain types ──
 
@@ -410,6 +412,12 @@ pub struct Instance {
     pub event_organizer: Option<EventOrganizer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attendees: Option<Vec<EventAttendee>>,
+    /// RSVP status of the current calendar for this occurrence.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub self_rsvp_status: Option<String>,
+    /// Markdown description, kept separately from the plain description.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description_rich: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1919,22 +1927,21 @@ impl<'a> CalendarEventResource<'a> {
         self.instance_view_by_query(&query, option).await
     }
 
+    /// Read one calendar view. Use [Self::instance_view_range] to split large or dense windows.
     pub async fn instance_view_by_query(
         &self,
         query: &InstanceViewEventQuery<'_>,
         option: &RequestOption,
     ) -> Result<InstanceViewResp, LarkError> {
-        let path = format!(
-            "/open-apis/calendar/v4/calendars/{}/events/instance_view",
-            query.calendar_id
-        );
+        validate_path_id("calendar_id", query.calendar_id)?;
         RestRequest::new(
             self.config,
             http::Method::GET,
-            path,
+            "/open-apis/calendar/v4/calendars/:calendar_id/events/instance_view",
             vec![AccessTokenType::Tenant, AccessTokenType::User],
             option,
         )
+        .path_param("calendar_id", query.calendar_id)
         .query("start_time", query.start_time)
         .query("end_time", query.end_time)
         .query("user_id_type", query.user_id_type)
@@ -1963,22 +1970,23 @@ impl<'a> CalendarEventResource<'a> {
         self.instances_by_query(&query, option).await
     }
 
+    /// Read one page of a recurring series. Use [Self::instances_iterator_by_query] to follow cursors.
     pub async fn instances_by_query(
         &self,
         query: &InstancesEventQuery<'_>,
         option: &RequestOption,
     ) -> Result<InstancesResp, LarkError> {
-        let path = format!(
-            "/open-apis/calendar/v4/calendars/{}/events/{}/instances",
-            query.calendar_id, query.event_id
-        );
+        validate_path_id("calendar_id", query.calendar_id)?;
+        validate_path_id("event_id", query.event_id)?;
         RestRequest::new(
             self.config,
             http::Method::GET,
-            path,
+            "/open-apis/calendar/v4/calendars/:calendar_id/events/:event_id/instances",
             vec![AccessTokenType::Tenant, AccessTokenType::User],
             option,
         )
+        .path_param("calendar_id", query.calendar_id)
+        .path_param("event_id", query.event_id)
         .query("start_time", query.start_time)
         .query("end_time", query.end_time)
         .page_query(query.page)

@@ -855,6 +855,8 @@ async fn event_diagnostics_hide_keys_attendees_and_meeting_notes_on_typed_and_ra
         success(json!({"event":{"vchat":{"meeting_settings":{"password":"private-pin"}}}})),
         success(json!({"items":[{"attachments":[{"file_token":"private-file"}]}]})),
         success(json!({"instance_relation_infos":[{"meeting_notes":["private-note"]}]})),
+        success(json!({"items":[{"description_rich":"private-rich"}]})),
+        success(json!({"items":[{"self_rsvp_status":"private-rsvp"}],"page_token":"private-next"})),
     ];
     responses.extend(std::iter::repeat_n(
         http_response_with_headers(
@@ -862,7 +864,7 @@ async fn event_diagnostics_hide_keys_attendees_and_meeting_notes_on_typed_and_ra
             "Content-Type: application/json\r\nX-Tt-Logid: safe-id\r\n",
             r#"{"code":123,"msg":"private-echo","data":"private-value"}"#,
         ),
-        7,
+        9,
     ));
     responses.push(http_response(200, r#"{"code":42,"msg":"neighbor"}"#));
     let (addr, server, requests) = mock_server_with_requests(responses).await;
@@ -896,6 +898,22 @@ async fn event_diagnostics_hide_keys_attendees_and_meeting_notes_on_typed_and_ra
         .get_instance_relation("private-calendar", "private-id", &user())
         .await
         .unwrap();
+    events
+        .instance_view_range("private-calendar", 0, 100, Some("private-type"), &user())
+        .await
+        .unwrap();
+    events
+        .instances(
+            "private-calendar",
+            "private-series",
+            Some("0"),
+            Some("100"),
+            None,
+            Some("private-cursor"),
+            &tenant(),
+        )
+        .await
+        .unwrap();
     let check_error = |err: LarkError| {
         assert!(!format!("{err} {err:?}").contains("private-"));
         let LarkError::Api(e) = err else {
@@ -917,6 +935,11 @@ async fn event_diagnostics_hide_keys_attendees_and_meeting_notes_on_typed_and_ra
         (http::Method::PATCH, "private-calendar/events/private-event"),
         (http::Method::POST, "private-calendar/events"),
         (http::Method::GET, "open-apis/events"),
+        (http::Method::GET, "private-calendar/events/instance_view"),
+        (
+            http::Method::GET,
+            "private-calendar/events/private-event/instances",
+        ),
         (http::Method::GET, "private-calendar/events/private-event"),
         (
             http::Method::POST,
@@ -942,18 +965,20 @@ async fn event_diagnostics_hide_keys_attendees_and_meeting_notes_on_typed_and_ra
     drop(guard);
     let neighbor = ApiReq::new(
         http::Method::GET,
-        "/open-apis/calendar/v4/calendars/cal/events/instance_view",
+        "/open-apis/calendar/v4/calendars/cal/events/evt/instances/other",
     );
     let err = client
         .raw_request_typed_with_token::<Value>(neighbor, AccessTokenType::User, &user())
         .await
         .unwrap_err();
     assert!(matches!(err, LarkError::Api(e) if e.msg == "neighbor"));
-    assert_eq!(requests.lock().unwrap().len(), 12);
+    assert_eq!(requests.lock().unwrap().len(), 16);
     let captured = LOGS.lock().unwrap();
     let logs = String::from_utf8_lossy(&captured);
     assert!(logs.contains("calendars/:calendar_id/events/:event_id"));
     assert!(logs.contains("calendars/:calendar_id/events/mget_instance_relation_info"));
+    assert!(logs.contains("calendars/:calendar_id/events/instance_view"));
+    assert!(logs.contains("calendars/:calendar_id/events/:event_id/instances"));
     assert!(!logs.contains("private-"));
     server.abort();
 }

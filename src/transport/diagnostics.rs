@@ -483,6 +483,9 @@ impl SensitiveResource {
                 && !event_id.is_empty()
             {
                 let route = match (method, action) {
+                    (&http::Method::GET, "instances") => Some(
+                        "/open-apis/calendar/v4/calendars/:calendar_id/events/:event_id/instances",
+                    ),
                     (&http::Method::GET | &http::Method::POST, "attendees") => Some(
                         "/open-apis/calendar/v4/calendars/:calendar_id/events/:event_id/attendees",
                     ),
@@ -512,11 +515,13 @@ impl SensitiveResource {
                 (&http::Method::POST, "events/mget_instance_relation_info") => Some(
                     "/open-apis/calendar/v4/calendars/:calendar_id/events/mget_instance_relation_info",
                 ),
+                (&http::Method::GET, "events/instance_view") => {
+                    Some("/open-apis/calendar/v4/calendars/:calendar_id/events/instance_view")
+                }
                 (&http::Method::GET | &http::Method::PATCH, path)
-                    if path.strip_prefix("events/").is_some_and(|id| {
-                        !id.contains('/')
-                            && (method == http::Method::PATCH || id != "instance_view")
-                    }) =>
+                    if path
+                        .strip_prefix("events/")
+                        .is_some_and(|id| !id.contains('/')) =>
                 {
                     Some("/open-apis/calendar/v4/calendars/:calendar_id/events/:event_id")
                 }

@@ -1,6 +1,6 @@
 use super::*;
 use larksuite_oapi_sdk_rs::service::calendar::{
-    GetEventQuery, ListAttendeeQuery, ListChatMemberQuery, ListEventQuery,
+    GetEventQuery, InstancesEventQuery, ListAttendeeQuery, ListChatMemberQuery, ListEventQuery,
 };
 
 #[tokio::test]
@@ -1214,5 +1214,261 @@ async fn attendee_reads_validate_ids_and_tenant_only_operator_before_io() {
         Err(LarkError::IllegalParam(_))
     ));
     assert!(requests.lock().unwrap().is_empty());
+    server.abort();
+}
+
+#[tokio::test]
+async fn calendar_range_splits_at_forty_days_and_keeps_distinct_or_incomplete_occurrences() {
+    let timed = json!({"event_id":"t","start_time":{"timestamp":"1"},"end_time":{"timestamp":"2000000"},
+        "self_rsvp_status":"tentative","description":"plain","description_rich":"**rich**"});
+    let all_day =
+        json!({"event_id":"a","start_time":{"date":"2026-01-01"},"end_time":{"date":"2026-01-25"}});
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({"items":[timed, all_day, {"event_id":"restricted"}]})),
+        success(json!({"items":[timed, all_day, {"event_id":"restricted"},
+            {"event_id":"t","start_time":{"timestamp":"1"},"end_time":{"timestamp":"2000001"}},
+            {"event_id":"a","start_time":{"date":"2026-01-26"},"end_time":{"date":"2026-01-27"}},
+            {"status":"cancelled","is_exception":true}]})),
+    ])
+    .await;
+    let client = client_for(addr);
+    let result = client
+        .calendar()
+        .event
+        .instance_view_range("文/%", 0, 40 * 86400, Some("open_id"), &tenant())
+        .await
+        .unwrap();
+    assert_eq!(result.len(), 7);
+    assert_eq!(result[0].self_rsvp_status.as_deref(), Some("tentative"));
+    assert_eq!(result[0].description.as_deref(), Some("plain"));
+    assert_eq!(result[0].description_rich.as_deref(), Some("**rich**"));
+    assert_eq!(result[1].event_id.as_deref(), Some("a"));
+    assert_eq!(result[2].event_id.as_deref(), Some("restricted"));
+    assert_eq!(result[3].event_id.as_deref(), Some("restricted"));
+    assert_eq!(result[4].event_id.as_deref(), Some("t"));
+    assert_eq!(result[5].event_id.as_deref(), Some("a"));
+    assert_eq!(result[6].status.as_deref(), Some("cancelled"));
+    assert_eq!(result[6].is_exception, Some(true));
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    for (request, (start, end)) in requests.iter().zip([(0, 1728000), (1728001, 3456000)]) {
+        check(
+            request,
+            &format!(
+                "GET /open-apis/calendar/v4/calendars/%E6%96%87%2F%25/events/instance_view?end_time={end}&start_time={start}&user_id_type=open_id"
+            ),
+            "tenant",
+            None,
+        );
+    }
+    server.abort();
+}
+
+#[tokio::test]
+async fn calendar_range_recovers_only_from_view_limits_and_keeps_failed_window_errors() {
+    let range_error = http_response(200, r#"{"code":193103,"msg":"range","data":"invalid"}"#);
+    let dense_error = http_response_with_headers(
+        400,
+        "X-Tt-Logid: dense-id\r\n",
+        r#"{"code":193104,"msg":"private"}"#,
+    );
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        range_error.clone(),
+        dense_error.clone(),
+        success(json!({"items":[{"event_id":"first"}]})),
+        success(json!({"items":[]})),
+        success(json!({"items":[{"event_id":"last"}]})),
+        range_error.clone(),
+        success(json!({"items":[{"event_id":"partial"}]})),
+        http_response(200, r#"{"code":193105,"msg":"private"}"#),
+        dense_error,
+        range_error.clone(),
+        range_error,
+        http_response(200, r#"{"code":0}"#),
+    ])
+    .await;
+    let client = client_for(addr);
+    let events = client.calendar().event;
+    let result = events
+        .instance_view_range("cal", 0, 20000, None, &user())
+        .await
+        .unwrap();
+    assert_eq!(result.len(), 2);
+    assert_eq!(result[0].event_id.as_deref(), Some("first"));
+    assert_eq!(result[1].event_id.as_deref(), Some("last"));
+    for (request, (start, end)) in requests.lock().unwrap().iter().zip([
+        (0, 20000),
+        (0, 10000),
+        (0, 5000),
+        (5001, 10000),
+        (10001, 20000),
+    ]) {
+        check(
+            request,
+            &format!(
+                "GET /open-apis/calendar/v4/calendars/cal/events/instance_view?end_time={end}&start_time={start}"
+            ),
+            "user",
+            None,
+        );
+    }
+    for (end, code) in [(20000, 193105), (7200, 193104), (1, 193103)] {
+        let error = events
+            .instance_view_range("cal", 0, end, None, &user())
+            .await
+            .unwrap_err();
+        let LarkError::Api(error) = error else {
+            panic!("expected platform error")
+        };
+        assert_eq!(error.code, code);
+        assert!(!error.msg.contains("private"));
+        if code == 193104 {
+            assert_eq!(error.error.unwrap().log_id.as_deref(), Some("dense-id"));
+        }
+    }
+    let err = events
+        .instance_view("cal", Some("0"), Some("10000"), None, &user())
+        .await
+        .unwrap_err();
+    assert!(matches!(err, LarkError::Api(e) if e.code == 193103));
+    assert!(
+        events
+            .instance_view_range("cal", 0, 10, None, &user())
+            .await
+            .is_err()
+    );
+    assert_eq!(requests.lock().unwrap().len(), 12);
+    server.abort();
+}
+
+#[tokio::test]
+async fn calendar_range_bounds_splitting_and_rejects_invalid_inputs_before_io() {
+    let (addr, server, requests) =
+        mock_server_with_requests(vec![
+            http_response(200, r#"{"code":193103,"msg":"range"}"#);
+            11
+        ])
+        .await;
+    let client = client_for(addr);
+    let events = client.calendar().event;
+    let managed = RequestOption::default();
+    for (id, start, end) in [
+        (".", 0, 10),
+        ("cal", 2, 1),
+        ("cal", i64::MIN, i64::MAX),
+        ("cal", 0, 40 * 86400 * 1024),
+    ] {
+        assert!(matches!(
+            events
+                .instance_view_range(id, start, end, None, &managed)
+                .await,
+            Err(LarkError::IllegalParam(_))
+        ));
+    }
+    let invalid = RequestOption {
+        file_download: true,
+        ..user()
+    };
+    assert!(matches!(
+        events
+            .instance_view_range("cal", 0, 1, None, &invalid)
+            .await,
+        Err(LarkError::IllegalParam(_))
+    ));
+    assert!(matches!(
+        events
+            .instances("cal", "..", None, None, None, None, &managed)
+            .await,
+        Err(LarkError::IllegalParam(_))
+    ));
+    assert!(requests.lock().unwrap().is_empty());
+    let error = events
+        .instance_view_range("cal", i64::MAX - 100000, i64::MAX, None, &user())
+        .await
+        .unwrap_err();
+    assert!(matches!(error, LarkError::Api(e) if e.code == 193103));
+    assert_eq!(requests.lock().unwrap().len(), 11);
+    server.abort();
+}
+
+#[tokio::test]
+async fn recurring_instances_resume_lazily_and_preserve_exceptions_and_cursors() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({"items":[{"event_id":"first","description_rich":"# notes","self_rsvp_status":"accept"},
+            {"event_id":"second","is_exception":true,"status":"cancelled"}],"has_more":true,"page_token":"a +/="})),
+        success(json!({"items":[{"event_id":"last"}],"has_more":false})),
+        success(json!({"items":[],"has_more":false})),
+    ]).await;
+    let client = client_for(addr);
+    let events = client.calendar().event;
+    let query = InstancesEventQuery::new("c/%", "会/1")
+        .start_time("10")
+        .end_time("90")
+        .page_size(2)
+        .page_token("seed +");
+    let mut iter = events.instances_iterator_by_query(&query).limit(3);
+    assert!(requests.lock().unwrap().is_empty());
+    let first = iter.next(&user()).await.unwrap().unwrap();
+    assert_eq!(first.description_rich.as_deref(), Some("# notes"));
+    assert_eq!(first.self_rsvp_status.as_deref(), Some("accept"));
+    assert_eq!(iter.next_page_token(), Some("a +/="));
+    let second = iter.next(&user()).await.unwrap().unwrap();
+    assert_eq!(second.is_exception, Some(true));
+    assert_eq!(second.status.as_deref(), Some("cancelled"));
+    assert_eq!(requests.lock().unwrap().len(), 1);
+    assert_eq!(
+        iter.next(&user())
+            .await
+            .unwrap()
+            .unwrap()
+            .event_id
+            .as_deref(),
+        Some("last")
+    );
+    assert!(iter.next(&user()).await.unwrap().is_none());
+    let mut empty = events
+        .instances_iterator_by_query(&query)
+        .page_token("resume");
+    assert!(empty.next(&user()).await.unwrap().is_none());
+    assert!(empty.next(&user()).await.unwrap().is_none());
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    for (request, token) in requests.iter().zip(["seed+%2B", "a+%2B%2F%3D", "resume"]) {
+        check(
+            request,
+            &format!(
+                "GET /open-apis/calendar/v4/calendars/c%2F%25/events/%E4%BC%9A%2F1/instances?end_time=90&page_size=2&page_token={token}&start_time=10"
+            ),
+            "user",
+            None,
+        );
+    }
+    server.abort();
+}
+
+#[tokio::test]
+async fn recurring_instances_stop_on_limits_and_reject_stalled_or_missing_cursors() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({"items":[{"event_id":"one"}],"has_more":true,"page_token":"next"})),
+        success(json!({"items":[{"event_id":"duplicate"}],"has_more":true,"page_token":"seed"})),
+        success(json!({"items":[{"event_id":"lost"}],"has_more":true})),
+    ])
+    .await;
+    let client = client_for(addr);
+    let events = client.calendar().event;
+    let query = InstancesEventQuery::new("cal", "evt")
+        .start_time("1")
+        .end_time("2")
+        .page_token("seed");
+    let mut limited = events.instances_iterator_by_query(&query).limit(1);
+    assert!(limited.next(&tenant()).await.unwrap().is_some());
+    assert!(limited.next(&tenant()).await.unwrap().is_none());
+    assert_eq!(limited.next_page_token(), Some("next"));
+    let mut repeated = events.instances_iterator_by_query(&query);
+    assert!(repeated.next(&tenant()).await.is_err());
+    assert!(repeated.next(&tenant()).await.unwrap().is_none());
+    let mut missing = events.instances_iterator_by_query(&query);
+    assert!(missing.next(&tenant()).await.is_err());
+    assert_eq!(requests.lock().unwrap().len(), 3);
     server.abort();
 }
