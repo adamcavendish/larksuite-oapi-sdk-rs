@@ -1,5 +1,7 @@
 use super::*;
-use larksuite_oapi_sdk_rs::service::calendar::{GetEventQuery, ListEventQuery};
+use larksuite_oapi_sdk_rs::service::calendar::{
+    GetEventQuery, ListAttendeeQuery, ListChatMemberQuery, ListEventQuery,
+};
 
 #[tokio::test]
 async fn event_cards_preserve_highlights_times_filters_and_opaque_cursors() {
@@ -1063,6 +1065,154 @@ async fn invalid_event_filters_and_credentials_fail_before_lookup() {
     ] {
         assert!(matches!(err, LarkError::IllegalParam(_)));
     }
+    assert!(requests.lock().unwrap().is_empty());
+    server.abort();
+}
+
+#[tokio::test]
+async fn attendee_pages_preserve_room_forms_operator_and_member_cursors() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({"items":[{"type":"resource","room_id":"room","resource_customization":[
+            {"index_key":"form","input_content":"projector"}
+        ]}],"has_more":true,"page_token":"a +/="})),
+        success(json!({"items":[{"type":"chat","attendee_id":"a/b"}],"has_more":false})),
+        success(json!({"items":[{"open_id":"member","rsvp_status":"accept"}],"has_more":true,"page_token":"opaque"})),
+        success(json!({"items":[]})),
+    ]).await;
+    let client = client_for(addr);
+    let calendar = client.calendar();
+    let base = ListAttendeeQuery::new("cal/%", "会/1")
+        .page_size(100)
+        .op_user_id("u +")
+        .user_id_type("open_id");
+    let first = calendar
+        .attendee
+        .list_by_query(&base.need_resource_customization(true), &tenant())
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    assert_eq!(first.has_more, Some(true));
+    let form = &first.items[0].resource_customization.as_ref().unwrap()[0];
+    assert_eq!(form.input_content.as_deref(), Some("projector"));
+    let second = calendar
+        .attendee
+        .list_by_query(
+            &base
+                .need_resource_customization(false)
+                .page_token(first.page_token.as_deref()),
+            &tenant(),
+        )
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    assert_eq!(second.has_more, Some(false));
+    let id = second.items[0].attendee_id.as_deref().unwrap();
+    let members = calendar
+        .attendee_chat_member
+        .list_by_query(
+            &ListChatMemberQuery::new("cal/%", "会/1", id)
+                .op_user_id("u +")
+                .page_token("c+/")
+                .page_size(12),
+            &tenant(),
+        )
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    assert_eq!(members.items[0].open_id.as_deref(), Some("member"));
+    assert_eq!(members.page_token.as_deref(), Some("opaque"));
+    calendar
+        .attendee
+        .list("cal", "evt", None, None, None, &user())
+        .await
+        .unwrap();
+    let requests = requests.lock().unwrap();
+    let path = "GET /open-apis/calendar/v4/calendars/cal%2F%25/events/%E4%BC%9A%2F1/attendees";
+    check(
+        &requests[0],
+        &format!(
+            "{path}?need_resource_customization=true&op_user_id=u+%2B&page_size=100&user_id_type=open_id"
+        ),
+        "tenant",
+        None,
+    );
+    check(
+        &requests[1],
+        &format!(
+            "{path}?need_resource_customization=false&op_user_id=u+%2B&page_size=100&page_token=a+%2B%2F%3D&user_id_type=open_id"
+        ),
+        "tenant",
+        None,
+    );
+    check(
+        &requests[2],
+        &format!("{path}/a%2Fb/chat_members?op_user_id=u+%2B&page_size=12&page_token=c%2B%2F"),
+        "tenant",
+        None,
+    );
+    check(
+        &requests[3],
+        "GET /open-apis/calendar/v4/calendars/cal/events/evt/attendees",
+        "user",
+        None,
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn attendee_reads_validate_ids_and_tenant_only_operator_before_io() {
+    let (addr, server, requests) = mock_server_with_requests(vec![success(json!({}))]).await;
+    let client = client_for(addr);
+    let calendar = client.calendar();
+    let attendees = ListAttendeeQuery::new("cal", "evt");
+    let members = ListChatMemberQuery::new("cal", "evt", "att");
+    for (id, option) in [
+        (" ", tenant()),
+        ("other", user()),
+        (
+            "other",
+            RequestOption {
+                file_download: true,
+                ..tenant()
+            },
+        ),
+    ] {
+        assert!(matches!(
+            calendar
+                .attendee
+                .list_by_query(&attendees.op_user_id(id), &option)
+                .await,
+            Err(LarkError::IllegalParam(_))
+        ));
+        assert!(matches!(
+            calendar
+                .attendee_chat_member
+                .list_by_query(&members.op_user_id(id), &option)
+                .await,
+            Err(LarkError::IllegalParam(_))
+        ));
+    }
+    let managed = RequestOption::default();
+    for invalid in [
+        attendees.page_size(101),
+        ListAttendeeQuery::new("..", "evt"),
+        ListAttendeeQuery::new("cal", " "),
+    ] {
+        assert!(matches!(
+            calendar.attendee.list_by_query(&invalid, &managed).await,
+            Err(LarkError::IllegalParam(_))
+        ));
+    }
+    assert!(matches!(
+        calendar
+            .attendee_chat_member
+            .list_by_query(&ListChatMemberQuery::new("cal", "evt", "."), &managed)
+            .await,
+        Err(LarkError::IllegalParam(_))
+    ));
     assert!(requests.lock().unwrap().is_empty());
     server.abort();
 }

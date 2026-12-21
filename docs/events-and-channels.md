@@ -286,6 +286,83 @@ and preserves any AI notes the server includes. A missing entry leaves
 the outcome unknown. Keep meeting settings, document tokens and raw
 responses out of application logs.
 
+### Managing event attendees
+
+Use `client.calendar().attendee` for invitations, removals and one-page
+reads. With a user or tenant token, use a scope such as
+`calendar:calendar.event:update` for changes and
+`calendar:calendar.event:read` for lists.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::service::calendar::{
+    AttendeeIdentity, CreateAttendeeQuery, CreateAttendeeReqBody, EventAttendee,
+};
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+
+# async fn invite(client: &LarkClient, calendar_id: &str, event_id: &str, room_id: &str, contact: &str, option: &RequestOption) -> Result<(), LarkError> {
+let mut room = EventAttendee::new(AttendeeIdentity::Resource { room_id });
+room.operate_id = Some(contact.to_owned());
+let body = CreateAttendeeReqBody {
+    attendees: Some(vec![room]),
+    need_notification: Some(false),
+    ..Default::default()
+};
+let query = CreateAttendeeQuery::new(calendar_id, event_id, &body)
+    .user_id_type("open_id")
+    .add_operator_to_attendee(false);
+let result = client.calendar().attendee.create_by_query(&query, option).await?;
+let attendee_ids: Vec<_> = result.data.into_iter()
+    .flat_map(|data| data.items)
+    .filter_map(|attendee| attendee.attendee_id)
+    .collect();
+# Ok(())
+# }
+```
+
+An invitation accepts up to 1,000 attendees, including at most 100 rooms.
+Use one identity per invitee. On app-created events, supply the room
+contact as `operate_id`. Calendar invites that contact by default.
+`add_operator_to_attendee(false)` keeps the contact off the invitee list.
+The legacy `add_operator_edit_call_permission` field retains its original
+wire name. Both creation (`data.attendees`) and listing (`data.items`)
+expose the returned attendees in Rust's `data.items`.
+
+Remove invitees using their event-specific `attendee_ids`, their identities
+in `delete_ids`, or both. The combined limit is 500 per request. The SDK
+does not look up IDs or split the request.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::service::calendar::{
+    AttendeeIdentity, DeleteAttendeeQuery, DeleteAttendeeReqBody,
+};
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+
+# async fn remove(client: &LarkClient, calendar_id: &str, event_id: &str, chat_id: &str, option: &RequestOption) -> Result<(), LarkError> {
+let identities = [AttendeeIdentity::Chat { chat_id }];
+let body = DeleteAttendeeReqBody {
+    need_notification: Some(false),
+    ..Default::default()
+};
+let query = DeleteAttendeeQuery::new(calendar_id, event_id, &body)
+    .delete_ids(&identities);
+client.calendar().attendee.delete_by_query(&query, option).await?;
+# Ok(())
+# }
+```
+
+Invitations and removals notify attendees by default. Both positional and
+query methods now send once without retries or redirects. Use SDK token
+options. Custom Authorization headers and download mode are rejected on
+writes. After a timeout, check the current attendees before resubmitting.
+
+Use `ListAttendeeQuery::need_resource_customization(true)` to request room
+form data with event edit access. Calendar treats page sizes under 10 as
+10 and supports up to 100. Resume with the unchanged `page_token` while
+`has_more` is true. For chat invitees, use the returned `attendee_id` with
+`client.calendar().attendee_chat_member.list_by_query` to read individual
+RSVPs. Both `ListAttendeeQuery` and `ListChatMemberQuery` accept
+`op_user_id` with a tenant token to read on behalf of a user.
+
 ## Finding and sharing events
 
 Use `client.calendar().event.search_event(&query, &option)` to find event

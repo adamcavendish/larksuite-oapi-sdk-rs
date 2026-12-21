@@ -1,7 +1,8 @@
 use super::*;
 use larksuite_oapi_sdk_rs::service::calendar::{
-    CheckInTime, CreateEventQuery, CreateEventReqBody, EventAttachmentChange, EventCheckIn,
-    EventWriteOptions, PatchEventQuery, PatchEventReqBody,
+    AttendeeIdentity, CheckInTime, CreateAttendeeQuery, CreateAttendeeReqBody, CreateEventQuery,
+    CreateEventReqBody, DeleteAttendeeQuery, DeleteAttendeeReqBody, EventAttachmentChange,
+    EventAttendee, EventCheckIn, EventWriteOptions, PatchEventQuery, PatchEventReqBody,
 };
 use larksuite_oapi_sdk_rs::service::drive::CommentCreationTime;
 use larksuite_oapi_sdk_rs::service::wiki::DriveDestination;
@@ -1032,5 +1033,260 @@ async fn event_write_conflicts_and_invalid_offsets_fail_before_token_lookup() {
         ));
     }
     assert!(requests.lock().unwrap().is_empty());
+    server.abort();
+}
+
+#[tokio::test]
+async fn attendee_creation_returns_the_invitation_ids_in_data_attendees() {
+    let (addr, server, requests) = mock_server_with_requests(vec![success(
+        json!({"attendees":[{"attendee_id":"invite-1","type":"user","user_id":"u"}]}),
+    )])
+    .await;
+    let mut invitee = EventAttendee::default();
+    invitee.user_id = Some("u".into());
+    let body = CreateAttendeeReqBody {
+        attendees: Some(vec![invitee]),
+        ..Default::default()
+    };
+    let client = client_for(addr);
+    let response = client
+        .calendar()
+        .attendee
+        .create("cal", "evt", &body, None, &user())
+        .await
+        .unwrap();
+    let items = response.data.unwrap().items;
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].attendee_id.as_deref(), Some("invite-1"));
+    check(
+        &requests.lock().unwrap()[0],
+        "POST /open-apis/calendar/v4/calendars/cal/events/evt/attendees",
+        "user",
+        Some(json!({"attendees":[{"user_id":"u"}]})),
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn attendee_writes_separate_room_contacts_and_delete_by_mixed_identities() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({"attendees":[{"type":"resource","attendee_id":"att","room_id":"r"}]})),
+        success(json!({})),
+        success(json!({})),
+    ])
+    .await;
+    let client = client_for(addr);
+    let attendees = client.calendar().attendee;
+    let ids = [
+        AttendeeIdentity::User { user_id: "u" },
+        AttendeeIdentity::Chat { chat_id: "c" },
+        AttendeeIdentity::Resource { room_id: "r" },
+        AttendeeIdentity::ThirdParty {
+            third_party_email: "guest@example.org",
+        },
+    ];
+    let mut room = EventAttendee::new(ids[2]);
+    room.operate_id = Some("operator".into());
+    let invite = CreateAttendeeReqBody {
+        attendees: Some(vec![room]),
+        need_notification: Some(false),
+        ..Default::default()
+    };
+    let create = CreateAttendeeQuery::new("cal/%", "会/1", &invite)
+        .user_id_type("open_id")
+        .add_operator_to_attendee(false);
+    let data = attendees
+        .create_by_query(&create, &tenant())
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    let remove = DeleteAttendeeReqBody {
+        attendee_ids: Some(vec![data.items[0].attendee_id.clone().unwrap()]),
+        need_notification: Some(false),
+        ..Default::default()
+    };
+    let query = DeleteAttendeeQuery::new("cal/%", "会/1", &remove)
+        .user_id_type("open_id")
+        .delete_ids(&ids);
+    attendees.delete_by_query(&query, &user()).await.unwrap();
+    attendees
+        .delete("cal", "evt", &remove, None, &tenant())
+        .await
+        .unwrap();
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    let path = "POST /open-apis/calendar/v4/calendars/cal%2F%25/events/%E4%BC%9A%2F1/attendees";
+    check(
+        &requests[0],
+        &format!("{path}?user_id_type=open_id"),
+        "tenant",
+        Some(json!({
+            "attendees":[{"type":"resource","room_id":"r","operate_id":"operator"}],
+            "need_notification":false, "add_operator_to_attendee":false
+        })),
+    );
+    check(
+        &requests[1],
+        &format!("{path}/batch_delete?user_id_type=open_id"),
+        "user",
+        Some(json!({
+            "attendee_ids":["att"],"need_notification":false,
+            "delete_ids":[{"type":"user","user_id":"u"},{"type":"chat","chat_id":"c"},
+                {"type":"resource","room_id":"r"},{"type":"third_party","third_party_email":"guest@example.org"}]
+        })),
+    );
+    check(
+        &requests[2],
+        "POST /open-apis/calendar/v4/calendars/cal/events/evt/attendees/batch_delete",
+        "tenant",
+        Some(json!({"attendee_ids":["att"],"need_notification":false})),
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn attendee_writes_do_not_replay_on_timeout_redirect_or_rejected_token() {
+    let responses = [
+        http_response(504, ""),
+        http_response_with_headers(307, "Location: /other\r\n", ""),
+        http_response(200, r#"{"code":99991663,"msg":"expired"}"#),
+    ];
+    let (addr, server, requests) =
+        mock_server_with_requests([responses.clone(), responses].concat()).await;
+    let client = client_for(addr);
+    let attendees = client.calendar().attendee;
+    let ids = [AttendeeIdentity::User { user_id: "u" }];
+    let invite = CreateAttendeeReqBody {
+        attendees: Some(vec![EventAttendee::new(ids[0])]),
+        ..Default::default()
+    };
+    let remove = DeleteAttendeeReqBody::default();
+    let query = DeleteAttendeeQuery::new("cal", "evt", &remove).delete_ids(&ids);
+    for create in [true, false] {
+        for attempt in 0..3 {
+            let error = if create {
+                attendees
+                    .create("cal", "evt", &invite, None, &user())
+                    .await
+                    .unwrap_err()
+            } else {
+                attendees
+                    .delete_by_query(&query, &tenant())
+                    .await
+                    .unwrap_err()
+            };
+            match attempt {
+                0 => assert!(matches!(error, LarkError::ServerTimeout(_))),
+                1 => assert!(
+                    matches!(error, LarkError::Http(aioduct::Error::Status(code)) if code == 307)
+                ),
+                _ => assert!(matches!(error, LarkError::Api(e) if e.code == 99991663)),
+            }
+        }
+    }
+    assert_eq!(requests.lock().unwrap().len(), 6);
+    server.abort();
+}
+
+#[tokio::test]
+async fn attendee_writes_validate_batch_limits_and_identities_before_sending() {
+    let (addr, server, requests) =
+        mock_server_with_requests(vec![success(json!({"attendees":[]})), success(json!({}))]).await;
+    let client = client_for(addr);
+    let attendees = client.calendar().attendee;
+    let id = AttendeeIdentity::User { user_id: "u" };
+    let room = EventAttendee::new(AttendeeIdentity::Resource { room_id: "r" });
+    let guest = EventAttendee::new(id);
+    let managed = RequestOption::default();
+    let mut ambiguous = room.clone();
+    ambiguous.chat_id = Some("chat".into());
+    let mut mismatch = guest.clone();
+    mismatch.type_ = Some("chat".into());
+    for invalid in [
+        vec![],
+        vec![ambiguous],
+        vec![mismatch],
+        vec![guest.clone(); 1001],
+        vec![room.clone(); 101],
+        vec![EventAttendee::default()],
+        vec![
+            guest.clone(),
+            EventAttendee::new(AttendeeIdentity::Chat { chat_id: " " }),
+        ],
+    ] {
+        let body = CreateAttendeeReqBody {
+            attendees: Some(invalid),
+            ..Default::default()
+        };
+        assert!(matches!(
+            attendees.create("cal", "evt", &body, None, &managed).await,
+            Err(LarkError::IllegalParam(_))
+        ));
+    }
+    let none = DeleteAttendeeReqBody::default();
+    let remove = DeleteAttendeeReqBody {
+        attendee_ids: Some(vec!["att".into()]),
+        ..Default::default()
+    };
+    let identities = [id; 500];
+    let blank = [AttendeeIdentity::ThirdParty {
+        third_party_email: " ",
+    }];
+    for query in [
+        DeleteAttendeeQuery::new("cal", "evt", &none),
+        DeleteAttendeeQuery::new("cal", "evt", &remove).delete_ids(&identities),
+        DeleteAttendeeQuery::new("cal", "evt", &remove).delete_ids(&blank),
+        DeleteAttendeeQuery::new("cal", "..", &remove),
+    ] {
+        assert!(matches!(
+            attendees.delete_by_query(&query, &managed).await,
+            Err(LarkError::IllegalParam(_))
+        ));
+    }
+    let mut batch = vec![room; 100];
+    batch.extend(vec![guest; 900]);
+    let invite = CreateAttendeeReqBody {
+        attendees: Some(batch),
+        ..Default::default()
+    };
+    let mut headers = http::HeaderMap::new();
+    headers.insert("authorization", "Bearer override".parse().unwrap());
+    for invalid in [
+        RequestOption {
+            headers: Some(headers),
+            ..user()
+        },
+        RequestOption {
+            file_download: true,
+            ..tenant()
+        },
+    ] {
+        assert!(matches!(
+            attendees
+                .create("cal", "evt", &invite, None, &invalid)
+                .await,
+            Err(LarkError::IllegalParam(_))
+        ));
+        assert!(matches!(
+            attendees
+                .delete("cal", "evt", &remove, None, &invalid)
+                .await,
+            Err(LarkError::IllegalParam(_))
+        ));
+    }
+    assert!(requests.lock().unwrap().is_empty());
+    attendees
+        .create("cal", "evt", &invite, None, &user())
+        .await
+        .unwrap();
+    attendees
+        .delete_by_query(
+            &DeleteAttendeeQuery::new("cal", "evt", &remove).delete_ids(&identities[..499]),
+            &user(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(requests.lock().unwrap().len(), 2);
     server.abort();
 }

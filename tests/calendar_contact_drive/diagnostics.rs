@@ -957,3 +957,114 @@ async fn event_diagnostics_hide_keys_attendees_and_meeting_notes_on_typed_and_ra
     assert!(!logs.contains("private-"));
     server.abort();
 }
+
+#[tokio::test]
+async fn attendee_routes_hide_invitee_data_and_echoes_in_typed_and_raw_diagnostics() {
+    use larksuite_oapi_sdk_rs::service::calendar::{
+        AttendeeIdentity, CreateAttendeeReqBody, DeleteAttendeeQuery, DeleteAttendeeReqBody,
+        EventAttendee, ListAttendeeQuery,
+    };
+    static LOGS: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+    let guard = capture_logs(&LOGS);
+    let mut responses = vec![
+        success(json!({"attendees":[{"attendee_id":"private-att"}]})),
+        success(json!({})),
+        success(json!({"items":[{"resource_customization":[{"input_content":"private-form"}]}]})),
+        success(json!({"items":[{"open_id":"private-member"}]})),
+    ];
+    responses.extend(std::iter::repeat_n(
+        http_response_with_headers(
+            403,
+            "X-Tt-Logid: safe-id\r\n",
+            r#"{"code":123,"msg":"private-echo","data":"private-value"}"#,
+        ),
+        4,
+    ));
+    let (addr, server, requests) = mock_server_with_requests(responses).await;
+    let client = LarkClient::builder("app", "secret")
+        .base_url(format!("http://{addr}"))
+        .log_req_at_debug()
+        .build()
+        .unwrap();
+    let calendar = client.calendar();
+    let ids = [AttendeeIdentity::ThirdParty {
+        third_party_email: "private-guest@example.org",
+    }];
+    let body = CreateAttendeeReqBody {
+        attendees: Some(vec![EventAttendee::new(ids[0])]),
+        ..Default::default()
+    };
+    calendar
+        .attendee
+        .create("private-cal", "private-event", &body, None, &user())
+        .await
+        .unwrap();
+    calendar
+        .attendee
+        .delete_by_query(
+            &DeleteAttendeeQuery::new(
+                "private-cal",
+                "private-event",
+                &DeleteAttendeeReqBody::default(),
+            )
+            .delete_ids(&ids),
+            &user(),
+        )
+        .await
+        .unwrap();
+    calendar
+        .attendee
+        .list_by_query(
+            &ListAttendeeQuery::new("private-cal", "private-event").op_user_id("private-user"),
+            &tenant(),
+        )
+        .await
+        .unwrap();
+    calendar
+        .attendee_chat_member
+        .list(
+            "private-cal",
+            "private-event",
+            "private-att",
+            None,
+            None,
+            None,
+            &user(),
+        )
+        .await
+        .unwrap();
+    for (method, tail) in [
+        (http::Method::POST, ""),
+        (http::Method::GET, ""),
+        (http::Method::POST, "/batch_delete"),
+        (http::Method::GET, "/private-att/chat_members"),
+    ] {
+        let mut raw = ApiReq::new(
+            method,
+            format!(
+                "/gateway/open-apis/calendar/v4/calendars/private-cal/events/private-event/attendees{tail}/?q=private-query"
+            ),
+        );
+        if raw.http_method == http::Method::POST {
+            raw.body = Some(ReqBody::json(&json!({"text":"private-body"})).unwrap());
+        }
+        let err = client
+            .raw_request_typed_with_token::<Value>(raw, AccessTokenType::User, &user())
+            .await
+            .unwrap_err();
+        assert!(!format!("{err} {err:?}").contains("private-"));
+        let LarkError::Api(e) = err else {
+            panic!("expected API error")
+        };
+        assert_eq!(e.code, 123);
+        assert_eq!(e.error.unwrap().log_id.as_deref(), Some("safe-id"));
+    }
+    drop(guard);
+    assert_eq!(requests.lock().unwrap().len(), 8);
+    let captured = LOGS.lock().unwrap();
+    let logs = String::from_utf8_lossy(&captured);
+    assert!(logs.contains("attendees/:attendee_id/chat_members"));
+    assert!(logs.contains("attendees/batch_delete"));
+    assert!(!logs.contains("private-"));
+    server.abort();
+}

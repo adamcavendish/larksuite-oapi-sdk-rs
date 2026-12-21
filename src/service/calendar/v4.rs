@@ -9,10 +9,12 @@ use crate::service::common::{
     validate_user_or_tenant_json,
 };
 
+mod attendee;
 mod event_details;
 mod event_search;
 mod event_write;
 mod freebusy;
+pub use attendee::*;
 pub use event_details::*;
 pub use event_search::*;
 pub use event_write::*;
@@ -590,6 +592,8 @@ pub struct CreateAttendeeReqBody {
     pub instance_start_time_admin: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub is_enable_admin: Option<bool>,
+    /// Legacy wire field. To control room contact invitations, use
+    /// [CreateAttendeeQuery::add_operator_to_attendee].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub add_operator_edit_call_permission: Option<bool>,
 }
@@ -752,7 +756,8 @@ pub struct CalendarEventListData {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct AttendeeListData {
-    #[serde(default)]
+    /// The list endpoint returns `items`. Invitations return `attendees`.
+    #[serde(default, alias = "attendees")]
     pub items: Vec<EventAttendee>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page_token: Option<String>,
@@ -2091,6 +2096,10 @@ pub struct ListAttendeeQuery<'a> {
     pub event_id: &'a str,
     pub page: PageQuery<'a>,
     pub user_id_type: Option<&'a str>,
+    /// Read on behalf of a user with tenant credentials.
+    pub op_user_id: Option<&'a str>,
+    /// Request room form data. Requires event edit access.
+    pub need_resource_customization: Option<bool>,
 }
 
 impl<'a> ListAttendeeQuery<'a> {
@@ -2100,6 +2109,8 @@ impl<'a> ListAttendeeQuery<'a> {
             event_id,
             page: PageQuery::new(),
             user_id_type: None,
+            op_user_id: None,
+            need_resource_customization: None,
         }
     }
 
@@ -2117,9 +2128,24 @@ impl<'a> ListAttendeeQuery<'a> {
         self.user_id_type = value.into();
         self
     }
+
+    /// Read on behalf of a user with tenant credentials.
+    #[must_use]
+    pub fn op_user_id(mut self, value: impl Into<Option<&'a str>>) -> Self {
+        self.op_user_id = value.into();
+        self
+    }
+
+    /// Request room form data. The platform default is false.
+    #[must_use]
+    pub fn need_resource_customization(mut self, value: impl Into<Option<bool>>) -> Self {
+        self.need_resource_customization = value.into();
+        self
+    }
 }
 
 impl<'a> CalendarAttendeeResource<'a> {
+    /// Invite attendees and return their IDs in `data.items`. Sends once.
     pub async fn create(
         &self,
         calendar_id: &str,
@@ -2128,21 +2154,43 @@ impl<'a> CalendarAttendeeResource<'a> {
         user_id_type: Option<&str>,
         option: &RequestOption,
     ) -> Result<CreateAttendeeResp, LarkError> {
-        let path =
-            format!("/open-apis/calendar/v4/calendars/{calendar_id}/events/{event_id}/attendees");
+        self.create_by_query(
+            &CreateAttendeeQuery::new(calendar_id, event_id, body).user_id_type(user_id_type),
+            option,
+        )
+        .await
+    }
+
+    /// Invite attendees and return their IDs in `data.items`.
+    ///
+    /// Use a user or tenant token with `calendar:calendar.event:update`.
+    /// Notifications default to enabled. Sends once without retries or redirects.
+    pub async fn create_by_query(
+        &self,
+        query: &CreateAttendeeQuery<'_>,
+        option: &RequestOption,
+    ) -> Result<CreateAttendeeResp, LarkError> {
+        validate_user_or_tenant_json(self.config, option)?;
+        validate_path_id("calendar_id", query.calendar_id)?;
+        validate_path_id("event_id", query.event_id)?;
+        query.validate()?;
         RestRequest::new(
             self.config,
             http::Method::POST,
-            path,
+            "/open-apis/calendar/v4/calendars/:calendar_id/events/:event_id/attendees",
             vec![AccessTokenType::Tenant, AccessTokenType::User],
             option,
         )
-        .query("user_id_type", user_id_type)
-        .json_body(body)?
+        .path_param("calendar_id", query.calendar_id)
+        .path_param("event_id", query.event_id)
+        .query("user_id_type", query.user_id_type)
+        .json_body(query)?
+        .without_replay()
         .send_response::<AttendeeListData, CreateAttendeeResp>()
         .await
     }
 
+    /// Remove attendees by invitation ID. Sends once.
     pub async fn delete(
         &self,
         calendar_id: &str,
@@ -2151,18 +2199,38 @@ impl<'a> CalendarAttendeeResource<'a> {
         user_id_type: Option<&str>,
         option: &RequestOption,
     ) -> Result<EmptyResp, LarkError> {
-        let path = format!(
-            "/open-apis/calendar/v4/calendars/{calendar_id}/events/{event_id}/attendees/batch_delete"
-        );
+        self.delete_by_query(
+            &DeleteAttendeeQuery::new(calendar_id, event_id, body).user_id_type(user_id_type),
+            option,
+        )
+        .await
+    }
+
+    /// Remove attendees by invitation ID or typed identity.
+    ///
+    /// Use a user or tenant token with `calendar:calendar.event:update`.
+    /// Notifications default to enabled. Sends once without retries or redirects.
+    pub async fn delete_by_query(
+        &self,
+        query: &DeleteAttendeeQuery<'_>,
+        option: &RequestOption,
+    ) -> Result<EmptyResp, LarkError> {
+        validate_user_or_tenant_json(self.config, option)?;
+        validate_path_id("calendar_id", query.calendar_id)?;
+        validate_path_id("event_id", query.event_id)?;
+        query.validate()?;
         RestRequest::new(
             self.config,
             http::Method::POST,
-            path,
+            "/open-apis/calendar/v4/calendars/:calendar_id/events/:event_id/attendees/batch_delete",
             vec![AccessTokenType::Tenant, AccessTokenType::User],
             option,
         )
-        .query("user_id_type", user_id_type)
-        .json_body(body)?
+        .path_param("calendar_id", query.calendar_id)
+        .path_param("event_id", query.event_id)
+        .query("user_id_type", query.user_id_type)
+        .json_body(query)?
+        .without_replay()
         .send_empty()
         .await
     }
@@ -2176,33 +2244,43 @@ impl<'a> CalendarAttendeeResource<'a> {
         user_id_type: Option<&str>,
         option: &RequestOption,
     ) -> Result<ListAttendeeResp, LarkError> {
-        let query = ListAttendeeQuery {
-            calendar_id,
-            event_id,
-            page: PageQuery::from_parts(page_size, page_token),
-            user_id_type,
-        };
+        let query = ListAttendeeQuery::new(calendar_id, event_id)
+            .page_size(page_size)
+            .page_token(page_token)
+            .user_id_type(user_id_type);
         self.list_by_query(&query, option).await
     }
 
+    /// Read one page of attendees with a user or tenant token and `calendar:calendar.event:read`.
+    /// Calendar treats sizes below 10 as 10. The maximum is 100.
     pub async fn list_by_query(
         &self,
         query: &ListAttendeeQuery<'_>,
         option: &RequestOption,
     ) -> Result<ListAttendeeResp, LarkError> {
-        let path = format!(
-            "/open-apis/calendar/v4/calendars/{}/events/{}/attendees",
-            query.calendar_id, query.event_id
-        );
+        validate_event_read(self.config, option, query.calendar_id, query.op_user_id)?;
+        validate_path_id("event_id", query.event_id)?;
+        if query.page.page_size.is_some_and(|size| size > 100) {
+            return Err(LarkError::IllegalParam(
+                "attendee page_size must not exceed 100".into(),
+            ));
+        }
         RestRequest::new(
             self.config,
             http::Method::GET,
-            path,
+            "/open-apis/calendar/v4/calendars/:calendar_id/events/:event_id/attendees",
             vec![AccessTokenType::Tenant, AccessTokenType::User],
             option,
         )
+        .path_param("calendar_id", query.calendar_id)
+        .path_param("event_id", query.event_id)
         .page_query(query.page)
         .query("user_id_type", query.user_id_type)
+        .query("op_user_id", query.op_user_id)
+        .query(
+            "need_resource_customization",
+            query.need_resource_customization,
+        )
         .send_response::<AttendeeListData, ListAttendeeResp>()
         .await
     }
@@ -2646,6 +2724,8 @@ pub struct ListChatMemberQuery<'a> {
     pub attendee_id: &'a str,
     pub page: PageQuery<'a>,
     pub user_id_type: Option<&'a str>,
+    /// Read on behalf of a user with tenant credentials.
+    pub op_user_id: Option<&'a str>,
 }
 
 impl<'a> ListChatMemberQuery<'a> {
@@ -2656,6 +2736,7 @@ impl<'a> ListChatMemberQuery<'a> {
             attendee_id,
             page: PageQuery::new(),
             user_id_type: None,
+            op_user_id: None,
         }
     }
 
@@ -2673,6 +2754,13 @@ impl<'a> ListChatMemberQuery<'a> {
         self.user_id_type = value.into();
         self
     }
+
+    /// Read on behalf of a user with tenant credentials.
+    #[must_use]
+    pub fn op_user_id(mut self, value: impl Into<Option<&'a str>>) -> Self {
+        self.op_user_id = value.into();
+        self
+    }
 }
 
 impl<'a> CalendarEventAttendeeChatMemberResource<'a> {
@@ -2687,34 +2775,35 @@ impl<'a> CalendarEventAttendeeChatMemberResource<'a> {
         user_id_type: Option<&str>,
         option: &RequestOption,
     ) -> Result<ListChatMemberResp, LarkError> {
-        let query = ListChatMemberQuery {
-            calendar_id,
-            event_id,
-            attendee_id,
-            page: PageQuery::from_parts(page_size, page_token),
-            user_id_type,
-        };
+        let query = ListChatMemberQuery::new(calendar_id, event_id, attendee_id)
+            .page_size(page_size)
+            .page_token(page_token)
+            .user_id_type(user_id_type);
         self.list_by_query(&query, option).await
     }
 
+    /// Read one page of an invited chat's members using its attendee ID.
     pub async fn list_by_query(
         &self,
         query: &ListChatMemberQuery<'_>,
         option: &RequestOption,
     ) -> Result<ListChatMemberResp, LarkError> {
-        let path = format!(
-            "/open-apis/calendar/v4/calendars/{}/events/{}/attendees/{}/chat_members",
-            query.calendar_id, query.event_id, query.attendee_id
-        );
+        validate_event_read(self.config, option, query.calendar_id, query.op_user_id)?;
+        validate_path_id("event_id", query.event_id)?;
+        validate_path_id("attendee_id", query.attendee_id)?;
         RestRequest::new(
             self.config,
             http::Method::GET,
-            path,
+            "/open-apis/calendar/v4/calendars/:calendar_id/events/:event_id/attendees/:attendee_id/chat_members",
             vec![AccessTokenType::Tenant, AccessTokenType::User],
             option,
         )
+        .path_param("calendar_id", query.calendar_id)
+        .path_param("event_id", query.event_id)
+        .path_param("attendee_id", query.attendee_id)
         .page_query(query.page)
         .query("user_id_type", query.user_id_type)
+        .query("op_user_id", query.op_user_id)
         .send_response::<ChatMemberListData, ListChatMemberResp>()
         .await
     }

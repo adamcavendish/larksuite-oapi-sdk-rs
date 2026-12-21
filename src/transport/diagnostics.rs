@@ -477,6 +477,34 @@ impl SensitiveResource {
             .and_then(|(_, tail)| tail.split_once('/'))
             && !calendar_id.is_empty()
         {
+            if let Some((event_id, action)) = tail
+                .strip_prefix("events/")
+                .and_then(|rest| rest.split_once('/'))
+                && !event_id.is_empty()
+            {
+                let route = match (method, action) {
+                    (&http::Method::GET | &http::Method::POST, "attendees") => Some(
+                        "/open-apis/calendar/v4/calendars/:calendar_id/events/:event_id/attendees",
+                    ),
+                    (&http::Method::POST, "attendees/batch_delete") => Some(
+                        "/open-apis/calendar/v4/calendars/:calendar_id/events/:event_id/attendees/batch_delete",
+                    ),
+                    (&http::Method::GET, path)
+                        if path
+                            .strip_prefix("attendees/")
+                            .and_then(|rest| rest.strip_suffix("/chat_members"))
+                            .is_some_and(|id| !id.is_empty() && !id.contains('/')) =>
+                    {
+                        Some(
+                            "/open-apis/calendar/v4/calendars/:calendar_id/events/:event_id/attendees/:attendee_id/chat_members",
+                        )
+                    }
+                    _ => None,
+                };
+                if let Some(route) = route {
+                    return Some(Self::CalendarEvent(route));
+                }
+            }
             let template = match (method, tail) {
                 (&http::Method::GET | &http::Method::POST, "events") => {
                     Some("/open-apis/calendar/v4/calendars/:calendar_id/events")
