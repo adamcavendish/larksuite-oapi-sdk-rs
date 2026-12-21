@@ -38,6 +38,16 @@ audience in `X-Target-Service`. The override applies to tenant token exchange.
 The OAuth base URL and optional proxy target determine the request URL. Keep
 the assertion, tenant token, and any signing material out of logs.
 
+## WebSocket connections
+
+For [WebSocket endpoint discovery](events-and-channels.md#appsecret-and-clientassertion-endpoint-discovery),
+the client requests a fresh assertion for the configured WebSocket host
+on each attempt. The OAuth audience override only affects tenant token
+exchange. If the provider supplies a proxy, the SDK sends the WebSocket
+audience once in `X-Target-Service`, replacing any caller-supplied value.
+The request carries the assertion and an empty AppSecret. A provider
+failure never falls back to an app secret.
+
 ## Call a tenant-scoped API
 
 Supply the target tenant on each request. The SDK exchanges

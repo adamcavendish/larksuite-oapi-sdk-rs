@@ -93,6 +93,15 @@ The SDK omits the handshake message and response body. Other connector
 failures produce `LarkError::DialFailed` without the connector's raw error
 text. Connection logs show only the gateway scheme, host and port.
 
+## WebSocket AppSecret and ClientAssertion failures
+
+[Endpoint discovery](events-and-channels.md#appsecret-and-clientassertion-endpoint-discovery)
+reports platform rejections as `LarkError::Api` with the numeric code and
+available diagnostic ID. The SDK omits server messages, response bodies
+and assertion provider error text. A provider can return an API error with
+the same code as a terminal bootstrap rejection. The provider failure
+remains eligible for retry. Keep credentials out of provider log IDs.
+
 ## WebSocket tenant token failures
 
 [Tenant token endpoint discovery](events-and-channels.md#connect-with-a-tenant-access-token)

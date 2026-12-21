@@ -67,6 +67,8 @@ pub(crate) enum SensitiveResource {
     SparkMetrics,
     SparkAnalytics,
     #[cfg(feature = "ws")]
+    WsBootstrap,
+    #[cfg(feature = "ws")]
     WsTenantToken,
     #[cfg(feature = "ws")]
     WsHandshake,
@@ -871,6 +873,8 @@ impl SensitiveResource {
             Self::SparkStackTrace => "Spark stack trace",
             Self::SparkMetrics => "Spark metrics",
             Self::SparkAnalytics => "Spark analytics",
+            #[cfg(feature = "ws")]
+            Self::WsBootstrap => "WebSocket bootstrap",
             #[cfg(feature = "ws")]
             Self::WsTenantToken => "WebSocket tenant token bootstrap",
             #[cfg(feature = "ws")]
