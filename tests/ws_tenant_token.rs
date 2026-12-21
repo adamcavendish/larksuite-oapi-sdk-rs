@@ -11,17 +11,19 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::{http_response, http_response_with_headers, mock_server_with_requests};
-use larksuite_oapi_sdk_rs::ws::TenantAccessTokenProvider;
+use futures_util::{SinkExt as _, StreamExt as _};
+use larksuite_oapi_sdk_rs::ws::{TenantAccessTokenProvider, WsClient, proto};
 use larksuite_oapi_sdk_rs::{
     ClientAssertionProvider, CodeError, CodeErrorInfo, EventDispatcher, LarkClient, LarkError,
     TargetInfo, Token,
 };
+use prost::Message as _;
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::timeout;
 use tokio_tungstenite::accept_hdr_async;
-use tokio_tungstenite::tungstenite::Error as WsError;
 use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
+use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 use tracing_subscriber::fmt::writer::{MakeWriter, MakeWriterExt};
 
 struct Provider<F>(F);
@@ -46,6 +48,26 @@ fn client(addr: SocketAddr) -> LarkClient {
         .unwrap()
 }
 
+// Check outside the callbacks because the client isolates callback panics.
+async fn start_without_ready_or_retry(ws: WsClient) -> Result<(), LarkError> {
+    let (tx, mut callbacks) = mpsc::unbounded_channel();
+    let ready_tx = tx.clone();
+    let ready_control = ws.control();
+    let retry_control = ws.control();
+    let ws = ws
+        .on_ready(move || {
+            let _ = ready_tx.send("ready");
+            ready_control.close();
+        })
+        .on_reconnecting(move || {
+            let _ = tx.send("reconnecting");
+            retry_control.close();
+        });
+    let result = timeout(Duration::from_secs(3), ws.start()).await.unwrap();
+    assert_eq!(callbacks.try_recv().ok(), None);
+    result
+}
+
 #[tokio::test]
 async fn invalid_gateway_settings_stop_before_token_lookup_in_both_modes() {
     let (addr, server, requests) = mock_server_with_requests(vec![http_response(200, "{}")]).await;
@@ -59,7 +81,6 @@ async fn invalid_gateway_settings_stop_before_token_lookup_in_both_modes() {
                         panic!("invalid gateway settings reached token retrieval")
                     },
                 )))
-                .on_reconnecting(|| panic!("invalid gateway settings triggered a retry"))
         };
         for configured in [
             ws().connection_host(""),
@@ -70,7 +91,7 @@ async fn invalid_gateway_settings_stop_before_token_lookup_in_both_modes() {
                 "secret".into(),
             )])),
         ] {
-            let result = configured.start().await;
+            let result = start_without_ready_or_retry(configured).await;
             assert!(
                 matches!(result, Err(LarkError::IllegalParam(message)) if !message.contains("secret"))
             );
@@ -112,11 +133,11 @@ async fn forbidden_gateway_keeps_the_wire_url_private_and_stops_reconnecting() {
     let ws = client(addr)
         .ws_client(EventDispatcher::new("", ""))
         .tenant_access_token_provider(Arc::new(Provider(|| ready(Ok("private-token".into())))))
-        .on_error(move |error| tx.send(format!("{error} {error:?}")).unwrap())
-        .on_ready(|| panic!("rejected gateway became ready"));
-    let control = ws.control();
-    let ws = ws.on_reconnecting(move || control.close());
-    let result = timeout(Duration::from_secs(3), ws.start()).await.unwrap();
+        .on_error(move |error| {
+            tx.send(format!("{error} {error:?}")).unwrap();
+            panic!("private-callback-panic");
+        });
+    let result = start_without_ready_or_retry(ws).await;
     assert_eq!(requests.lock().unwrap().len(), 1);
     let handshakes = handshakes.lock().unwrap();
     assert_eq!(handshakes.len(), 1);
@@ -124,6 +145,7 @@ async fn forbidden_gateway_keeps_the_wire_url_private_and_stops_reconnecting() {
     assert!(!handshakes[0].contains("private-token"));
     let logs = String::from_utf8(LOGS.lock().unwrap().clone()).unwrap();
     assert!(logs.contains(&format!("ws://{gateway}")), "{logs:?}");
+    assert!(logs.contains("ws error callback panicked"), "{logs:?}");
     assert!(!logs.contains("private-") && !logs.contains("515151"));
     let error = result.unwrap_err();
     let reported = errors.try_recv().unwrap();
@@ -205,11 +227,9 @@ async fn rejected_candidate_stream_never_becomes_ready() {
             let (stream, mut response) = tokio_tungstenite::connect_async(url).await?;
             *response.status_mut() = http::StatusCode::FORBIDDEN;
             Ok((stream, response))
-        })
-        .on_ready(|| panic!("rejected candidate became ready"))
-        .on_reconnecting(|| panic!("forbidden candidate triggered reconnect"));
+        });
     let control = ws.control();
-    let result = timeout(Duration::from_secs(3), ws.start()).await.unwrap();
+    let result = start_without_ready_or_retry(ws).await;
     assert!(matches!(result, Err(LarkError::Api(api)) if api.code == 403));
     assert!(control.connection_id().is_none());
     drop(peer.await.unwrap());
@@ -410,11 +430,8 @@ async fn missing_credentials_and_empty_assertions_stop_before_bootstrap() {
         .build()
         .unwrap();
     for client in [missing, empty] {
-        let result = client
-            .ws_client(EventDispatcher::new("", ""))
-            .on_reconnecting(|| panic!("missing credentials must stop the client"))
-            .start()
-            .await;
+        let ws = client.ws_client(EventDispatcher::new("", ""));
+        let result = start_without_ready_or_retry(ws).await;
         assert!(matches!(result, Err(LarkError::ClientAssertion(_))));
     }
     assert!(requests.lock().unwrap().is_empty());
@@ -461,17 +478,15 @@ async fn app_secret_and_proxied_assertion_stop_on_redacted_bootstrap_rejection()
         .unwrap();
     for sdk in [client(addr), proxy] {
         let (tx, mut errors) = mpsc::unbounded_channel();
-        let result = sdk
+        let ws = sdk
             .ws_client(EventDispatcher::new("", ""))
             .channel_tag("trusted")
             .headers(HashMap::from([(
                 "x-TaRget-service".into(),
                 "caller.example".into(),
             )]))
-            .on_error(move |error| tx.send(format!("{error} {error:?}")).unwrap())
-            .on_reconnecting(|| panic!("credential rejection must stop the client"))
-            .start()
-            .await;
+            .on_error(move |error| tx.send(format!("{error} {error:?}")).unwrap());
+        let result = start_without_ready_or_retry(ws).await;
         let error = result.unwrap_err();
         let reported = errors.try_recv().unwrap();
         assert_eq!(reported, format!("{error} {error:?}"));
@@ -574,9 +589,8 @@ async fn tenant_token_bootstrap_rejects_invalid_configuration_before_io() {
             .build()
             .unwrap()
             .ws_client(EventDispatcher::new("", ""))
-            .tenant_access_token_provider(provider.clone())
-            .on_reconnecting(|| panic!("invalid AppID must not trigger reconnects"));
-        let result = ws.start().await;
+            .tenant_access_token_provider(provider.clone());
+        let result = start_without_ready_or_retry(ws).await;
         assert!(
             matches!(result, Err(LarkError::IllegalParam(message)) if message.contains("AppID"))
         );
@@ -779,12 +793,10 @@ async fn invalid_tenant_tokens_and_provider_errors_are_redacted_without_fallback
 async fn invalid_tenant_token_stops_before_bootstrap_without_reconnecting() {
     let (addr, server, requests) = mock_server_with_requests(vec![http_response(200, "{}")]).await;
     for token in ["", "Bearer secret", "secret\x7f"] {
-        let result = client(addr)
+        let ws = client(addr)
             .ws_client(EventDispatcher::new("", ""))
-            .tenant_access_token_provider(Arc::new(Provider(move || ready(Ok(token.into())))))
-            .on_reconnecting(|| panic!("invalid credentials must not trigger reconnects"))
-            .start()
-            .await;
+            .tenant_access_token_provider(Arc::new(Provider(move || ready(Ok(token.into())))));
+        let result = start_without_ready_or_retry(ws).await;
         assert!(matches!(result, Err(LarkError::Token(message)) if !message.contains("secret")));
     }
     assert!(requests.lock().unwrap().is_empty());
@@ -801,14 +813,12 @@ async fn tenant_bootstrap_rejection_stops_with_redacted_code_and_log_id() {
     let (addr, server, requests) = mock_server_with_requests(vec![denied; 2]).await;
     for reconnect in [true, false] {
         let (tx, mut errors) = mpsc::unbounded_channel();
-        let result = client(addr)
+        let ws = client(addr)
             .ws_client(EventDispatcher::new("", ""))
             .tenant_access_token_provider(Arc::new(Provider(|| ready(Ok("token".into())))))
             .auto_reconnect(reconnect)
-            .on_error(move |err| tx.send(format!("{err} {err:?}")).unwrap())
-            .on_reconnecting(|| panic!("business rejection must stop the client"))
-            .start()
-            .await;
+            .on_error(move |err| tx.send(format!("{err} {err:?}")).unwrap());
+        let result = start_without_ready_or_retry(ws).await;
         let error = errors.try_recv().unwrap();
         assert!(error.contains("19001") && error.contains("denied-id"));
         assert!(!error.contains("secret"));
@@ -903,5 +913,163 @@ async fn tenant_token_bootstrap_keeps_safe_http_and_platform_diagnostics() {
             .iter()
             .all(|request| request.starts_with("POST /callback/ws/v2/endpoint "))
     );
+    server.abort();
+}
+
+async fn local_gateway(
+    dispatcher: EventDispatcher,
+) -> (WsClient, TcpListener, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gateway = listener.local_addr().unwrap();
+    let body = serde_json::json!({"code":0,"data":{"URL":format!("ws://{gateway}/?device_id=active&service_id=1")}});
+    let (addr, server, _) =
+        mock_server_with_requests(vec![http_response(200, &body.to_string())]).await;
+    (client(addr).ws_client(dispatcher), listener, server)
+}
+
+#[tokio::test]
+async fn aborting_connected_client_clears_the_published_device() {
+    let (ws, listener, server) = local_gateway(EventDispatcher::new("", "")).await;
+    let (tx, mut ready) = mpsc::unbounded_channel();
+    let control = ws.control();
+    let running = tokio::spawn(ws.on_ready(move || tx.send(()).unwrap()).start());
+    let (socket, _) = timeout(Duration::from_secs(3), listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    let _peer = tokio_tungstenite::accept_async(socket).await.unwrap();
+    assert_eq!(
+        timeout(Duration::from_secs(3), ready.recv()).await.unwrap(),
+        Some(())
+    );
+    assert_eq!(control.connection_id().as_deref(), Some("active"));
+    running.abort();
+    assert!(running.await.unwrap_err().is_cancelled());
+    assert_eq!(control.connection_id(), None);
+    assert!(matches!(
+        control.attach_user("token").await,
+        Err(LarkError::IllegalParam(_))
+    ));
+    server.abort();
+}
+
+#[tokio::test]
+async fn clean_close_reports_reconnection_and_honors_close_from_callback() {
+    let (ws, listener, server) = local_gateway(EventDispatcher::new("", "")).await;
+    let control = ws.control();
+    let (tx, mut events) = mpsc::unbounded_channel();
+    let ready = tx.clone();
+    let disconnected = tx.clone();
+    let retry = tx.clone();
+    let ws = ws
+        .on_ready(move || ready.send("ready").unwrap())
+        .on_disconnected(move || disconnected.send("disconnected").unwrap())
+        .on_reconnecting(move || {
+            retry.send("reconnecting").unwrap();
+            panic!("retry panic");
+        })
+        .on_reconnected(move || {
+            tx.send("reconnected").unwrap();
+            control.close();
+            panic!("reconnected panic");
+        });
+    let peer = tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut first = tokio_tungstenite::accept_async(socket).await.unwrap();
+        first.close(None).await.unwrap();
+        let (socket, _) = listener.accept().await.unwrap();
+        tokio_tungstenite::accept_async(socket).await.unwrap()
+    });
+    timeout(Duration::from_secs(10), ws.start())
+        .await
+        .unwrap()
+        .unwrap();
+    drop(peer.await.unwrap());
+    let mut observed = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        observed.push(event);
+    }
+    assert_eq!(
+        observed,
+        [
+            "ready",
+            "disconnected",
+            "reconnecting",
+            "reconnected",
+            "disconnected"
+        ]
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn callback_panics_leave_the_session_available_for_the_next_event() {
+    let (tx, mut dispatched) = mpsc::unbounded_channel();
+    let dispatcher = EventDispatcher::new("", "")
+        .on_event("test.panic", move |_| {
+            let tx = tx.clone();
+            async move {
+                tokio::task::yield_now().await;
+                tx.send(()).unwrap();
+                panic!("event panic")
+            }
+        })
+        .on_event("test.ok", |_| async { Ok(()) });
+    let (ws, listener, server) = local_gateway(dispatcher).await;
+    let (tx, mut events) = mpsc::unbounded_channel();
+    let ready = tx.clone();
+    let ws = ws
+        .auto_reconnect(false)
+        .on_ready(move || {
+            ready.send("ready").unwrap();
+            panic!("ready panic");
+        })
+        .on_disconnected(move || {
+            tx.send("disconnected").unwrap();
+            panic!("disconnect panic");
+        });
+    let control = ws.control();
+    let running = tokio::spawn(ws.start());
+    timeout(Duration::from_secs(3), async {
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut peer = tokio_tungstenite::accept_async(socket).await.unwrap();
+        for (seq_id, event_type) in [(1, "test.panic"), (2, "test.ok")] {
+            let frame = proto::Frame {
+                seq_id,
+                method: 1,
+                headers: vec![proto::Header {
+                    key: "type".into(),
+                    value: "event".into(),
+                }],
+                payload: Some(
+                    serde_json::to_vec(&serde_json::json!({
+                        "schema":"2.0", "header":{"event_type":event_type}, "event":{}
+                    }))
+                    .unwrap(),
+                ),
+                ..Default::default()
+            };
+            peer.send(Message::Binary(frame.encode_to_vec().into()))
+                .await
+                .unwrap();
+            if seq_id == 1 {
+                assert_eq!(dispatched.recv().await, Some(()));
+            }
+        }
+        let bytes = peer.next().await.unwrap().unwrap().into_data();
+        let ack = proto::Frame::decode(bytes).unwrap();
+        assert_eq!(ack.seq_id, 2);
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&ack.payload.unwrap()).unwrap(),
+            serde_json::json!({"code":200})
+        );
+        peer.close(None).await.unwrap();
+        running.await.unwrap().unwrap();
+    })
+    .await
+    .unwrap();
+    assert_eq!(events.try_recv().unwrap(), "ready");
+    assert_eq!(events.try_recv().unwrap(), "disconnected");
+    assert_eq!(control.connection_id(), None);
     server.abort();
 }
