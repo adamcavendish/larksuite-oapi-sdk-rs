@@ -164,13 +164,26 @@ impl ClientAssertionProvider for UnusedAssertionProvider {
 }
 
 #[tokio::test]
-async fn tenant_token_bootstrap_rejects_conflicting_configuration_before_io() {
+async fn tenant_token_bootstrap_rejects_invalid_configuration_before_io() {
     let (addr, server, requests) = mock_server_with_requests(vec![http_response(200, "{}")]).await;
     let provider = Arc::new(Provider(
         || -> std::future::Ready<Result<String, LarkError>> {
-            panic!("a conflicting tenant token provider must not be called");
+            panic!("invalid configuration must not call the tenant token provider");
         },
     ));
+    for app_id in ["", "  ", "\t\u{3000}"] {
+        let ws = LarkClient::builder(app_id, "unused-secret")
+            .base_url(format!("http://{addr}"))
+            .build()
+            .unwrap()
+            .ws_client(EventDispatcher::new("", ""))
+            .tenant_access_token_provider(provider.clone())
+            .on_reconnecting(|| panic!("invalid AppID must not trigger reconnects"));
+        let result = ws.start().await;
+        assert!(
+            matches!(result, Err(LarkError::IllegalParam(message)) if message.contains("AppID"))
+        );
+    }
     let assertion_client = LarkClient::builder("app-id", "")
         .base_url(format!("http://{addr}"))
         .client_assertion_provider(Arc::new(UnusedAssertionProvider))
@@ -362,6 +375,91 @@ async fn invalid_tenant_tokens_and_provider_errors_are_redacted_without_fallback
         assert!(!errors[0].contains("secret"));
     }
     assert!(requests.lock().unwrap().is_empty());
+    server.abort();
+}
+
+#[tokio::test]
+async fn invalid_tenant_token_stops_before_bootstrap_without_reconnecting() {
+    let (addr, server, requests) = mock_server_with_requests(vec![http_response(200, "{}")]).await;
+    for token in ["", "Bearer secret", "secret\x7f"] {
+        let result = client(addr)
+            .ws_client(EventDispatcher::new("", ""))
+            .tenant_access_token_provider(Arc::new(Provider(move || ready(Ok(token.into())))))
+            .on_reconnecting(|| panic!("invalid credentials must not trigger reconnects"))
+            .start()
+            .await;
+        assert!(matches!(result, Err(LarkError::Token(message)) if !message.contains("secret")));
+    }
+    assert!(requests.lock().unwrap().is_empty());
+    server.abort();
+}
+
+#[tokio::test]
+async fn tenant_bootstrap_rejection_stops_with_redacted_code_and_log_id() {
+    let denied = http_response_with_headers(
+        200,
+        "X-Tt-Logid: denied-id\r\n",
+        r#"{"code":19001,"msg":"secret","data":[]}"#,
+    );
+    let (addr, server, requests) = mock_server_with_requests(vec![denied; 2]).await;
+    for reconnect in [true, false] {
+        let (tx, mut errors) = mpsc::unbounded_channel();
+        let result = client(addr)
+            .ws_client(EventDispatcher::new("", ""))
+            .tenant_access_token_provider(Arc::new(Provider(|| ready(Ok("token".into())))))
+            .auto_reconnect(reconnect)
+            .on_error(move |err| tx.send(format!("{err} {err:?}")).unwrap())
+            .on_reconnecting(|| panic!("business rejection must stop the client"))
+            .start()
+            .await;
+        let error = errors.try_recv().unwrap();
+        assert!(error.contains("19001") && error.contains("denied-id"));
+        assert!(!error.contains("secret"));
+        assert!(errors.try_recv().is_err());
+        if reconnect {
+            let err = result.unwrap_err();
+            assert_eq!(format!("{err} {err:?}"), error);
+            assert!(matches!(err, LarkError::Api(api) if api.code == 19001));
+        } else {
+            result.unwrap();
+        }
+    }
+    assert_eq!(requests.lock().unwrap().len(), 2);
+    server.abort();
+}
+
+#[tokio::test]
+async fn transient_bootstrap_and_provider_failures_keep_the_reconnect_policy() {
+    let responses = vec![
+        http_response(200, r#"{"code":1}"#),
+        http_response(200, r#"{"code":1000040343}"#),
+        http_response(401, r#"{"code":19001}"#),
+        http_response(503, "unavailable"),
+    ];
+    let count = responses.len();
+    let (addr, server, requests) = mock_server_with_requests(responses).await;
+    for attempt in 0..=count {
+        let ws = client(addr)
+            .ws_client(EventDispatcher::new("", ""))
+            .tenant_access_token_provider(Arc::new(Provider(move || {
+                ready(if attempt == count {
+                    Err(CodeError {
+                        code: 19001,
+                        ..Default::default()
+                    }
+                    .into())
+                } else {
+                    Ok("token".into())
+                })
+            })));
+        let control = ws.control();
+        let ws = ws.on_reconnecting(move || control.close());
+        timeout(Duration::from_secs(2), ws.start())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(requests.lock().unwrap().len(), (attempt + 1).min(count));
+    }
     server.abort();
 }
 
