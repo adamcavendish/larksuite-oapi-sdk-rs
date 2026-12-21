@@ -123,6 +123,10 @@ const AUTH_FAILED: i32 = 514;
 const FORBIDDEN: i32 = 403;
 const EXCEED_CONN_LIMIT: i32 = 1000040350;
 
+// The two retryable business codes from WebSocket endpoint discovery.
+const SYSTEM_BUSY: i64 = 1;
+const INTERNAL_ERROR: i64 = 1000040343;
+
 // Keep the inbound liveness window aligned with the upstream Go SDK: allow
 // two expected ping intervals plus a small scheduling/network grace period.
 const PONG_GRACE_PERIOD: Duration = Duration::from_secs(5);
@@ -664,6 +668,20 @@ struct WsEndpoint {
     connection_id: Option<String>,
 }
 
+// Decide at the failure site. A provider and the gateway can return the same
+// API code with different retry semantics.
+#[derive(Debug)]
+enum ConnectionDisposition {
+    Retry(LarkError),
+    Stop(LarkError),
+}
+
+impl From<LarkError> for ConnectionDisposition {
+    fn from(error: LarkError) -> Self {
+        Self::Retry(error)
+    }
+}
+
 struct WsGateway<'a> {
     client: &'a WsClient,
 }
@@ -794,7 +812,8 @@ impl WsClient {
     /// header. The token is used only for endpoint discovery.
     ///
     /// ClientAssertion and trusted-user channel tags are incompatible with this
-    /// mode. The configured AppSecret is unused.
+    /// mode. A nonblank AppID is required even though the request body is
+    /// empty JSON. The configured AppSecret is unused.
     pub fn tenant_access_token_provider(
         mut self,
         provider: Arc<dyn TenantAccessTokenProvider>,
@@ -918,8 +937,12 @@ impl WsClient {
         }
     }
 
-    /// Run the WebSocket connection. If auto-reconnect is enabled (default),
-    /// reconnects indefinitely on errors. Otherwise returns after one session.
+    /// Run the WebSocket connection. Automatic reconnects follow the gateway
+    /// retry budget. A malformed tenant token or a permanent v2 business
+    /// rejection ends automatic reconnects and returns the reported error.
+    /// With reconnects disabled, runtime failures go to the error callback
+    /// and the run returns after one attempt. A missing AppID in tenant
+    /// token mode fails before token retrieval in either case.
     pub async fn start(self) -> Result<(), LarkError> {
         let _run = self.run_control.begin();
         self.run().await
@@ -927,6 +950,11 @@ impl WsClient {
 
     async fn run(&self) -> Result<(), LarkError> {
         if self.tenant_access_token_provider.is_some() {
+            if self.config.app_id.trim().is_empty() {
+                return Err(LarkError::IllegalParam(
+                    "WebSocket tenant token bootstrap requires an AppID".into(),
+                ));
+            }
             if self.config.client_assertion_provider.is_some() {
                 return Err(LarkError::IllegalParam(
                     "WebSocket tenant token and ClientAssertion providers cannot be combined"
@@ -945,19 +973,20 @@ impl WsClient {
                 return Ok(());
             }
             let was_reconnecting = consecutive_failures > 0;
-            match self.run_once(was_reconnecting).await {
+            let result = self.run_once(was_reconnecting).await;
+            match &result {
                 Ok(()) => {
                     if self.log_enabled(tracing::Level::INFO) {
                         tracing::info!("ws connection closed");
                     }
                     consecutive_failures = 0;
                 }
-                Err(e) => {
+                Err(ConnectionDisposition::Retry(e) | ConnectionDisposition::Stop(e)) => {
                     if self.log_enabled(tracing::Level::WARN) {
                         tracing::warn!("ws connection error: {e}");
                     }
                     if let Some(ref handler) = self.on_error {
-                        handler(&e);
+                        handler(e);
                     }
                     consecutive_failures += 1;
                 }
@@ -967,6 +996,9 @@ impl WsClient {
             }
             if !self.auto_reconnect.load(Ordering::Relaxed) {
                 return Ok(());
+            }
+            if let Err(ConnectionDisposition::Stop(error)) = result {
+                return Err(error);
             }
             let reconnect_count = self.reconnect_count.load(Ordering::Relaxed);
             if reconnect_count >= 0 && i64::from(consecutive_failures) > reconnect_count {
@@ -1002,7 +1034,7 @@ impl WsClient {
         }
     }
 
-    async fn run_once(&self, was_reconnecting: bool) -> Result<(), LarkError> {
+    async fn run_once(&self, was_reconnecting: bool) -> Result<(), ConnectionDisposition> {
         validate_connection_config(self.connection_host.as_deref(), &self.connection_headers)?;
         let gateway = WsGateway { client: self };
         let endpoint = gateway.endpoint();
@@ -1030,7 +1062,7 @@ impl WsClient {
 
         // Parse handshake error headers on non-101 responses (Go SDK parseErr)
         if resp.status() != http::StatusCode::SWITCHING_PROTOCOLS {
-            return Err(self.parse_handshake_error(&resp));
+            return Err(self.parse_handshake_error(&resp).into());
         }
 
         self.set_connection_id(endpoint.connection_id);
@@ -1052,7 +1084,7 @@ impl WsClient {
         if let Some(ref handler) = self.on_disconnected {
             handler();
         }
-        session_result
+        session_result.map_err(ConnectionDisposition::Retry)
     }
 
     fn set_connection_id(&self, connection_id: Option<String>) {
@@ -1109,33 +1141,35 @@ impl WsClient {
 }
 
 impl<'a> WsGateway<'a> {
-    async fn endpoint(&self) -> Result<WsEndpoint, LarkError> {
+    async fn endpoint(&self) -> Result<WsEndpoint, ConnectionDisposition> {
         let base = self.client.domain.trim_end_matches('/');
-        let (url, body, target_service_header, authorization) = if let Some(provider) =
-            &self.client.tenant_access_token_provider
-        {
-            let token = provider
-                .retrieve_token()
-                .await
-                .map_err(redact_provider_error)?;
-            if token.is_empty() || token.bytes().any(|byte| byte.is_ascii_whitespace()) {
-                return Err(LarkError::Token(
-                    "invalid WebSocket tenant access token".into(),
-                ));
-            }
-            let mut authorization = HeaderValue::from_str(&format!("Bearer {token}"))
-                .map_err(|_| LarkError::Token("invalid WebSocket tenant access token".into()))?;
-            authorization.set_sensitive(true);
-            (
-                format!("{base}/callback/ws/v2/endpoint"),
-                serde_json::json!({}),
-                None,
-                Some(authorization),
-            )
-        } else {
-            let (url, body, target_service_header) = self.legacy_bootstrap(base).await?;
-            (url, body, target_service_header, None)
-        };
+        let (url, body, target_service_header, authorization) =
+            if let Some(provider) = &self.client.tenant_access_token_provider {
+                let token = provider
+                    .retrieve_token()
+                    .await
+                    .map_err(redact_provider_error)?;
+                let invalid_token = || {
+                    ConnectionDisposition::Stop(LarkError::Token(
+                        "invalid WebSocket tenant access token".into(),
+                    ))
+                };
+                if token.is_empty() || token.bytes().any(|byte| byte.is_ascii_whitespace()) {
+                    return Err(invalid_token());
+                }
+                let mut authorization = HeaderValue::from_str(&format!("Bearer {token}"))
+                    .map_err(|_| invalid_token())?;
+                authorization.set_sensitive(true);
+                (
+                    format!("{base}/callback/ws/v2/endpoint"),
+                    serde_json::json!({}),
+                    None,
+                    Some(authorization),
+                )
+            } else {
+                let (url, body, target_service_header) = self.legacy_bootstrap(base).await?;
+                (url, body, target_service_header, None)
+            };
 
         let url =
             crate::url_resolver::resolve(self.client.config.platform_url_resolver.as_ref(), &url)?;
@@ -1143,7 +1177,8 @@ impl<'a> WsGateway<'a> {
             .client
             .config
             .http_client
-            .post(&url)?
+            .post(&url)
+            .map_err(LarkError::from)?
             .header_str("locale", "zh")
             .map_err(|e| LarkError::Event(format!("invalid locale header: {e}")))?;
 
@@ -1178,13 +1213,14 @@ impl<'a> WsGateway<'a> {
             Self::decode_tenant_token_endpoint(response).await?
         } else {
             let response = response.map_err(|e| LarkError::Http(e.into_error()))?;
-            let body: WsEndpointResp = response.json().await?;
+            let body: WsEndpointResp = response.json().await.map_err(LarkError::from)?;
             if body.code != 0 {
                 return Err(LarkError::Event(format!(
                     "ws endpoint returned code {}: {}",
                     body.code,
                     body.msg.unwrap_or_default()
-                )));
+                ))
+                .into());
             }
             let data = body
                 .data
@@ -1257,7 +1293,7 @@ impl<'a> WsGateway<'a> {
 
     async fn decode_tenant_token_endpoint(
         response: aioduct::Response,
-    ) -> Result<(url::Url, Option<ClientConfig>), LarkError> {
+    ) -> Result<(url::Url, Option<ClientConfig>), ConnectionDisposition> {
         let resource = SensitiveResource::WsTenantToken;
         let mut api_resp = ApiResp {
             status_code: response.status().as_u16(),
@@ -1269,13 +1305,22 @@ impl<'a> WsGateway<'a> {
             .await
             .map_err(|_| resource.body_error(&api_resp))?
             .to_vec();
-        let raw = api_resp
-            .decode_json::<WsEndpointData>()
-            .map_err(|error| resource.redact_error(&api_resp, error))?;
+        let raw = api_resp.decode_json::<WsEndpointData>().map_err(|error| {
+            let error = resource.redact_error(&api_resp, error);
+            match &error {
+                LarkError::Api(api)
+                    if api_resp.status_code == 200
+                        && !matches!(api.code, SYSTEM_BUSY | INTERNAL_ERROR) =>
+                {
+                    ConnectionDisposition::Stop(error)
+                }
+                _ => ConnectionDisposition::Retry(error),
+            }
+        })?;
         if api_resp.status_code != 200 {
-            return Err(
-                api_resp.invalid_sensitive_response(resource.name(), "unexpected HTTP status")
-            );
+            return Err(api_resp
+                .invalid_sensitive_response(resource.name(), "unexpected HTTP status")
+                .into());
         }
         let data = raw.data.ok_or_else(|| {
             api_resp.invalid_sensitive_response(resource.name(), "missing endpoint data")
@@ -1962,7 +2007,7 @@ mod tests {
             .unwrap();
         let client = WsClient::new(lark.config().clone(), EventDispatcher::new("", ""));
         assert!(matches!(WsGateway { client: &client }.endpoint().await,
-            Err(LarkError::IllegalParam(ref message)) if message == "route denied"));
+            Err(ConnectionDisposition::Retry(LarkError::IllegalParam(ref message))) if message == "route denied"));
         client.set_connection_id(Some("device/id".into()));
         let control = client.control();
         for result in [

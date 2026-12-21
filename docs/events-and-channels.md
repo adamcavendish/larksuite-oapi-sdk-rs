@@ -81,7 +81,9 @@ not be populated directly from end-user input.
 ## Connect with a tenant access token
 
 Use an external token provider when the configured domain supports
-`POST /callback/ws/v2/endpoint`. The provider supplies a current tenant access
+`POST /callback/ws/v2/endpoint`. Set a nonblank AppID. The SDK checks it
+before calling the provider. AppSecret can be empty and is ignored.
+The HTTP body remains `{}`. The provider supplies a current tenant access
 token before each endpoint request, including reconnects. It owns caching and
 refresh. The token authenticates the HTTP endpoint request, and the returned
 gateway URL is used for the WebSocket handshake.
@@ -125,7 +127,17 @@ Provider error messages are redacted. The `on_error` callback can still
 receive HTTP status codes, platform error codes and diagnostic IDs. Keep
 credentials out of provider log IDs.
 
-[Go SDK WebSocket tenant token contract](https://github.com/larksuite/oapi-sdk-go/pull/256)
+With automatic reconnects enabled, `start()` reports an empty or malformed
+token to `on_error` and returns the error without reconnecting. The same
+applies to a nonzero business code in an HTTP 200 response from the v2
+endpoint, except for `1` (system busy) and `1000040343` (internal error).
+Those two codes, non-200 responses and errors returned by the provider
+follow the configured reconnect policy. With `auto_reconnect(false)`,
+inspect `on_error` for runtime failures. The single attempt still returns
+`Ok(())` after reporting them.
+
+See the Go SDK [tenant token contract](https://github.com/larksuite/oapi-sdk-go/pull/256)
+and [AppID requirement](https://github.com/larksuite/oapi-sdk-go/pull/258).
 
 ## HTTP webhook authentication and credential rotation
 

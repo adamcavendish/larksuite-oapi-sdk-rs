@@ -83,6 +83,15 @@ code and available diagnostic ID. The SDK replaces server messages that
 could echo private data. Treat successful responses and raw bytes as private
 when adding application logs.
 
+## WebSocket tenant token failures
+
+[Tenant token endpoint discovery](events-and-channels.md#connect-with-a-tenant-access-token)
+returns `LarkError::IllegalParam` from `start()` for a blank AppID before
+calling the token provider. During automatic reconnects, an invalid token
+value stops the client with `LarkError::Token`. A terminal platform rejection
+stops it with `LarkError::Api`, preserving the numeric code and available
+diagnostic ID. The callback and return value omit the token and server text.
+
 ## Source compatibility
 
 Adding the public `CodeErrorInfo::message` field requires callers using exhaustive
