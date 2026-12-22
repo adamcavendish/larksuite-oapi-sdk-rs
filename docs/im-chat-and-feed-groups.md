@@ -6,6 +6,96 @@ and feed group methods operate on the user identified by
 path segments. These JSON methods reject custom `Authorization` headers
 and file download mode.
 
+## Searching messages
+
+Use `message.search(&query, option)` to read one IM v1 page with a user or
+tenant token and `search:message`. An empty keyword allows a filter-only
+search. For time filters, pass ISO 8601 strings with offsets. The service
+interprets the time range and determines the default page size.
+
+Use `search_pages` to request one page per `next().await`. Check each
+page's `notice` for truncated queries or incomplete results. An empty page
+can still have a continuation. While `has_more` is true, the SDK uses
+`page_token` first, then `next_page_token` if the first is missing or empty.
+A missing or repeated cursor ends the traversal with an error. A failed
+request leaves the same cursor available for retry.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+use larksuite_oapi_sdk_rs::service::common::PageQuery;
+use larksuite_oapi_sdk_rs::service::im::{MgetMessageQuery, SearchMessageQuery};
+
+# async fn search(client: &LarkClient, option: &RequestOption, resume: Option<&str>) -> Result<Option<String>, LarkError> {
+let im = client.im();
+let query = SearchMessageQuery::new("release")
+    .chat_ids(&["oc_team"])
+    .page(PageQuery::new().page_size(15).page_token(resume));
+let mut pages = im.message.search_pages(query, option);
+for _ in 0..3 {
+    let Some(page) = pages.next().await? else { break };
+    let Some(data) = page.data else { continue };
+    if data.notice.is_some() {
+        eprintln!("Check the search notice before relying on these results");
+    }
+    let ids: Vec<_> = data.items.iter().flatten()
+        .filter_map(|item| item.meta_data.as_ref()?.message_id.as_deref())
+        .collect();
+    for batch in ids.chunks(50) {
+        let lookup = MgetMessageQuery::new(batch.iter().copied())?;
+        let messages = im.message.mget(&lookup, option).await?;
+        let count = messages.data.and_then(|data| data.items).unwrap_or_default().len();
+        println!("Read {count} messages");
+    }
+}
+// Save this cursor with the same identity, keyword and filters.
+Ok(pages.next_page_token().map(str::to_owned))
+# }
+```
+
+Search returns metadata. Request message content or chat details explicitly
+with [message.mget and chat.batch_query](#reading-messages-and-chats-in-batches).
+Search and reaction batch reads both use normal retries and
+[sensitive diagnostics](api-errors.md#sensitive-requests).
+
+## Reading reactions in batches
+
+Use `message_reaction.batch_query` with a user or tenant token and
+`im:message.reactions:read`. Each request accepts 1–20 queries. The server
+defaults to ten reactions per message. Match details, counts and failures
+by message ID. A missing result or failed lookup does not imply zero reactions.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+use larksuite_oapi_sdk_rs::service::im::{BatchMessageReactionsQuery, MessageReactionQuery};
+
+# async fn reactions(client: &LarkClient, option: &RequestOption) -> Result<(), LarkError> {
+let im = client.im();
+let query = BatchMessageReactionsQuery::new([
+    MessageReactionQuery::new("om_first"),
+    MessageReactionQuery::new("om_second").page_token("second_message_cursor"),
+])?;
+let response = im.message_reaction.batch_query(&query, option).await?;
+if let Some(data) = response.data {
+    let failures = data.fail_msg_reaction_details.unwrap_or_default();
+    println!("{} messages could not be read", failures.len());
+    let pending: Vec<_> = data.success_msg_reaction_details.iter().flatten()
+        .filter(|detail| detail.has_more == Some(true))
+        .filter_map(|detail| {
+            let id = detail.message_id.as_deref()?;
+            let token = detail.page_token.as_deref()?;
+            Some(MessageReactionQuery::new(id).page_token(token))
+        })
+        .collect();
+    if !pending.is_empty() {
+        let next = BatchMessageReactionsQuery::new(pending)?;
+        let _second_page = im.message_reaction.batch_query(&next, option).await?;
+        // Inspect each collection on this page as well.
+    }
+}
+# Ok(())
+# }
+```
+
 ## Reading messages and chats in batches
 
 After a search or a feed lookup, use `message.mget` for message IDs and

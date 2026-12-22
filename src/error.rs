@@ -44,6 +44,14 @@ pub enum LarkError {
     #[error("token error: {0}")]
     Token(String),
 
+    /// The server indicated another page without a continuation token.
+    #[error("missing pagination cursor")]
+    MissingPageToken,
+
+    /// The server returned a continuation token already seen in this traversal.
+    #[error("repeated pagination cursor")]
+    RepeatedPageToken,
+
     /// The request was retried the maximum number of times without success.
     #[error("max retries exceeded")]
     MaxRetries,

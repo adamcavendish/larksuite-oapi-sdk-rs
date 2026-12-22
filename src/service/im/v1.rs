@@ -18,12 +18,16 @@ mod discovery;
 mod feed_groups;
 mod flags;
 mod join_requests;
+mod message_search;
+mod reaction_batch;
 pub use batch::*;
 pub use chat_preferences::*;
 pub use discovery::*;
 pub use feed_groups::*;
 pub use flags::*;
 pub use join_requests::*;
+pub use message_search::*;
+pub use reaction_batch::*;
 
 // ── Domain types ──
 
