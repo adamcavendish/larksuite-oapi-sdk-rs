@@ -82,6 +82,19 @@ protocol-owned headers such as `Host`, `Upgrade`, and `Sec-WebSocket-*` are
 rejected. These settings are for trusted application configuration and should
 not be populated directly from end-user input.
 
+### Fragmented WebSocket events
+
+The client groups event fragments by `message_id` within one connection.
+Each nonempty part must have the same count (`sum`) and a zero-based
+index (`seq`) below that count. A repeated index replaces the previous
+part. Once all parts arrive, the client joins them in index order and
+dispatches one event. The ACK uses the frame that completed the message.
+
+Each accepted part renews a five-second window. After five seconds of
+inactivity, later fragments cannot reuse the expired parts. Empty parts,
+missing IDs, invalid indices and conflicting counts do not extend this
+window or trigger an ACK. Reconnecting clears all partial messages.
+
 ### WebSocket callbacks and shutdown
 
 `on_ready` runs for each active connection. After a retry, including a
