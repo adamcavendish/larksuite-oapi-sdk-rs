@@ -29,6 +29,7 @@ mod sensitive_response;
 mod session;
 mod sql;
 mod table;
+mod table_transfer;
 pub use automation::*;
 pub use collaborator::*;
 pub use db_audit::*;
@@ -46,6 +47,10 @@ pub use runtime::*;
 pub use session::*;
 pub use sql::*;
 pub use table::*;
+pub use table_transfer::{
+    SparkTableExportFormat, SparkTableExportQuery, SparkTableImportRequest, SparkTableImportResp,
+    SparkTableImportResult,
+};
 
 pub type CreateAppResp = JsonResp;
 pub type DeleteAppResp = JsonResp;

@@ -6,6 +6,15 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, BufReader};
 
 /// Read one buffered HTTP/1.1 request, including its Content-Length body.
 pub async fn read_request(connection: &mut (impl AsyncBufRead + Unpin)) -> io::Result<String> {
+    let (mut request, body) = read_request_parts(connection).await?;
+    request.push_str(&String::from_utf8_lossy(&body));
+    Ok(request)
+}
+
+/// Keep the unmodified request body for binary and multipart assertions.
+pub async fn read_request_parts(
+    connection: &mut (impl AsyncBufRead + Unpin),
+) -> io::Result<(String, Vec<u8>)> {
     let mut request = String::new();
     loop {
         let previous_length = request.len();
@@ -27,8 +36,7 @@ pub async fn read_request(connection: &mut (impl AsyncBufRead + Unpin)) -> io::R
         .map_err(|error| io::Error::new(ErrorKind::InvalidData, error))?;
     let mut body = vec![0; content_length];
     connection.read_exact(&mut body).await?;
-    request.push_str(&String::from_utf8_lossy(&body));
-    Ok(request)
+    Ok((request, body))
 }
 
 /// Spawn a TCP listener that returns canned HTTP responses.
@@ -126,7 +134,7 @@ pub async fn mock_server_with_binary_responses(
 pub async fn mock_server_with_gated_body(
     status: u16,
     headers: &str,
-    first_chunk: &'static str,
+    first_chunk: &str,
     rest_chunks: Vec<&'static str>,
 ) -> (
     std::net::SocketAddr,
@@ -148,7 +156,7 @@ pub async fn mock_server_with_gated_body(
 pub async fn mock_server_with_gated_chunked_body(
     status: u16,
     headers: &str,
-    first_chunk: &'static str,
+    first_chunk: &str,
     rest_chunks: Vec<&'static str>,
 ) -> (
     std::net::SocketAddr,
@@ -210,7 +218,7 @@ impl GatedBodyFraming {
 async fn mock_server_with_gated_body_framing(
     status: u16,
     headers: &str,
-    first_chunk: &'static str,
+    first_chunk: &str,
     rest_chunks: Vec<&'static str>,
     framing: GatedBodyFraming,
 ) -> (

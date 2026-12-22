@@ -95,7 +95,7 @@ Contract sources: official larksuite/cli main commits
 ## Diagnostics for sensitive endpoints
 
 The SDK omits request and response bodies from debug logs for roles, collaborators,
-automation triggers, environment variables, OpenAPI keys, runtime logs,
+automation triggers, table transfers, environment variables, OpenAPI keys, runtime logs,
 traces, metrics, analytics and source map lookups. Errors use fixed summaries
 and retain available platform codes
 and diagnostic IDs. Routing a request through a platform URL resolver
@@ -664,6 +664,71 @@ refresh separately when needed, since a successful write or a matching
 readback confirms configuration state only.
 
 [Official CLI binding contract](https://github.com/larksuite/cli/pull/2943)
+
+## Export and import table data
+
+Use `client.spark().app_table` with a user access token. Choose
+`SparkEnvironment::Dev` or `SparkEnvironment::Online` explicitly when the
+target matters. If you omit the environment, Spark chooses it and may write
+to the published database. Both methods require the table name.
+
+### Export rows
+
+`export_data` requires `spark:app:read`. It requests CSV by default and
+accepts JSON or SQL. The row limit is 1–5,000 and defaults to 5,000.
+The SDK retries the same GET under the configured retry policy. It does
+not fetch a separate row count or write a local file.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+use larksuite_oapi_sdk_rs::service::spark::{
+    SparkEnvironment, SparkTableExportFormat, SparkTableExportQuery,
+};
+
+# async fn export(client: &LarkClient, user_token: String) -> Result<Vec<u8>, LarkError> {
+let option = RequestOption { user_access_token: Some(user_token), ..Default::default() };
+let query = SparkTableExportQuery::new("app_id", "orders")
+    .env(SparkEnvironment::Dev)
+    .format(SparkTableExportFormat::Json)
+    .limit(100);
+let file = client.spark().app_table.export_data(&query, &option).await?;
+Ok(file.data)
+# }
+```
+
+The SDK buffers up to 1 MiB and accepts only HTTP 200. A top-level platform
+error object with a nonzero code can arrive even with a file content type.
+It returns as an API error. JSON arrays and raw file bytes are preserved.
+Treat any returned filename as untrusted metadata. Avoid logging the
+download or import response because it can contain private data.
+
+### Import rows
+
+`import_data` requires `spark:app:write`. Pass at most 1 MiB and a bare
+CSV or JSON filename. Spark uses its extension to parse the bytes.
+The SDK sends the table and optional environment in the query string,
+and `file_name` and `file` in a multipart body. This write runs once
+without redirects or retries. If the result is uncertain, check the
+destination table before repeating it. A missing row count is unknown.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+use larksuite_oapi_sdk_rs::service::spark::{SparkEnvironment, SparkTableImportRequest};
+
+# async fn import(client: &LarkClient, user_token: String) -> Result<Option<u64>, LarkError> {
+let option = RequestOption { user_access_token: Some(user_token), ..Default::default() };
+let data = b"id,quantity\n1,3\n".to_vec();
+let request = SparkTableImportRequest::new("app_id", "orders", "rows.csv", data)
+    .env(SparkEnvironment::Dev);
+let response = client.spark().app_table.import_data(request, &option).await?;
+Ok(response.data.and_then(|result| result.rows))
+# }
+```
+
+The request shapes and size limits follow the official CLI's
+[export](https://github.com/larksuite/cli/blob/7f640c3ba298099fe0234e110da1b8eab00b5d79/shortcuts/apps/apps_db_data_export.go#L23-L134)
+and [import](https://github.com/larksuite/cli/blob/7f640c3ba298099fe0234e110da1b8eab00b5d79/shortcuts/apps/apps_db_data_import.go#L22-L139)
+implementations.
 
 ## Execute SQL in a database environment
 

@@ -14,7 +14,10 @@ use crate::transport::{self, ReplayPolicy, RequestPolicy, SensitiveResource};
 type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Custom authorization would override the selected token.
-fn validate_authorization(config: &Config, option: &RequestOption) -> Result<(), LarkError> {
+pub(crate) fn validate_authorization(
+    config: &Config,
+    option: &RequestOption,
+) -> Result<(), LarkError> {
     if config
         .default_headers()
         .contains_key(http::header::AUTHORIZATION)
