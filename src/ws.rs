@@ -17,7 +17,7 @@
 //! # }
 //! ```
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
@@ -237,51 +237,45 @@ struct AckResponse {
 
 // ── Fragment reassembly buffer ──
 
+const FRAGMENT_TTL: Duration = Duration::from_secs(5);
+
 struct FragEntry {
-    frames: Vec<Option<Vec<u8>>>,
-    created: Instant,
+    sum: usize,
+    // Allocate only for parts we have actually received. The gateway supplies
+    // the count, and parts can arrive in any order.
+    frames: BTreeMap<usize, Vec<u8>>,
+    last_update: tokio::time::Instant,
 }
 
 impl FragEntry {
     fn new(sum: usize) -> Self {
         Self {
-            frames: vec![None; sum],
-            created: Instant::now(),
+            sum,
+            frames: BTreeMap::new(),
+            last_update: tokio::time::Instant::now(),
         }
-    }
-
-    fn insert(&mut self, index: usize, data: Vec<u8>) {
-        if index < self.frames.len() {
-            self.frames[index] = Some(data);
-        }
-    }
-
-    fn complete(&self) -> bool {
-        self.frames.iter().all(|f| f.is_some())
-    }
-
-    fn assemble(self) -> Vec<u8> {
-        self.frames.into_iter().flatten().flatten().collect()
     }
 
     fn expired(&self) -> bool {
-        self.created.elapsed() > Duration::from_secs(5)
+        self.last_update.elapsed() >= FRAGMENT_TTL
+    }
+
+    fn assemble(self) -> Vec<u8> {
+        let mut payload = Vec::with_capacity(self.frames.values().map(Vec::len).sum());
+        for part in self.frames.into_values() {
+            payload.extend_from_slice(&part);
+        }
+        payload
     }
 }
 
 // ── Header helpers ──
 
-fn get_header(headers: &[proto::Header], key: &str) -> Option<String> {
+fn get_header<'a>(headers: &'a [proto::Header], key: &str) -> Option<&'a str> {
     headers
         .iter()
         .find(|h| h.key == key)
-        .map(|h| h.value.clone())
-}
-
-fn get_header_int(headers: &[proto::Header], key: &str) -> i32 {
-    get_header(headers, key)
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0)
+        .map(|h| h.value.as_str())
 }
 
 fn make_header(key: &str, value: &str) -> proto::Header {
@@ -1368,6 +1362,8 @@ impl<'a> WsSession<'a> {
             self.client.write_timeout,
         ));
         let mut event_tasks = FuturesUnordered::new();
+        let mut fragment_cleanup = tokio::time::interval(FRAGMENT_TTL);
+        fragment_cleanup.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut ping_joined = false;
         let mut last_received = tokio::time::Instant::now();
 
@@ -1377,6 +1373,9 @@ impl<'a> WsSession<'a> {
             let idle_window = pong_wait(self.client.ping_interval.load(Ordering::Relaxed));
             tokio::select! {
                 _ = self.client.run_control.cancelled() => break Ok(()),
+                _ = fragment_cleanup.tick(), if !self.frames.pending_frags.is_empty() => {
+                    self.frames.pending_frags.retain(|_, entry| !entry.expired());
+                }
                 ping_result = &mut ping_handle => {
                     ping_joined = true;
                     if self.client.run_control.is_shutdown() {
@@ -1405,7 +1404,7 @@ impl<'a> WsSession<'a> {
                     last_received = tokio::time::Instant::now();
                     match message {
                         Message::Binary(data) => {
-                            let frame = match proto::Frame::decode(data.as_ref()) {
+                            let mut frame = match proto::Frame::decode(data.as_ref()) {
                                 Ok(frame) => frame,
                                 Err(error) => {
                                     if self.client.log_enabled(tracing::Level::WARN) {
@@ -1421,7 +1420,7 @@ impl<'a> WsSession<'a> {
                                     }
                                 }
                                 METHOD_DATA => {
-                                    if let Some(payload) = self.frames.event_payload(&frame) {
+                                    if let Some(payload) = self.frames.event_payload(&mut frame) {
                                         event_tasks.push(Box::pin(
                                             WsFrameHandler::handle_event_payload(
                                                 self.client,
@@ -1513,7 +1512,7 @@ impl<'a> WsFrameHandler<'a> {
         S: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
     {
         let msg_type = get_header(&frame.headers, HEADER_TYPE).unwrap_or_default();
-        match msg_type.as_str() {
+        match msg_type {
             MSG_TYPE_PING => {
                 if self.client.log_enabled(tracing::Level::DEBUG) {
                     tracing::debug!("ws ping received, seq={}", frame.seq_id);
@@ -1561,13 +1560,13 @@ impl<'a> WsFrameHandler<'a> {
     #[cfg(test)]
     async fn handle_data_frame<S>(
         &mut self,
-        frame: proto::Frame,
+        mut frame: proto::Frame,
         write: &Arc<Mutex<S>>,
     ) -> Result<(), LarkError>
     where
         S: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
     {
-        let Some(payload) = self.event_payload(&frame) else {
+        let Some(payload) = self.event_payload(&mut frame) else {
             return Ok(());
         };
 
@@ -1632,32 +1631,59 @@ impl<'a> WsFrameHandler<'a> {
         Ok(())
     }
 
-    fn event_payload(&mut self, frame: &proto::Frame) -> Option<Vec<u8>> {
-        if get_header(&frame.headers, HEADER_TYPE).as_deref() != Some(MSG_TYPE_EVENT) {
+    fn event_payload(&mut self, frame: &mut proto::Frame) -> Option<Vec<u8>> {
+        if get_header(&frame.headers, HEADER_TYPE) != Some(MSG_TYPE_EVENT) {
             return None;
         }
 
-        let sum = get_header_int(&frame.headers, HEADER_SUM);
+        let sum = get_header(&frame.headers, HEADER_SUM)
+            .unwrap_or("1")
+            .parse::<usize>()
+            .ok()?;
+        let seq = match get_header(&frame.headers, HEADER_SEQ) {
+            Some(value) => value.parse::<usize>().ok()?,
+            None if sum <= 1 => 0,
+            None => return None,
+        };
         if sum <= 1 {
-            return Some(frame.payload.clone().unwrap_or_default());
+            if seq != 0 {
+                return None;
+            }
+            // A conflicting count cannot turn a pending part into a whole event.
+            if !self.pending_frags.is_empty()
+                && let Some(id) = get_header(&frame.headers, HEADER_MESSAGE_ID)
+                && self
+                    .pending_frags
+                    .get(id)
+                    .is_some_and(|entry| !entry.expired())
+            {
+                return None;
+            }
+            return Some(frame.payload.take().unwrap_or_default());
         }
 
-        let seq = get_header_int(&frame.headers, HEADER_SEQ);
-        let message_id = get_header(&frame.headers, HEADER_MESSAGE_ID).unwrap_or_default();
-        self.pending_frags.retain(|_, entry| !entry.expired());
-
+        let id = get_header(&frame.headers, HEADER_MESSAGE_ID)?;
+        if seq >= sum || id.trim().is_empty() {
+            return None;
+        }
+        let part = frame.payload.take().filter(|bytes| !bytes.is_empty())?;
         let entry = self
             .pending_frags
-            .entry(message_id.clone())
-            .or_insert_with(|| FragEntry::new(sum as usize));
-        entry.insert(seq as usize, frame.payload.clone().unwrap_or_default());
-        if entry.complete() {
-            self.pending_frags
-                .remove(&message_id)
-                .map(FragEntry::assemble)
-        } else {
-            None
+            .entry(id.to_owned())
+            .or_insert_with(|| FragEntry::new(sum));
+        // Enforce the deadline even between periodic cleanup ticks.
+        if entry.expired() {
+            *entry = FragEntry::new(sum);
         }
+        if entry.sum != sum {
+            return None;
+        }
+        entry.frames.insert(seq, part);
+        entry.last_update = tokio::time::Instant::now();
+        if entry.frames.len() != sum {
+            return None;
+        }
+        self.pending_frags.remove(id).map(FragEntry::assemble)
     }
 
     async fn dispatch_event(client: &WsClient, payload: Vec<u8>) -> crate::event::DispatchOutcome {
@@ -2294,7 +2320,7 @@ mod tests {
     fn ping_frames_include_non_empty_channel_tags_only() {
         let tagged = new_ping_frame(42, Some("trusted_channel"));
         assert_eq!(
-            get_header(&tagged.headers, HEADER_CHANNEL_TAG).as_deref(),
+            get_header(&tagged.headers, HEADER_CHANNEL_TAG),
             Some("trusted_channel")
         );
 
@@ -2464,6 +2490,12 @@ mod tests {
             .await
             .unwrap();
 
+            // Expiring an abandoned message must not extend the receive deadline.
+            let partial = fragment("partial", "2", "0", b"first");
+            peer.send(Message::Binary(partial.encode_to_vec().into()))
+                .await
+                .unwrap();
+
             let completed = Arc::new(AtomicBool::new(false));
             let observed = completed.clone();
             let dispatcher =
@@ -2493,6 +2525,7 @@ mod tests {
                 matches!(result.unwrap(), Err(LarkError::Event(message)) if message.contains("receive idle timeout"))
             );
             assert_eq!(start.elapsed(), Duration::from_secs(expected_secs));
+            assert!(session.frames.pending_frags.is_empty());
         }
     }
 
@@ -2986,13 +3019,10 @@ mod tests {
         assert_eq!(decoded.method, METHOD_DATA);
         assert_eq!(decoded.headers.len(), 2);
         assert_eq!(
-            get_header(&decoded.headers, HEADER_TYPE).as_deref(),
+            get_header(&decoded.headers, HEADER_TYPE),
             Some(MSG_TYPE_EVENT)
         );
-        assert_eq!(
-            get_header(&decoded.headers, HEADER_SUM).as_deref(),
-            Some("1")
-        );
+        assert_eq!(get_header(&decoded.headers, HEADER_SUM), Some("1"));
         assert_eq!(decoded.payload_encoding.as_deref(), Some("json"));
         assert_eq!(decoded.payload_type.as_deref(), Some("event"));
         assert_eq!(decoded.payload.as_deref(), Some(b"hello world".as_slice()));
@@ -3020,7 +3050,7 @@ mod tests {
         assert_eq!(decoded.seq_id, 0);
         assert!(decoded.payload.is_none());
         assert_eq!(
-            get_header(&decoded.headers, HEADER_TYPE).as_deref(),
+            get_header(&decoded.headers, HEADER_TYPE),
             Some(MSG_TYPE_PING)
         );
     }
@@ -3084,85 +3114,182 @@ mod tests {
 
     // ── Fragment reassembly ──
 
-    #[test]
-    fn frag_entry_new_creates_correct_capacity() {
-        let entry = FragEntry::new(3);
-        assert_eq!(entry.frames.len(), 3);
-        assert!(!entry.complete());
-    }
-
-    #[test]
-    fn frag_entry_insert_and_complete_in_order() {
-        let mut entry = FragEntry::new(2);
-        entry.insert(0, b"part0".to_vec());
-        assert!(!entry.complete());
-        entry.insert(1, b"part1".to_vec());
-        assert!(entry.complete());
-    }
-
-    #[test]
-    fn frag_entry_assemble_concatenates_in_order() {
-        let mut entry = FragEntry::new(3);
-        entry.insert(2, b"three".to_vec());
-        entry.insert(0, b"one-".to_vec());
-        entry.insert(1, b"two-".to_vec());
-        assert!(entry.complete());
-        assert_eq!(entry.assemble(), b"one-two-three");
-    }
-
-    #[test]
-    fn frag_entry_out_of_bounds_insert_is_noop() {
-        let mut entry = FragEntry::new(1);
-        entry.insert(5, b"oob".to_vec());
-        assert!(!entry.complete());
-        entry.insert(0, b"ok".to_vec());
-        assert!(entry.complete());
-    }
-
-    #[test]
-    fn frag_entry_not_expired_immediately() {
-        let entry = FragEntry::new(1);
-        assert!(!entry.expired());
-    }
-
-    #[test]
-    fn frame_handler_reassembles_fragmented_event_payloads() {
-        let client = WsClient::new(
-            Config::new("app_id", "app_secret"),
-            EventDispatcher::new("", ""),
-        );
-        let mut handler = WsFrameHandler {
-            client: &client,
-            pending_frags: HashMap::new(),
-        };
-        let first = proto::Frame {
+    fn fragment(id: &str, sum: &str, seq: &str, payload: &[u8]) -> proto::Frame {
+        proto::Frame {
             method: METHOD_DATA,
             headers: vec![
                 make_header(HEADER_TYPE, MSG_TYPE_EVENT),
-                make_header(HEADER_SUM, "2"),
-                make_header(HEADER_SEQ, "0"),
-                make_header(HEADER_MESSAGE_ID, "message-1"),
+                make_header(HEADER_SUM, sum),
+                make_header(HEADER_SEQ, seq),
+                make_header(HEADER_MESSAGE_ID, id),
             ],
-            payload: Some(b"first-".to_vec()),
+            payload: Some(payload.to_vec()),
             ..Default::default()
-        };
-        let second = proto::Frame {
-            headers: vec![
-                make_header(HEADER_TYPE, MSG_TYPE_EVENT),
-                make_header(HEADER_SUM, "2"),
-                make_header(HEADER_SEQ, "1"),
-                make_header(HEADER_MESSAGE_ID, "message-1"),
-            ],
-            payload: Some(b"second".to_vec()),
-            ..first.clone()
-        };
+        }
+    }
 
-        assert_eq!(handler.event_payload(&first), None);
+    #[tokio::test(start_paused = true)]
+    async fn fragments_expire_after_five_seconds_without_a_valid_part() {
+        let client = WsClient::new(Config::new("app", "secret"), EventDispatcher::new("", ""));
+        let mut session = WsSession::new(&client, 42);
+        let frames = &mut session.frames;
         assert_eq!(
-            handler.event_payload(&second),
-            Some(b"first-second".to_vec())
+            frames.event_payload(&mut fragment("slow", "3", "2", b"C")),
+            None
         );
-        assert!(handler.pending_frags.is_empty());
+        assert_eq!(
+            frames.event_payload(&mut fragment("idle", "2", "0", b"old")),
+            None
+        );
+        tokio::time::advance(Duration::from_secs(4)).await;
+        assert_eq!(
+            frames.event_payload(&mut fragment("slow", "3", "0", b"A")),
+            None
+        );
+        assert_eq!(
+            frames.event_payload(&mut fragment("idle", "2", "2", b"bad")),
+            None
+        );
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert_eq!(
+            frames.event_payload(&mut fragment("idle", "2", "1", b"B")),
+            None
+        );
+        assert_eq!(
+            frames.event_payload(&mut fragment("idle", "2", "0", b"new")),
+            Some(b"newB".to_vec())
+        );
+        tokio::time::advance(Duration::from_secs(3)).await;
+        assert_eq!(
+            frames.event_payload(&mut fragment("slow", "3", "1", b"B")),
+            Some(b"ABC".to_vec())
+        );
+        assert!(frames.pending_frags.is_empty());
+    }
+
+    #[test]
+    fn fragments_reject_invalid_metadata_without_polluting_other_messages() {
+        let client = WsClient::new(Config::new("app", "secret"), EventDispatcher::new("", ""));
+        let mut session = WsSession::new(&client, 42);
+        let frames = &mut session.frames;
+        let mut missing_id = fragment("id", "2", "0", b"A");
+        missing_id
+            .headers
+            .retain(|header| header.key != HEADER_MESSAGE_ID);
+        let mut missing_seq = fragment("id", "2", "0", b"A");
+        missing_seq
+            .headers
+            .retain(|header| header.key != HEADER_SEQ);
+        for mut invalid in [
+            missing_id,
+            missing_seq,
+            fragment("", "2", "0", b"A"),
+            fragment(" ", "2", "1", b"B"),
+            fragment("id", "bad", "0", b"A"),
+            fragment("id", "2", "bad", b"A"),
+            fragment("id", "2", "-1", b"A"),
+            fragment("id", "2", "2", b"A"),
+        ] {
+            assert_eq!(frames.event_payload(&mut invalid), None);
+            assert!(frames.pending_frags.is_empty());
+        }
+        assert_eq!(
+            frames.event_payload(&mut fragment("id", "2", "0", b"stale")),
+            None
+        );
+        assert_eq!(
+            frames.event_payload(&mut fragment("id", "3", "1", b"bad")),
+            None
+        );
+        assert_eq!(
+            frames.event_payload(&mut fragment("id", "2", "0", b"A")),
+            None
+        );
+        assert_eq!(
+            frames.event_payload(&mut fragment("id", "2", "1", b"B")),
+            Some(b"AB".to_vec())
+        );
+        assert!(frames.pending_frags.is_empty());
+    }
+
+    #[tokio::test]
+    async fn fragments_dispatch_and_ack_only_after_every_part_is_nonempty() {
+        let calls = Arc::new(AtomicU64::new(0));
+        let observed = Arc::clone(&calls);
+        let dispatcher = EventDispatcher::new("", "").on_event("card.action.trigger", move |_| {
+            observed.fetch_add(1, Ordering::Relaxed);
+            async { Ok(()) }
+        });
+        let client = WsClient::new(Config::new("app", "secret"), dispatcher);
+        let mut session = WsSession::new(&client, 42);
+        let sent = Arc::new(StdMutex::new(Vec::new()));
+        let writer = Arc::new(Mutex::new(CapturingSink(Arc::clone(&sent))));
+        let body = card_action_event_frame().payload.unwrap();
+        let (first, last) = body.split_at(body.len() / 2);
+        for frame in [
+            fragment("id", "2", "1", last),
+            fragment("id", "2", "0", b""),
+            fragment("id", "2", "1", last),
+        ] {
+            session
+                .frames
+                .handle_data_frame(frame, &writer)
+                .await
+                .unwrap();
+            assert_eq!(calls.load(Ordering::Relaxed), 0);
+            assert!(sent.lock().unwrap().is_empty());
+        }
+        let mut final_frame = fragment("id", "2", "0", first);
+        final_frame.seq_id = 77;
+        final_frame.log_id = 88;
+        session
+            .frames
+            .handle_data_frame(final_frame, &writer)
+            .await
+            .unwrap();
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        let sent = sent.lock().unwrap();
+        assert_eq!(sent.len(), 1);
+        let Message::Binary(bytes) = &sent[0] else {
+            panic!("expected binary ACK")
+        };
+        let ack = proto::Frame::decode(bytes.as_ref()).unwrap();
+        assert_eq!((ack.seq_id, ack.log_id), (77, 88));
+        assert_eq!(get_header(&ack.headers, HEADER_MESSAGE_ID), Some("id"));
+        assert_eq!(ack.payload.unwrap(), br#"{"code":200}"#);
+    }
+
+    #[test]
+    fn fragments_cannot_change_to_single_frames_while_pending() {
+        let client = WsClient::new(Config::new("app", "secret"), EventDispatcher::new("", ""));
+        let mut session = WsSession::new(&client, 42);
+        let frames = &mut session.frames;
+        assert_eq!(
+            frames.event_payload(&mut fragment("id", "2", "0", b"A")),
+            None
+        );
+        assert_eq!(
+            frames.event_payload(&mut fragment("id", "1", "0", b"bad")),
+            None
+        );
+        assert_eq!(
+            frames.event_payload(&mut fragment("other", "1", "0", b"ok")),
+            Some(b"ok".to_vec())
+        );
+        assert_eq!(
+            frames.event_payload(&mut fragment("id", "2", "1", b"B")),
+            Some(b"AB".to_vec())
+        );
+    }
+
+    #[test]
+    fn fragments_store_only_received_parts_even_for_large_declared_counts() {
+        let client = WsClient::new(Config::new("app", "secret"), EventDispatcher::new("", ""));
+        let mut session = WsSession::new(&client, 42);
+        let mut part = fragment("id", "100000", "99999", b"last");
+        assert_eq!(session.frames.event_payload(&mut part), None);
+        assert_eq!(session.frames.pending_frags["id"].frames.len(), 1);
+        assert!(part.payload.is_none());
     }
 
     #[test]
@@ -3175,14 +3302,14 @@ mod tests {
             client: &client,
             pending_frags: HashMap::new(),
         };
-        let frame = proto::Frame {
+        let mut frame = proto::Frame {
             method: METHOD_DATA,
             headers: vec![make_header(HEADER_TYPE, "card")],
             payload: Some(b"ignored".to_vec()),
             ..Default::default()
         };
 
-        assert_eq!(handler.event_payload(&frame), None);
+        assert_eq!(handler.event_payload(&mut frame), None);
         assert!(handler.pending_frags.is_empty());
     }
 
@@ -3191,16 +3318,8 @@ mod tests {
     #[test]
     fn get_header_finds_value() {
         let headers = vec![make_header("type", "event"), make_header("sum", "3")];
-        assert_eq!(get_header(&headers, "type").as_deref(), Some("event"));
+        assert_eq!(get_header(&headers, "type"), Some("event"));
         assert_eq!(get_header(&headers, "missing"), None);
-    }
-
-    #[test]
-    fn get_header_int_parses_and_defaults_to_zero() {
-        let headers = vec![make_header("sum", "5")];
-        assert_eq!(get_header_int(&headers, "sum"), 5);
-        assert_eq!(get_header_int(&headers, "missing"), 0);
-        assert_eq!(get_header_int(&[], "sum"), 0);
     }
 
     #[test]
