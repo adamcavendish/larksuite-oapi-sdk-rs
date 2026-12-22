@@ -2,14 +2,23 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use super::require_app_user;
 use super::sensitive_response::{decode_response, invalid_response, required_segment};
 use crate::config::Config;
 use crate::constants::AccessTokenType;
 use crate::error::LarkError;
 use crate::req::RequestOption;
-use crate::service::common::{PageQuery, RestRequest};
+use crate::service::common::{PageQuery, RestRequest, validate_user_json};
 use crate::transport::SensitiveResource;
+
+mod condition;
+mod webhook;
+mod write;
+
+pub use condition::{AutomationApprovalEvent, AutomationCondition, AutomationRecordEvent};
+pub use webhook::{AutomationWebhookEnvironment, IssuedWebhookToken, IssuedWebhookUrl};
+pub use write::{
+    AutomationTriggerWriteResult, CreateAutomationTriggerRequest, UpdateAutomationTriggerRequest,
+};
 
 const RESOURCE: SensitiveResource = SensitiveResource::AutomationTrigger;
 
@@ -144,7 +153,7 @@ impl fmt::Debug for AutomationTriggerCondition {
     }
 }
 
-/// Read automation triggers for a Spark app.
+/// Read and manage automation triggers for a Spark app.
 pub struct AutomationResource<'a> {
     pub(super) config: &'a Config,
 }
@@ -156,7 +165,7 @@ impl AutomationResource<'_> {
         query: &ListAutomationTriggersQuery<'_>,
         option: &RequestOption,
     ) -> Result<AutomationTriggersPage, LarkError> {
-        require_app_user(option)?;
+        validate_user_json(self.config, option)?;
         if query
             .page
             .page_size
@@ -174,7 +183,6 @@ impl AutomationResource<'_> {
             vec![AccessTokenType::User],
             option,
         )
-        .sensitive(RESOURCE)
         .path_param("app_id", required_segment("app_id", query.app_id)?)
         .query(
             "trigger_type",
@@ -204,7 +212,7 @@ impl AutomationResource<'_> {
         name: &str,
         option: &RequestOption,
     ) -> Result<AutomationTrigger, LarkError> {
-        require_app_user(option)?;
+        validate_user_json(self.config, option)?;
         let response = RestRequest::new(
             self.config,
             http::Method::GET,
@@ -212,7 +220,6 @@ impl AutomationResource<'_> {
             vec![AccessTokenType::User],
             option,
         )
-        .sensitive(RESOURCE)
         .path_param("app_id", required_segment("app_id", app_id)?)
         .path_param("name", required_segment("name", name)?)
         .send_raw()

@@ -47,7 +47,9 @@ pub(crate) enum SensitiveResource {
     BaseSchema(&'static str),
     BaseRecords(&'static str),
     Collaborator,
+    AutomationTriggerList,
     AutomationTrigger,
+    AutomationWebhook(&'static str),
     OpenApiKeyList,
     OpenApiKey,
     OpenApiKeyRefresh,
@@ -404,6 +406,23 @@ impl SensitiveResource {
                 (&http::Method::GET, "db/data_export") => return Some(Self::SparkTableExport),
                 (&http::Method::POST, "db/data_import") => return Some(Self::SparkTableImport),
                 _ => {}
+            }
+            if operation == "triggers" {
+                return Some(Self::AutomationTriggerList);
+            }
+            if let Some(item) = operation.strip_prefix("triggers/") {
+                return Some(match item.split_once('/').map(|(_, action)| action) {
+                    Some("webhook/token/status") => Self::AutomationWebhook(
+                        "/open-apis/spark/v1/apps/:app_id/triggers/:name/webhook/token/status",
+                    ),
+                    Some("webhook/token/reset") => Self::AutomationWebhook(
+                        "/open-apis/spark/v1/apps/:app_id/triggers/:name/webhook/token/reset",
+                    ),
+                    Some("webhook/url/reset") => Self::AutomationWebhook(
+                        "/open-apis/spark/v1/apps/:app_id/triggers/:name/webhook/url/reset",
+                    ),
+                    _ => Self::AutomationTrigger,
+                });
             }
             // Match the complete Spark prefix first. An app or key ID can
             // itself be named "open-apis".
@@ -772,7 +791,6 @@ impl SensitiveResource {
         let (_, route) = app.split_once('/')?;
         match route.split('/').next()? {
             "members" | "member-settings" => Some(Self::Collaborator),
-            "triggers" => Some(Self::AutomationTrigger),
             "db" if route == "db/changelog_list" => Some(Self::DdlChanges),
             _ => None,
         }
@@ -781,6 +799,9 @@ impl SensitiveResource {
     /// Raw paths can contain literal IDs even when the typed route uses placeholders.
     pub(super) fn path_template(self) -> Option<&'static str> {
         match self {
+            Self::AutomationTriggerList => Some("/open-apis/spark/v1/apps/:app_id/triggers"),
+            Self::AutomationTrigger => Some("/open-apis/spark/v1/apps/:app_id/triggers/:name"),
+            Self::AutomationWebhook(template) => Some(template),
             Self::OpenApiKeyList => Some("/open-apis/spark/v1/apps/:app_id/oapi_apikeys"),
             Self::OpenApiKey => Some("/open-apis/spark/v1/apps/:app_id/oapi_apikeys/:key_id"),
             Self::OpenApiKeyRefresh => {
@@ -924,7 +945,9 @@ impl SensitiveResource {
             | Self::SparkRoleAdd
             | Self::SparkRoleRemove
             | Self::SparkUserRoles => "Spark role",
-            Self::AutomationTrigger => "Spark automation trigger",
+            Self::AutomationTriggerList | Self::AutomationTrigger | Self::AutomationWebhook(_) => {
+                "Spark automation trigger"
+            }
             Self::OpenApiKeyList | Self::OpenApiKey | Self::OpenApiKeyRefresh => {
                 "Spark OpenAPI key"
             }
@@ -958,6 +981,9 @@ impl SensitiveResource {
         matches!(
             self,
             Self::Collaborator
+                | Self::AutomationTriggerList
+                | Self::AutomationTrigger
+                | Self::AutomationWebhook(_)
                 | Self::OpenApiKeyList
                 | Self::OpenApiKey
                 | Self::OpenApiKeyRefresh
