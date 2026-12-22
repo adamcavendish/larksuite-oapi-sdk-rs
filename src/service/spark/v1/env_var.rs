@@ -24,6 +24,15 @@ pub enum SparkEnvironment {
     Online,
 }
 
+impl SparkEnvironment {
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::Dev => "dev",
+            Self::Online => "online",
+        }
+    }
+}
+
 /// Select an app and control which environment variable data to retain.
 #[must_use]
 #[derive(Debug, Clone, Copy)]

@@ -95,8 +95,8 @@ Contract sources: official larksuite/cli main commits
 ## Diagnostics for sensitive endpoints
 
 The SDK omits request and response bodies from debug logs for roles, collaborators,
-automation triggers, table transfers, environment variables, OpenAPI keys, runtime logs,
-traces, metrics, analytics and source map lookups. Errors use fixed summaries
+automation triggers, table transfers, environment variables, OpenAPI keys, the runtime cache,
+logs, traces, metrics, analytics and source map lookups. Errors use fixed summaries
 and retain available platform codes
 and diagnostic IDs. Routing a request through a platform URL resolver
 preserves these protections.
@@ -272,6 +272,63 @@ Each operation sends a single write without automatic retries or redirects.
 If a timeout leaves the outcome uncertain, check the app before retrying.
 The typed results expose only the server's optional `action` or
 `deleted_keys`. An omitted list gives no confirmation of individual deletions.
+
+## Read and invalidate the runtime cache
+
+Use `client.spark().cache` with a user access token. Reading a key needs
+`spark:app:read`. Deleting a key or clearing the cache needs `spark:app:write`.
+These methods operate on application data. The SDK's access token cache is
+separate.
+
+Choose the environment explicitly for writes. When you omit `env` on a key
+or pass `None` to `clear`, Spark selects the environment. The
+[official CLI guide](https://github.com/larksuite/cli/blob/7f640c3ba298099fe0234e110da1b8eab00b5d79/skills/lark-apps/references/lark-apps-cache.md)
+describes `dev` for multi-environment apps and `online` for single-environment
+apps. The result's `env` field holds the environment reported by Spark.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+use larksuite_oapi_sdk_rs::service::spark::{SparkCacheKey, SparkEnvironment};
+
+# async fn inspect(client: &LarkClient, option: &RequestOption) -> Result<(), LarkError> {
+let cache = client.spark().cache;
+let key = SparkCacheKey::new("app_id", "orders:summary").env(SparkEnvironment::Dev);
+let entry = cache.get(&key, option).await?;
+if entry.exists {
+    let bytes = entry.value().map(str::len);
+    println!("Value size in bytes {bytes:?}, remaining TTL in ms {:?}", entry.ttl_ms);
+}
+# Ok(())
+# }
+```
+
+The SDK preserves nonblank keys exactly. A hit can contain an empty
+string. `value()` returns the original string, including any embedded JSON.
+A miss has `exists == false` and no value or TTL. A missing or invalid
+`exists` field returns an error. Debug output and serialization omit the
+value. Treat the value itself as private.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+use larksuite_oapi_sdk_rs::service::spark::{SparkCacheKey, SparkEnvironment};
+
+# async fn remove_one(client: &LarkClient, option: &RequestOption) -> Result<(), LarkError> {
+let key = SparkCacheKey::new("app_id", "orders:summary").env(SparkEnvironment::Dev);
+let removed = client.spark().cache.delete(&key, option).await?;
+match removed.deleted_key_count {
+    Some(0) => println!("Key was absent or expired"),
+    Some(n) => println!("Removed {n} entries"),
+    None => println!("Spark did not report a count"),
+}
+# Ok(())
+# }
+```
+
+To remove **all keys** in one environment, call
+`cache.clear("app_id", Some(SparkEnvironment::Dev), option).await?` separately.
+A read can retry the same request. Each write runs once without redirects
+or retries because another process could repopulate the cache. After an
+ambiguous failure, inspect the application state before trying again.
 
 ## Search online logs and traces
 
