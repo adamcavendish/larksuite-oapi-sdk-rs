@@ -37,13 +37,6 @@ impl SparkTableExportFormat {
     }
 }
 
-fn environment(env: SparkEnvironment) -> &'static str {
-    match env {
-        SparkEnvironment::Dev => "dev",
-        SparkEnvironment::Online => "online",
-    }
-}
-
 /// Select one table for [AppTableResource::export_data].
 #[derive(Clone, Copy)]
 #[must_use]
@@ -186,7 +179,7 @@ impl AppTableResource<'_> {
         .retry_same_request()
         .path_param("app_id", app_id)
         .query("table", table)
-        .query("env", query.env.map(environment))
+        .query("env", query.env.map(SparkEnvironment::as_str))
         .query("format", query.format.as_str())
         .query("limit", query.limit)
         .download_stream_with_error_limit(Some(MAX_BYTES + 1))
@@ -221,7 +214,7 @@ impl AppTableResource<'_> {
         .without_replay()
         .path_param("app_id", app_id)
         .query("table", table)
-        .query("env", request.env.map(environment))
+        .query("env", request.env.map(SparkEnvironment::as_str))
         .file_upload()
         .form_body(fields)
         .send_response::<SparkTableImportResult, SparkTableImportResp>()

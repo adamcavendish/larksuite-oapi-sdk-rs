@@ -14,6 +14,7 @@ use crate::service::go_compatibility::{GoCompatibility, GoCompatibilityEndpoint}
 use serde::Serialize;
 
 mod automation;
+mod cache;
 mod collaborator;
 mod db_audit;
 mod ddl_changes;
@@ -31,6 +32,7 @@ mod sql;
 mod table;
 mod table_transfer;
 pub use automation::*;
+pub use cache::{CacheResource, SparkCacheEntry, SparkCacheKey, SparkCacheRemoval};
 pub use collaborator::*;
 pub use db_audit::*;
 pub use ddl_changes::*;
@@ -1871,6 +1873,8 @@ pub struct V1<'a> {
     pub app: AppResource<'a>,
     pub db_sync: DbSyncResource<'a>,
     pub db_audit: DbAuditResource<'a>,
+    /// Runtime cache entries for a Spark application.
+    pub cache: CacheResource<'a>,
     /// Environment variables for a Spark app.
     pub env_var: EnvVarResource<'a>,
     pub openapi_key: OpenApiKeyResource<'a>,
@@ -1894,6 +1898,7 @@ impl<'a> V1<'a> {
             app: AppResource { config },
             db_sync: DbSyncResource { config },
             db_audit: DbAuditResource { config },
+            cache: CacheResource { config },
             env_var: EnvVarResource { config },
             openapi_key: OpenApiKeyResource { config },
             automation: AutomationResource { config },

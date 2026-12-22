@@ -51,6 +51,8 @@ pub(crate) enum SensitiveResource {
     OpenApiKey,
     SqlCommands,
     DdlChanges,
+    SparkCache,
+    SparkCacheClear,
     SparkTableExport,
     SparkTableImport,
     SparkRoleList,
@@ -381,6 +383,10 @@ impl SensitiveResource {
             && !app.is_empty()
         {
             match (method, operation) {
+                (&http::Method::GET | &http::Method::DELETE, "cache") => {
+                    return Some(Self::SparkCache);
+                }
+                (&http::Method::POST, "cache/clear") => return Some(Self::SparkCacheClear),
                 (&http::Method::GET, "db/data_export") => return Some(Self::SparkTableExport),
                 (&http::Method::POST, "db/data_import") => return Some(Self::SparkTableImport),
                 _ => {}
@@ -750,6 +756,8 @@ impl SensitiveResource {
     /// Raw paths can contain literal IDs even when the typed route uses placeholders.
     pub(super) fn path_template(self) -> Option<&'static str> {
         match self {
+            Self::SparkCache => Some("/open-apis/spark/v1/apps/:app_id/cache"),
+            Self::SparkCacheClear => Some("/open-apis/spark/v1/apps/:app_id/cache/clear"),
             Self::SparkTableExport => Some("/open-apis/spark/v1/apps/:app_id/db/data_export"),
             Self::SparkTableImport => Some("/open-apis/spark/v1/apps/:app_id/db/data_import"),
             Self::SparkRoleList => Some("/open-apis/spark/v1/apps/:app_id/roles"),
@@ -882,6 +890,7 @@ impl SensitiveResource {
             Self::OpenApiKey => "Spark OpenAPI key",
             Self::SqlCommands => "Spark SQL",
             Self::DdlChanges => "Spark DDL history",
+            Self::SparkCache | Self::SparkCacheClear => "Spark runtime cache",
             Self::SparkTableExport => "Spark table export",
             Self::SparkTableImport => "Spark table import",
             Self::SparkEnvVarList | Self::SparkEnvVarSet | Self::SparkEnvVarDelete => {
@@ -905,6 +914,8 @@ impl SensitiveResource {
         matches!(
             self,
             Self::Collaborator
+                | Self::SparkCache
+                | Self::SparkCacheClear
                 | Self::SparkTableImport
                 | Self::SparkRoleList
                 | Self::SparkRoleDetail

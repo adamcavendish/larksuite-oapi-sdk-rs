@@ -1199,3 +1199,389 @@ async fn analytics_redact_typed_and_raw_requests_and_keep_error_ids() {
     assert!(!text.contains("private-"));
     server.abort();
 }
+
+mod cache {
+    use larksuite_oapi_sdk_rs::service::spark::{SparkCacheKey, SparkEnvironment};
+    use larksuite_oapi_sdk_rs::{
+        AccessTokenType, ApiReq, LarkClient, LarkError, ReqBody, RequestOption,
+    };
+    use serde_json::json;
+
+    use super::common::{
+        check, http_response, http_response_with_headers, mock_server_with_requests, success,
+    };
+    use super::{LOGS, client, user};
+
+    #[tokio::test]
+    async fn lookup_preserves_key_and_value_bytes_and_distinguishes_misses() {
+        let value = r#" { "name": "private-payload" } "#;
+        let (addr, server, requests) = mock_server_with_requests(vec![
+            success(json!({"env":"online","exists":" TrUe ","ttl_ms":"272000","value":value})),
+            success(json!({"env":"dev","exists":true,"ttl_ms":0,"value":""})),
+            success(json!({"exists":false,"ttl_ms":123,"value":"private-stale"})),
+            success(json!({"exists":"false"})),
+        ])
+        .await;
+        let sdk = client(addr);
+        let cache = sdk.spark().cache;
+        let key = SparkCacheKey::new("app/a %中", " user:+/中?&= ");
+        let hit = cache.get(&key, &user()).await.unwrap();
+        assert_eq!(hit.env.as_deref(), Some("online"));
+        assert!(hit.exists);
+        assert_eq!(hit.ttl_ms, Some(272000));
+        assert_eq!(hit.value(), Some(value));
+        assert!(!format!("{hit:?}").contains("private-"));
+        assert_eq!(
+            json!(hit),
+            json!({"env":"online","exists":true,"ttl_ms":272000})
+        );
+        let empty = cache
+            .get(&key.env(SparkEnvironment::Dev), &user())
+            .await
+            .unwrap();
+        assert!(empty.exists);
+        assert_eq!(empty.value(), Some(""));
+        assert_eq!(empty.ttl_ms, Some(0));
+        for _ in 0..2 {
+            let miss = cache.get(&key, &user()).await.unwrap();
+            assert!(!miss.exists);
+            assert_eq!(miss.value(), None);
+            assert_eq!(miss.ttl_ms, None);
+        }
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 4);
+        for (request, env) in requests.iter().zip(["", "env=dev&", "", ""]) {
+            check(
+                request,
+                &format!(
+                    "GET /open-apis/spark/v1/apps/app%2Fa%20%25%E4%B8%AD/cache?{env}key=+user%3A%2B%2F%E4%B8%AD%3F%26%3D+"
+                ),
+                "spark-user",
+                None,
+            );
+        }
+        assert!(!String::from_utf8_lossy(&LOGS.lock().unwrap()).contains("private-"));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn deleting_one_key_and_clearing_an_environment_have_distinct_requests_and_counts() {
+        let (addr, server, requests) = mock_server_with_requests(vec![
+            success(json!({"env":"online","deleted_key_count":"1"})),
+            success(json!({"env":"dev","deleted_key_count":0})),
+            success(json!({"env":"dev","deleted_key_count":"128"})),
+            success(json!({})),
+        ])
+        .await;
+        let sdk = client(addr);
+        let cache = sdk.spark().cache;
+        let key = SparkCacheKey::new("app/a", " k:1& ");
+        let deleted = cache
+            .delete(&key.env(SparkEnvironment::Online), &user())
+            .await
+            .unwrap();
+        assert_eq!(deleted.deleted_key_count, Some(1));
+        assert_eq!(deleted.env.as_deref(), Some("online"));
+        let absent = cache.delete(&key, &user()).await.unwrap();
+        assert_eq!(absent.deleted_key_count, Some(0));
+        assert_eq!(absent.env.as_deref(), Some("dev"));
+        let cleared = cache
+            .clear("app/a", Some(SparkEnvironment::Dev), &user())
+            .await
+            .unwrap();
+        assert_eq!(cleared.deleted_key_count, Some(128));
+        assert_eq!(cleared.env.as_deref(), Some("dev"));
+        let unknown = cache.clear("app/a", None, &user()).await.unwrap();
+        assert_eq!(unknown.deleted_key_count, None);
+        assert_eq!(unknown.env, None);
+
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 4);
+        check(
+            &requests[0],
+            "DELETE /open-apis/spark/v1/apps/app%2Fa/cache?env=online&key=+k%3A1%26+",
+            "spark-user",
+            None,
+        );
+        check(
+            &requests[1],
+            "DELETE /open-apis/spark/v1/apps/app%2Fa/cache?key=+k%3A1%26+",
+            "spark-user",
+            None,
+        );
+        let clear = "POST /open-apis/spark/v1/apps/app%2Fa/cache/clear";
+        check(
+            &requests[2],
+            clear,
+            "spark-user",
+            Some(json!({"env":"dev"})),
+        );
+        check(&requests[3], clear, "spark-user", Some(json!({})));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn invalid_targets_and_credentials_never_reach_the_cache() {
+        let (addr, server, requests) = mock_server_with_requests(vec![success(json!({}))]).await;
+        let sdk = client(addr);
+        let mut headers = http::HeaderMap::new();
+        headers.insert("Authorization", "Bearer override".parse().unwrap());
+        let overridden = LarkClient::builder("app", "secret")
+            .base_url(format!("http://{addr}"))
+            .default_headers(headers.clone())
+            .build()
+            .unwrap();
+        let key = SparkCacheKey::new("app_a", "key");
+        for (client, option) in [
+            (&sdk, RequestOption::default()),
+            (
+                &sdk,
+                RequestOption {
+                    tenant_access_token: Some("tenant".into()),
+                    ..Default::default()
+                },
+            ),
+            (
+                &sdk,
+                RequestOption {
+                    user_access_token: Some(" ".into()),
+                    ..user()
+                },
+            ),
+            (
+                &sdk,
+                RequestOption {
+                    headers: Some(headers),
+                    ..user()
+                },
+            ),
+            (
+                &sdk,
+                RequestOption {
+                    file_download: true,
+                    ..user()
+                },
+            ),
+            (&overridden, user()),
+        ] {
+            let cache = client.spark().cache;
+            assert!(matches!(
+                cache.get(&key, &option).await,
+                Err(LarkError::IllegalParam(_))
+            ));
+            assert!(matches!(
+                cache.delete(&key, &option).await,
+                Err(LarkError::IllegalParam(_))
+            ));
+            assert!(matches!(
+                cache.clear("app_a", None, &option).await,
+                Err(LarkError::IllegalParam(_))
+            ));
+        }
+        let cache = sdk.spark().cache;
+        for (app, name) in [
+            (" ", "k"),
+            (".", "k"),
+            ("..", "k"),
+            ("app_a", ""),
+            ("app_a", "  "),
+        ] {
+            let key = SparkCacheKey::new(app, name);
+            assert!(matches!(
+                cache.get(&key, &user()).await,
+                Err(LarkError::IllegalParam(_))
+            ));
+            assert!(matches!(
+                cache.delete(&key, &user()).await,
+                Err(LarkError::IllegalParam(_))
+            ));
+        }
+        assert!(matches!(
+            cache.clear("..", None, &user()).await,
+            Err(LarkError::IllegalParam(_))
+        ));
+        assert!(requests.lock().unwrap().is_empty());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn only_reads_retry_and_writes_never_follow_redirects_or_refresh_tokens() {
+        let timeout = http_response_with_headers(
+            504,
+            "X-Request-Id: safe-timeout\r\n",
+            r#"{"code":123,"msg":"private-timeout"}"#,
+        );
+        let redirect = http_response_with_headers(307, "Location: /redirected\r\n", "");
+        let expired = http_response(
+            200,
+            r#"{"code":99991663,"msg":"private-expired","error":{"log_id":"safe-expired"}}"#,
+        );
+        let (addr, server, requests) = mock_server_with_requests(vec![
+            timeout.clone(),
+            success(json!({"exists":true,"value":"hit"})),
+            timeout.clone(),
+            redirect.clone(),
+            expired.clone(),
+            timeout,
+            redirect,
+            expired,
+            success(json!({})),
+        ])
+        .await;
+        let sdk = client(addr);
+        let cache = sdk.spark().cache;
+        let key = SparkCacheKey::new("private-app", "private-key");
+        assert!(cache.get(&key, &user()).await.unwrap().exists);
+        assert_eq!(requests.lock().unwrap().len(), 2);
+        for clear in [false, true] {
+            for status in [504, 307, 200] {
+                let error = if clear {
+                    cache
+                        .clear("private-app", Some(SparkEnvironment::Dev), &user())
+                        .await
+                } else {
+                    cache.delete(&key, &user()).await
+                }
+                .unwrap_err();
+                assert!(!format!("{error:?} {error}").contains("private-"));
+                match status {
+                    504 => {
+                        assert!(matches!(error, LarkError::ServerTimeout(_)));
+                        assert!(error.to_string().contains("safe-timeout"));
+                    }
+                    307 => assert!(
+                        matches!(error,LarkError::Http(aioduct::Error::Status(code)) if code == 307)
+                    ),
+                    _ => {
+                        let LarkError::Api(error) = error else {
+                            panic!("expected token rejection")
+                        };
+                        assert_eq!(error.code, 99991663);
+                        assert_eq!(error.error.unwrap().log_id.as_deref(), Some("safe-expired"));
+                    }
+                }
+            }
+        }
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 8);
+        assert!(
+            requests[..2]
+                .iter()
+                .all(|request| request.starts_with("GET "))
+        );
+        assert!(
+            requests[2..5]
+                .iter()
+                .all(|request| request.starts_with("DELETE "))
+        );
+        assert!(
+            requests[5..]
+                .iter()
+                .all(|request| request.starts_with("POST "))
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn malformed_data_is_not_a_miss_or_zero_removals() {
+        let (addr, server, requests) = mock_server_with_requests(vec![
+            success(json!(null)),
+            success(json!({})),
+            success(json!({"exists":"private-invalid"})),
+            success(json!({"exists":true,"ttl_ms":"private-invalid"})),
+            success(json!({"deleted_key_count":-1})),
+            success(json!({"deleted_key_count":"private-invalid"})),
+        ])
+        .await;
+        let sdk = client(addr);
+        let cache = sdk.spark().cache;
+        let key = SparkCacheKey::new("app_x", "key");
+        let mut errors = Vec::new();
+        for _ in 0..4 {
+            errors.push(cache.get(&key, &user()).await.unwrap_err());
+        }
+        errors.push(cache.delete(&key, &user()).await.unwrap_err());
+        errors.push(cache.clear("app_x", None, &user()).await.unwrap_err());
+        for error in errors {
+            assert!(matches!(error, LarkError::Http(_)));
+            assert!(!format!("{error:?} {error}").contains("private-"));
+        }
+        assert_eq!(requests.lock().unwrap().len(), 6);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn typed_and_raw_diagnostics_omit_cache_data_and_preserve_rejection_ids() {
+        let rejection = http_response_with_headers(
+            403,
+            "X-Request-Id: safe-id\r\n",
+            r#"{"code":400002655,"msg":"private-echo","data":{"value":"private-secret"}}"#,
+        );
+        let mut responses = vec![rejection; 6];
+        responses.push(http_response(200, r#"{"code":456,"msg":"ordinary error"}"#));
+        let (addr, server, requests) = mock_server_with_requests(responses).await;
+        let sdk = client(addr);
+        let cache = sdk.spark().cache;
+        let key = SparkCacheKey::new("private-app", "private-key");
+        let mut errors = vec![
+            cache.get(&key, &user()).await.unwrap_err(),
+            cache.delete(&key, &user()).await.unwrap_err(),
+            cache.clear("private-app", None, &user()).await.unwrap_err(),
+        ];
+        for (method, path) in [
+            (
+                http::Method::GET,
+                "/gateway/open-apis/spark/v1/apps/private-app/./cache?key=private-key",
+            ),
+            (
+                http::Method::DELETE,
+                "/gateway/open-apis/spark/v1/apps/private-app/cache/?key=private-key",
+            ),
+            (
+                http::Method::POST,
+                "/gateway/open-apis/spark/v1/apps/private-app/cache/extra/%2e%2e/clear",
+            ),
+        ] {
+            let mut raw = ApiReq::new(method, path);
+            if raw.http_method == http::Method::POST {
+                raw.body = Some(ReqBody::json(&json!({"env":"private-input"})).unwrap());
+            }
+            errors.push(
+                sdk.raw_request_typed_with_token::<serde_json::Value>(
+                    raw,
+                    AccessTokenType::User,
+                    &user(),
+                )
+                .await
+                .unwrap_err(),
+            );
+        }
+        for error in errors {
+            assert!(!format!("{error:?} {error}").contains("private-"));
+            let LarkError::Api(error) = error else {
+                panic!("expected rejection")
+            };
+            assert_eq!(error.code, 400002655);
+            assert_eq!(error.error.unwrap().log_id.as_deref(), Some("safe-id"));
+        }
+        let other = ApiReq::new(
+            http::Method::GET,
+            "/open-apis/spark/v1/apps/neighbor/cache_info",
+        );
+        let error = sdk
+            .raw_request_typed_with_token::<serde_json::Value>(
+                other,
+                AccessTokenType::User,
+                &user(),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(error,LarkError::Api(e) if e.msg == "ordinary error"));
+        assert_eq!(requests.lock().unwrap().len(), 7);
+        let logs = String::from_utf8_lossy(&LOGS.lock().unwrap()).into_owned();
+        assert!(logs.contains("/open-apis/spark/v1/apps/:app_id/cache/clear"));
+        assert!(logs.contains("/neighbor/cache_info"));
+        assert!(!logs.contains("private-"));
+        server.abort();
+    }
+}
