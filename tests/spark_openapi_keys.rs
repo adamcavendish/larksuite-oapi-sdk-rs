@@ -58,11 +58,10 @@ fn integration_logs() -> &'static Logs {
     })
 }
 
-fn check_logs(addr: std::net::SocketAddr, encoded_app_id: &str, response_count: usize) {
+fn check_logs(addr: std::net::SocketAddr, response_count: usize) {
     let bytes = integration_logs().0.lock().unwrap();
     let text = String::from_utf8_lossy(&bytes);
-    let url =
-        format!("url=http://{addr}/gateway/open-apis/spark/v1/apps/{encoded_app_id}/oapi_apikeys");
+    let url = format!("url=http://{addr}/open-apis/spark/v1/apps/:app_id/oapi_apikeys");
     let responses: Vec<_> = text
         .lines()
         .filter(|line| line.contains("lark.response") && line.contains(&url))
@@ -136,7 +135,7 @@ async fn reads_encode_paths_and_return_only_redacted_key_metadata() {
             "api_key_id": "key-id", "name": "Orders", "status": 1, "key_preview": "****9876",
         })
     );
-    check_logs(addr, "app%2F%3Akey_id", 2);
+    check_logs(addr, 2);
 
     let requests = requests.lock().unwrap();
     assert_eq!(requests.len(), 2);
@@ -311,7 +310,7 @@ async fn errors_keep_diagnostics_without_echoing_secret_in_results_or_logs() {
     for error in errors {
         assert!(!format!("{error:?} {error}").contains(RAW_KEY));
     }
-    check_logs(addr, app_id, 4);
+    check_logs(addr, 4);
     server.abort();
 }
 
@@ -472,4 +471,431 @@ async fn raw_key_errors_stay_redacted_when_the_resolver_replaces_the_path() {
     assert!(requests.iter().all(|r| r.starts_with("GET /gateway/read ")));
     let logs = integration_logs().0.lock().unwrap();
     assert!(!String::from_utf8_lossy(&logs).contains(RAW_KEY));
+}
+
+mod writes {
+    use crate::common::{
+        check, http_response, http_response_with_headers, mock_server_with_requests, success,
+    };
+    use larksuite_oapi_sdk_rs::service::spark::{
+        CreateOpenApiKeyRequest, ListOpenApiKeysQuery, OpenApiKeyRoute, OpenApiKeyScope,
+        UpdateOpenApiKeyRequest,
+    };
+    use larksuite_oapi_sdk_rs::{
+        AccessTokenType, ApiReq, LarkClient, LarkError, ReqBody, RequestOption,
+    };
+    use serde_json::json;
+
+    use super::{RAW_KEY, check_logs, client, integration_logs, user_option};
+
+    const USER: &str = "spark-user";
+    const CREATE: &str =
+        "POST /gateway/open-apis/spark/v1/apps/private-app%2F%25%E4%B8%AD/oapi_apikeys";
+    const PATCH: &str = "PATCH /gateway/open-apis/spark/v1/apps/private-app%2F%25%E4%B8%AD/oapi_apikeys/private-key%2F%25%E4%B8%AD";
+    const APP: &str = " private-app/%中 ";
+    const KEY: &str = " private-key/%中 ";
+
+    #[tokio::test]
+    async fn issuance_exposes_the_secret_only_through_the_explicit_accessor() {
+        let (addr, server, requests) = mock_server_with_requests(vec![
+            success(json!({"api_key_id":"id1","info":{"api_key":RAW_KEY,"name":"private-name","status":1}})),
+            success(json!({"info":{"api_key_id":"id2","api_key":RAW_KEY}})),
+            success(json!({"api_key":RAW_KEY,"info":{"api_key_id":"id3"}})),
+            success(json!({"api_key":RAW_KEY})),
+        ]).await;
+        let sdk = client(addr);
+        let keys = sdk.spark().openapi_key;
+        let option = user_option();
+        let routes = [
+            OpenApiKeyRoute::new("GET", "/openapi/orders").unwrap(),
+            OpenApiKeyRoute::new("PATCH", "/openapi/orders/{id}").unwrap(),
+        ];
+        let restricted = CreateOpenApiKeyRequest::new(APP, " private-name ")
+            .scope(OpenApiKeyScope::routes(&routes))
+            .allow_preview(false);
+        let simple = CreateOpenApiKeyRequest::new(APP, "basic");
+        for (key, id) in [
+            (keys.create(&restricted, &option).await.unwrap(), "id1"),
+            (keys.create(&simple, &option).await.unwrap(), "id2"),
+            (keys.reset(APP, KEY, &option).await.unwrap(), "id3"),
+            (keys.reset(APP, KEY, &option).await.unwrap(), KEY.trim()),
+        ] {
+            assert_eq!(key.api_key_id, id);
+            assert_eq!(key.api_key(), RAW_KEY);
+            assert!(!format!("{key:?}").contains(RAW_KEY));
+            assert_eq!(json!(key), json!({"api_key_id":id}));
+        }
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 4);
+        check(
+            &requests[0],
+            CREATE,
+            USER,
+            Some(json!({
+                "name":"private-name",
+                "config":{"is_allow_access_preview":false,"request_scope":{
+                    "allow_all":false,"http_infos":[
+                        {"http_method":"GET","http_path":"/openapi/orders"},
+                        {"http_method":"PATCH","http_path":"/openapi/orders/{id}"}
+                    ]
+                }}
+            })),
+        );
+        check(&requests[1], CREATE, USER, Some(json!({"name":"basic"})));
+        for req in &requests[2..] {
+            check(
+                req,
+                "POST /gateway/open-apis/spark/v1/apps/private-app%2F%25%E4%B8%AD/oapi_apikeys/private-key%2F%25%E4%B8%AD/refresh",
+                USER,
+                None,
+            );
+        }
+        check_logs(addr, 4);
+        let logs = integration_logs().0.lock().unwrap();
+        let text = String::from_utf8_lossy(&logs);
+        assert!(!text.contains("private-"));
+        assert!(text.contains("/oapi_apikeys/:key_id/refresh"));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn partial_updates_and_status_changes_return_masked_metadata_and_delete_has_no_body() {
+        let metadata = success(json!({"info":{
+            "api_key_id":"k", "name":"orders", "status":1, "api_key":RAW_KEY,
+            "unknown":{"api_key":RAW_KEY}
+        }}));
+        let mut responses = vec![metadata; 5];
+        responses.push(success(
+            json!({"info":{"api_key_id":"k","name":"orders","status":0,"api_key":RAW_KEY}}),
+        ));
+        responses.push(success(json!({})));
+        let (addr, server, requests) = mock_server_with_requests(responses).await;
+        let sdk = client(addr);
+        let keys = sdk.spark().openapi_key;
+        let option = user_option();
+        let update = || UpdateOpenApiKeyRequest::new(APP, KEY);
+        let updates = [
+            update().name(" orders "),
+            update().allow_preview(false),
+            update().scope(OpenApiKeyScope::all()).allow_preview(true),
+            update().scope(OpenApiKeyScope::routes(&[])),
+        ];
+        let mut results = Vec::new();
+        for request in updates {
+            results.push(keys.update(&request, &option).await.unwrap());
+        }
+        results.push(keys.enable(APP, KEY, &option).await.unwrap());
+        results.push(keys.disable(APP, KEY, &option).await.unwrap());
+        assert_eq!(results[4].status, 1);
+        assert_eq!(results[5].status, 0);
+        for info in results {
+            assert_eq!(info.key_preview, "****9876");
+            assert!(!format!("{info:?}").contains(RAW_KEY));
+            assert_eq!(
+                json!(info),
+                json!({"api_key_id":"k","name":"orders","status":info.status,"key_preview":"****9876"})
+            );
+        }
+        keys.delete(APP, KEY, &option).await.unwrap();
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 7);
+        for (req, body) in requests.iter().zip([
+            json!({"name":"orders"}),
+            json!({"config":{"is_allow_access_preview":false}}),
+            json!({"config":{"request_scope":{"allow_all":true},"is_allow_access_preview":true}}),
+            json!({"config":{"request_scope":{"allow_all":false,"http_infos":[]}}}),
+            json!({"status":1}),
+            json!({"status":0}),
+        ]) {
+            check(req, PATCH, USER, Some(body));
+        }
+        check(
+            &requests[6],
+            "DELETE /gateway/open-apis/spark/v1/apps/private-app%2F%25%E4%B8%AD/oapi_apikeys/private-key%2F%25%E4%B8%AD",
+            USER,
+            None,
+        );
+        check_logs(addr, 7);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn invalid_names_routes_ids_and_empty_updates_fail_before_io() {
+        let (addr, server, requests) = mock_server_with_requests(vec![success(json!({}))]).await;
+        let sdk = client(addr);
+        let keys = sdk.spark().openapi_key;
+        let opt = user_option();
+        for method in ["GET", "POST", "PUT", "PATCH", "DELETE"] {
+            assert!(OpenApiKeyRoute::new(method, "/openapi/x").is_ok());
+        }
+        for method in ["", "get", "TRACE", "HEAD", "OPTIONS", "CONNECT"] {
+            assert!(OpenApiKeyRoute::new(method, "/openapi/x").is_err());
+        }
+        for path in [
+            "",
+            "openapi/x",
+            "/other",
+            "/openapi//x",
+            "/openapi/../private-x",
+            "/openapi/a b",
+        ] {
+            assert!(OpenApiKeyRoute::new("GET", path).is_err());
+        }
+        for id in ["", " ", ".", ".."] {
+            assert!(matches!(
+                keys.create(&CreateOpenApiKeyRequest::new(id, "a"), &opt)
+                    .await,
+                Err(LarkError::IllegalParam(_))
+            ));
+            assert!(matches!(
+                keys.delete(APP, id, &opt).await,
+                Err(LarkError::IllegalParam(_))
+            ));
+            assert!(matches!(
+                keys.reset(id, KEY, &opt).await,
+                Err(LarkError::IllegalParam(_))
+            ));
+            assert!(matches!(
+                keys.enable(APP, id, &opt).await,
+                Err(LarkError::IllegalParam(_))
+            ));
+        }
+        assert!(
+            keys.create(&CreateOpenApiKeyRequest::new(APP, "  "), &opt)
+                .await
+                .is_err()
+        );
+        assert!(
+            keys.update(&UpdateOpenApiKeyRequest::new(APP, KEY), &opt)
+                .await
+                .is_err()
+        );
+        assert!(
+            keys.update(
+                &UpdateOpenApiKeyRequest::new(APP, KEY)
+                    .name(" ")
+                    .allow_preview(false),
+                &opt
+            )
+            .await
+            .is_err()
+        );
+        assert!(requests.lock().unwrap().is_empty());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn every_key_method_requires_user_json_without_authorization_overrides() {
+        let (addr, server, requests) = mock_server_with_requests(vec![success(json!({}))]).await;
+        let sdk = client(addr);
+        let mut headers = http::HeaderMap::new();
+        headers.insert("Authorization", "Bearer override".parse().unwrap());
+        let overridden = LarkClient::builder("app", "secret")
+            .base_url(format!("http://{addr}"))
+            .default_headers(headers.clone())
+            .build()
+            .unwrap();
+        for (sdk, opt) in [
+            (&sdk, RequestOption::default()),
+            (
+                &sdk,
+                RequestOption {
+                    tenant_access_token: Some("tenant".into()),
+                    ..Default::default()
+                },
+            ),
+            (
+                &sdk,
+                RequestOption {
+                    user_access_token: Some(" ".into()),
+                    ..user_option()
+                },
+            ),
+            (
+                &sdk,
+                RequestOption {
+                    file_download: true,
+                    ..user_option()
+                },
+            ),
+            (
+                &sdk,
+                RequestOption {
+                    headers: Some(headers),
+                    ..user_option()
+                },
+            ),
+            (&overridden, user_option()),
+        ] {
+            let keys = sdk.spark().openapi_key;
+            for error in [
+                keys.list(&ListOpenApiKeysQuery::new(APP), &opt)
+                    .await
+                    .unwrap_err(),
+                keys.get(APP, KEY, &opt).await.unwrap_err(),
+                keys.create(&CreateOpenApiKeyRequest::new(APP, "name"), &opt)
+                    .await
+                    .unwrap_err(),
+                keys.update(&UpdateOpenApiKeyRequest::new(APP, KEY).name("name"), &opt)
+                    .await
+                    .unwrap_err(),
+                keys.enable(APP, KEY, &opt).await.unwrap_err(),
+                keys.disable(APP, KEY, &opt).await.unwrap_err(),
+                keys.reset(APP, KEY, &opt).await.unwrap_err(),
+                keys.delete(APP, KEY, &opt).await.unwrap_err(),
+            ] {
+                assert!(matches!(error, LarkError::IllegalParam(_)));
+            }
+        }
+        assert!(requests.lock().unwrap().is_empty());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn issuance_rejects_missing_or_invalid_credentials_without_echoing_data() {
+        let (addr, server, requests) = mock_server_with_requests(vec![
+            success(json!({"api_key":RAW_KEY})),
+            success(json!({"api_key_id":"k","info":{"api_key":" "}})),
+            success(json!({"info":{"api_key":{"bad":RAW_KEY}}})),
+            success(json!({"api_key_id":"k"})),
+            success(json!({"api_key":RAW_KEY})),
+        ])
+        .await;
+        let sdk = client(addr);
+        let keys = sdk.spark().openapi_key;
+        let opt = user_option();
+        let issue = CreateOpenApiKeyRequest::new(APP, "name");
+        for error in [
+            keys.create(&issue, &opt).await.unwrap_err(),
+            keys.create(&issue, &opt).await.unwrap_err(),
+            keys.reset(APP, KEY, &opt).await.unwrap_err(),
+            keys.reset(APP, KEY, &opt).await.unwrap_err(),
+            keys.disable(APP, KEY, &opt).await.unwrap_err(),
+        ] {
+            assert!(matches!(error, LarkError::Http(_)));
+            assert!(!format!("{error:?} {error}").contains(RAW_KEY));
+        }
+        assert_eq!(requests.lock().unwrap().len(), 5);
+        check_logs(addr, 5);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn writes_never_replay_or_echo_rejected_credentials() {
+        let failures = [
+            http_response_with_headers(
+                504,
+                "X-Request-Id: safe-timeout\r\n",
+                &json!({"code":50401,"msg":RAW_KEY}).to_string(),
+            ),
+            http_response_with_headers(307, "Location: /redirected\r\n", ""),
+            http_response(
+                200,
+                &json!({"code":99991663,"msg":RAW_KEY,"error":{"log_id":"safe-id"}}).to_string(),
+            ),
+        ];
+        let (addr, server, requests) =
+            mock_server_with_requests(failures.into_iter().cycle().take(18).collect()).await;
+        integration_logs();
+        let sdk = LarkClient::builder("app", "secret")
+            .base_url(format!("http://{addr}/gateway"))
+            .max_retries(2)
+            .log_req_at_debug()
+            .build()
+            .unwrap();
+        let keys = sdk.spark().openapi_key;
+        let opt = user_option();
+        let create = CreateOpenApiKeyRequest::new(APP, "private-name");
+        let update = UpdateOpenApiKeyRequest::new(APP, KEY).name("private-name");
+        for operation in 0..6 {
+            for failure in 0..3 {
+                let error = match operation {
+                    0 => keys.create(&create, &opt).await.unwrap_err(),
+                    1 => keys.reset(APP, KEY, &opt).await.unwrap_err(),
+                    2 => keys.update(&update, &opt).await.unwrap_err(),
+                    3 => keys.enable(APP, KEY, &opt).await.unwrap_err(),
+                    4 => keys.disable(APP, KEY, &opt).await.unwrap_err(),
+                    _ => keys.delete(APP, KEY, &opt).await.unwrap_err(),
+                };
+                assert_eq!(requests.lock().unwrap().len(), operation * 3 + failure + 1);
+                let text = format!("{error:?} {error}");
+                assert!(!text.contains(RAW_KEY) && !text.contains("private-"));
+                match failure {
+                    0 => assert!(
+                        matches!(error, LarkError::ServerTimeout(msg) if msg.contains("safe-timeout") && msg.contains("50401"))
+                    ),
+                    1 => assert!(
+                        matches!(error, LarkError::Http(aioduct::Error::Status(code)) if code == 307)
+                    ),
+                    _ => {
+                        let LarkError::Api(e) = error else {
+                            panic!("expected token rejection")
+                        };
+                        assert_eq!(e.code, 99991663);
+                        assert_eq!(e.error.unwrap().log_id.as_deref(), Some("safe-id"));
+                    }
+                }
+            }
+        }
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn raw_key_routes_redact_identifiers_body_and_errors_but_leave_neighbors_alone() {
+        let rejection = http_response(
+            200,
+            &json!({"code":40301,"msg":RAW_KEY,"error":{"log_id":"safe-id"}}).to_string(),
+        );
+        let mut responses = vec![rejection; 4];
+        responses.push(http_response(200, r#"{"code":42,"msg":"ordinary error"}"#));
+        let (addr, server, requests) = mock_server_with_requests(responses).await;
+        let sdk = client(addr);
+        for (method, route) in [
+            (http::Method::POST, "private-app/./oapi_apikeys"),
+            (http::Method::PATCH, "private-app/oapi_apikeys/private-id"),
+            (http::Method::DELETE, "private-app/oapi_apikeys/private-id/"),
+            (
+                http::Method::POST,
+                "private-app/oapi_apikeys/open-apis/extra/%2e%2e/refresh",
+            ),
+        ] {
+            let mut req = ApiReq::new(method, format!("/open-apis/spark/v1/apps/{route}"));
+            if req.http_method == http::Method::PATCH {
+                req.body = Some(ReqBody::json(&json!({"name":"private-name"})).unwrap());
+            }
+            let error = sdk
+                .raw_request_typed_with_token::<serde_json::Value>(
+                    req,
+                    AccessTokenType::User,
+                    &user_option(),
+                )
+                .await
+                .unwrap_err();
+            assert!(!format!("{error:?} {error}").contains(RAW_KEY));
+            let LarkError::Api(e) = error else {
+                panic!("expected rejection")
+            };
+            assert_eq!(e.code, 40301);
+            assert_eq!(e.error.unwrap().log_id.as_deref(), Some("safe-id"));
+        }
+        let neighbor = ApiReq::new(
+            http::Method::POST,
+            "/open-apis/spark/v1/apps/neighbor/oapi_apikeys_history",
+        );
+        let error = sdk
+            .raw_request_typed_with_token::<serde_json::Value>(
+                neighbor,
+                AccessTokenType::User,
+                &user_option(),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(error,LarkError::Api(e) if e.msg == "ordinary error"));
+        assert_eq!(requests.lock().unwrap().len(), 5);
+        let logs = integration_logs().0.lock().unwrap();
+        let text = String::from_utf8_lossy(&logs);
+        assert!(text.contains("/neighbor/oapi_apikeys_history"));
+        assert!(!text.contains("private-") && !text.contains(RAW_KEY));
+        server.abort();
+    }
 }

@@ -1,16 +1,19 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::require_app_user;
 use super::sensitive_response::{decode_response, invalid_response, required_segment};
 use crate::config::Config;
 use crate::constants::AccessTokenType;
 use crate::error::LarkError;
 use crate::req::RequestOption;
-use crate::service::common::RestRequest;
+use crate::service::common::{RestRequest, validate_user_json};
 use crate::transport::SensitiveResource;
 
-const RESOURCE: SensitiveResource = SensitiveResource::OpenApiKey;
+mod write;
+pub use write::{
+    CreateOpenApiKeyRequest, IssuedOpenApiKey, OpenApiKeyRoute, OpenApiKeyScope,
+    UpdateOpenApiKeyRequest,
+};
 
 /// One page of Spark OpenAPI keys. Omitted paging fields use server defaults.
 #[derive(Debug, Clone, Copy)]
@@ -53,7 +56,7 @@ pub struct OpenApiKeyInfo {
     pub key_preview: String,
 }
 
-/// Read OpenAPI key metadata for a Spark app.
+/// Read and manage OpenAPI keys for a Spark app.
 pub struct OpenApiKeyResource<'a> {
     pub(super) config: &'a Config,
 }
@@ -65,7 +68,7 @@ impl OpenApiKeyResource<'_> {
         query: &ListOpenApiKeysQuery<'_>,
         option: &RequestOption,
     ) -> Result<Vec<OpenApiKeyInfo>, LarkError> {
-        require_app_user(option)?;
+        validate_user_json(self.config, option)?;
         let response = RestRequest::new(
             self.config,
             http::Method::GET,
@@ -73,13 +76,13 @@ impl OpenApiKeyResource<'_> {
             vec![AccessTokenType::User],
             option,
         )
-        .sensitive(RESOURCE)
         .path_param("app_id", required_segment("app_id", query.app_id)?)
         .query("limit", query.limit)
         .query("offset", query.offset)
         .send_raw()
         .await?;
-        let data: Option<ListKeyData> = decode_response(RESOURCE, &response)?;
+        let data: Option<ListKeyData> =
+            decode_response(SensitiveResource::OpenApiKeyList, &response)?;
         let infos = data.and_then(|data| data.infos).unwrap_or_default();
         Ok(infos.into_iter().map(OpenApiKeyInfo::from).collect())
     }
@@ -91,7 +94,7 @@ impl OpenApiKeyResource<'_> {
         key_id: &str,
         option: &RequestOption,
     ) -> Result<OpenApiKeyInfo, LarkError> {
-        require_app_user(option)?;
+        validate_user_json(self.config, option)?;
         let response = RestRequest::new(
             self.config,
             http::Method::GET,
@@ -99,16 +102,20 @@ impl OpenApiKeyResource<'_> {
             vec![AccessTokenType::User],
             option,
         )
-        .sensitive(RESOURCE)
         .path_param("app_id", required_segment("app_id", app_id)?)
         .path_param("key_id", required_segment("key_id", key_id)?)
         .send_raw()
         .await?;
-        let data: Option<GetKeyData> = decode_response(RESOURCE, &response)?;
-        data.and_then(|data| data.info)
-            .map(OpenApiKeyInfo::from)
-            .ok_or_else(|| invalid_response(RESOURCE, &response, "missing data.info"))
+        key_metadata(&response)
     }
+}
+
+fn key_metadata(response: &crate::resp::ApiResp) -> Result<OpenApiKeyInfo, LarkError> {
+    let resource = SensitiveResource::OpenApiKey;
+    let data: Option<GetKeyData> = decode_response(resource, response)?;
+    data.and_then(|data| data.info)
+        .map(OpenApiKeyInfo::from)
+        .ok_or_else(|| invalid_response(resource, response, "missing data.info"))
 }
 
 #[derive(Deserialize)]
