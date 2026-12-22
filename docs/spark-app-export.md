@@ -128,8 +128,8 @@ Contract source: official Lark CLI commit `32d19889`, in
 `shortcuts/apps/apps_db_quota_get.go` and `shortcuts/apps/db_common.go`.
 The endpoint was introduced in `75926f97`; `1a9f6378` made environment
 selection optional. Mock tests cover the wire contract, not live platform
-authorization or availability. No database migration, recovery, polling, or
-automatic environment policy is added.
+authorization or availability. For environment creation and recovery, see the
+[Spark database guide](spark-apps.md#create-a-development-database-and-preview-recovery).
 
 ## Spark app releases
 

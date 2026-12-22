@@ -53,6 +53,10 @@ pub(crate) enum SensitiveResource {
     DdlChanges,
     SparkCache,
     SparkCacheClear,
+    SparkDbDevInit,
+    SparkDbRecovery,
+    SparkDbRecoveryDiff,
+    SparkDbRecoveryApply,
     SparkTableExport,
     SparkTableImport,
     SparkRoleList,
@@ -387,6 +391,14 @@ impl SensitiveResource {
                     return Some(Self::SparkCache);
                 }
                 (&http::Method::POST, "cache/clear") => return Some(Self::SparkCacheClear),
+                (&http::Method::POST, "db_dev_init") => return Some(Self::SparkDbDevInit),
+                (&http::Method::POST, "db/env_recovery") => return Some(Self::SparkDbRecovery),
+                (&http::Method::GET, "db/env_recovery_diff_status") => {
+                    return Some(Self::SparkDbRecoveryDiff);
+                }
+                (&http::Method::GET, "db/env_recovery_apply_status") => {
+                    return Some(Self::SparkDbRecoveryApply);
+                }
                 (&http::Method::GET, "db/data_export") => return Some(Self::SparkTableExport),
                 (&http::Method::POST, "db/data_import") => return Some(Self::SparkTableImport),
                 _ => {}
@@ -758,6 +770,14 @@ impl SensitiveResource {
         match self {
             Self::SparkCache => Some("/open-apis/spark/v1/apps/:app_id/cache"),
             Self::SparkCacheClear => Some("/open-apis/spark/v1/apps/:app_id/cache/clear"),
+            Self::SparkDbDevInit => Some("/open-apis/spark/v1/apps/:app_id/db_dev_init"),
+            Self::SparkDbRecovery => Some("/open-apis/spark/v1/apps/:app_id/db/env_recovery"),
+            Self::SparkDbRecoveryDiff => {
+                Some("/open-apis/spark/v1/apps/:app_id/db/env_recovery_diff_status")
+            }
+            Self::SparkDbRecoveryApply => {
+                Some("/open-apis/spark/v1/apps/:app_id/db/env_recovery_apply_status")
+            }
             Self::SparkTableExport => Some("/open-apis/spark/v1/apps/:app_id/db/data_export"),
             Self::SparkTableImport => Some("/open-apis/spark/v1/apps/:app_id/db/data_import"),
             Self::SparkRoleList => Some("/open-apis/spark/v1/apps/:app_id/roles"),
@@ -891,6 +911,10 @@ impl SensitiveResource {
             Self::SqlCommands => "Spark SQL",
             Self::DdlChanges => "Spark DDL history",
             Self::SparkCache | Self::SparkCacheClear => "Spark runtime cache",
+            Self::SparkDbDevInit => "Spark database environment creation",
+            Self::SparkDbRecovery | Self::SparkDbRecoveryDiff | Self::SparkDbRecoveryApply => {
+                "Spark database recovery"
+            }
             Self::SparkTableExport => "Spark table export",
             Self::SparkTableImport => "Spark table import",
             Self::SparkEnvVarList | Self::SparkEnvVarSet | Self::SparkEnvVarDelete => {
@@ -916,6 +940,10 @@ impl SensitiveResource {
             Self::Collaborator
                 | Self::SparkCache
                 | Self::SparkCacheClear
+                | Self::SparkDbDevInit
+                | Self::SparkDbRecovery
+                | Self::SparkDbRecoveryDiff
+                | Self::SparkDbRecoveryApply
                 | Self::SparkTableImport
                 | Self::SparkRoleList
                 | Self::SparkRoleDetail
