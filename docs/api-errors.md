@@ -61,6 +61,7 @@ Drive quota details, file title updates, new comments, Mindnote node reads and e
 and [role and membership changes](spark-apps.md#manage-roles-and-membership),
 [Spark environment variable reads](spark-apps.md#list-environment-variables)
 and [writes](spark-apps.md#set-or-delete-environment-variables),
+[Spark database environment creation and recovery](spark-apps.md#create-a-development-database-and-preview-recovery),
 [Spark table exports and imports](spark-apps.md#export-and-import-table-data),
 [Spark runtime cache operations](spark-apps.md#read-and-invalidate-the-runtime-cache),
 [Spark runtime logs and traces](spark-apps.md#search-online-logs-and-traces),

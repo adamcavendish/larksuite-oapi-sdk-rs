@@ -17,6 +17,7 @@ mod automation;
 mod cache;
 mod collaborator;
 mod db_audit;
+mod db_recovery;
 mod ddl_changes;
 mod env_var;
 mod features;
@@ -35,6 +36,10 @@ pub use automation::*;
 pub use cache::{CacheResource, SparkCacheEntry, SparkCacheKey, SparkCacheRemoval};
 pub use collaborator::*;
 pub use db_audit::*;
+pub use db_recovery::{
+    DbDevEnvironment, DbRecoveryChange, DbRecoveryPreview, DbRecoveryPreviewStatus,
+    DbRecoveryRequest, DbRecoveryStatus,
+};
 pub use ddl_changes::*;
 pub use env_var::{
     DeleteEnvVarsResult, EnvVarResource, ListEnvVarsQuery, SetEnvVarResult, SparkEnvVar,

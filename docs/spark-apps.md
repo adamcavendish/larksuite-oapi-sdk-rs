@@ -722,6 +722,73 @@ readback confirms configuration state only.
 
 [Official CLI binding contract](https://github.com/larksuite/cli/pull/2943)
 
+## Create a development database and preview recovery
+
+Use `client.spark().app` with an explicit user token and `spark:app:write`,
+including for recovery previews. The SDK sends each submission once, without
+retries or redirects. Status reads follow the GET retry policy. Each read
+returns one snapshot. Callers decide when to poll and when to stop.
+
+### Create a development environment
+
+`create_db_dev_environment(app_id, sync_data, option)` **irreversibly splits**
+a single database into development and online databases. Pass `false` to
+skip copying online data or `true` to populate development with online rows.
+Only `sync_data` goes on the wire. This operation always creates development.
+A missing `data_synced` field means Spark did not report the copy result.
+
+### Preview a point-in-time restore
+
+Use a fixed RFC 3339 timestamp with an explicit offset and whole-second
+precision. The SDK normalizes it to UTC. Spark determines whether the point
+is still recoverable. The CLI describes a window of up to seven days,
+limited by the last migration.
+
+Choose an environment explicitly and use it for every call. If omitted,
+Spark chooses development for multi-environment apps and **online** for
+single-environment apps.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+use larksuite_oapi_sdk_rs::service::spark::{DbRecoveryRequest, SparkEnvironment};
+
+# async fn preview(client: &LarkClient, app_id: &str, user_token: String, target: &str) -> Result<(), LarkError> {
+let option = RequestOption { user_access_token: Some(user_token), ..Default::default() };
+let app = client.spark().app;
+let env = SparkEnvironment::Dev;
+let request = DbRecoveryRequest::new(app_id, target)?.env(env);
+let receipt = app.preview_db_recovery(&request, &option).await?;
+let preview = app.get_db_recovery_preview_status(
+    app_id, &receipt.preview_request_id, Some(env), &option,
+).await?;
+if preview.preview_status == "success" {
+    if let Some(changes) = &preview.changes {
+        println!("{} change entries", changes.len());
+    }
+}
+# Ok(())
+# }
+```
+
+The preview preserves separate schema and row changes for the same table,
+including zero counts. Missing estimates stay absent. A failed preview can
+include private details in `error_message`.
+
+### Apply a reviewed recovery point
+
+`apply_db_recovery(&request, &option)` **overwrites current data irreversibly**.
+Reuse the reviewed request. Spark accepts a timestamp and environment,
+without a preview ID. The SDK never applies a preview automatically.
+
+If the result is `no_changes`, stop. For a running restore, call
+`get_db_recovery_apply_status(app_id, Some(env), &option)` separately.
+This status belongs to the environment, so avoid concurrent restores.
+Inspect `status` for completion or failure and treat `error_message` as private.
+After a submission timeout, check the environment before submitting again.
+
+See the official CLI contracts for [environment creation](https://github.com/larksuite/cli/blob/7f640c3b/shortcuts/apps/apps_db_env_create.go)
+and [database recovery](https://github.com/larksuite/cli/blob/7f640c3b/shortcuts/apps/apps_db_recovery.go).
+
 ## Export and import table data
 
 Use `client.spark().app_table` with a user access token. Choose
