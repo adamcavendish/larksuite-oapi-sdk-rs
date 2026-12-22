@@ -222,8 +222,9 @@ and [the event example](examples/event_handler.rs).
 - [Spark app export](docs/spark-app-export.md): streaming source archives,
   storage files, quotas, and app release lifecycle operations.
 - [Spark apps](docs/spark-apps.md): server-side owner and app filters,
-  deletion, runtime logs and traces, [OpenAPI key management](docs/spark-apps.md#manage-openapi-keys), collaborator policy,
-  and Lark app bindings.
+  deletion, runtime logs and traces, [automation triggers](docs/spark-apps.md#manage-automation-triggers),
+  [OpenAPI key management](docs/spark-apps.md#manage-openapi-keys),
+  collaborator policy and Lark app bindings.
 - [Spark cloud sessions](docs/spark-sessions.md): user-token session creation,
   queue-aware status reads, chat cancellation, and paginated replies.
 - [Spark database migration](docs/spark-db-migration.md): explicit preview,

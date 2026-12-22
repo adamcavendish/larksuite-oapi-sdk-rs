@@ -59,6 +59,7 @@ Drive quota details, file title updates, new comments, Mindnote node reads and e
 [VC bot invitations and meeting termination](vc-bots.md#inviting-participants-and-ending-a-meeting),
 [Spark role reads](spark-apps.md#read-application-roles)
 and [role and membership changes](spark-apps.md#manage-roles-and-membership),
+[Spark automation triggers and webhook credentials](spark-apps.md#manage-automation-triggers),
 [Spark OpenAPI key reads and writes](spark-apps.md#manage-openapi-keys),
 [Spark environment variable reads](spark-apps.md#list-environment-variables)
 and [writes](spark-apps.md#set-or-delete-environment-variables),

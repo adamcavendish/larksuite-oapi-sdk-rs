@@ -551,6 +551,88 @@ The SDK omits these URLs from debug output and serialization.
 
 [Official CLI automation trigger contract](https://github.com/larksuite/cli/pull/1886)
 
+## Manage automation triggers
+
+Use `client.spark().automation` with an explicit user token and
+`spark:app:write`. Each write sends once without redirects or retries.
+All trigger operations, including reads, reject an `Authorization` override
+or file download mode. The SDK does not publish application code, invoke
+callbacks or enable a trigger as a follow-up to creation.
+
+### Create and update a configuration
+
+A trigger name must match the application's handler name. Names allow
+up to 100 characters and descriptions up to 50. Creation omits the status
+by default, so Spark creates a disabled trigger. Use `.enabled(true)`
+only when the handler is ready to run.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::service::spark::{
+    AutomationCondition, CreateAutomationTriggerRequest, UpdateAutomationTriggerRequest,
+};
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+
+# async fn configure(client: &LarkClient, app_id: &str, user_token: String) -> Result<(), LarkError> {
+let option = RequestOption { user_access_token: Some(user_token), ..Default::default() };
+let automation = client.spark().automation;
+let condition = AutomationCondition::cron("0 9 * * *", "Asia/Shanghai")?;
+let request = CreateAutomationTriggerRequest::new(app_id, "daily_report", condition);
+let created = automation.create(&request, &option).await?;
+let change = UpdateAutomationTriggerRequest::new(app_id, &created.name)
+    .description("Send the daily report");
+let updated = automation.update(&change, &option).await?;
+# let _ = updated;
+# Ok(())
+# }
+```
+
+Supply a single condition when creating a trigger. An update sends only
+the supplied description or condition, or both. Use the existing trigger
+type. Spark may return only a name, so use `get` for a full readback.
+
+| Condition | Inputs |
+| --- | --- |
+| `cron` | Five fields and an explicit IANA timezone. Use a single minute, two minutes exactly 30 apart, or `*/30`. Spark validates the other fields and timezone. |
+| `record_change` | Table name, `AutomationRecordEvent` and field IDs. An empty slice omits the field filter. |
+| `webhook` | IPv4 or IPv6 addresses or CIDR blocks. An empty slice allows all source IPs. |
+| `feishu_approval` | `AutomationApprovalEvent::Instance` or `Task`, one or more matching statuses and an optional approval code. Passing `None` matches every approval definition. |
+
+Use `enable(app_id, name, option)` or `disable(app_id, name, option)` to
+change only the trigger status. Both return Spark's `success` flag.
+Configuration success does not verify handler execution or event delivery.
+
+### Manage webhook credentials
+
+Bearer authentication is independent of trigger status. Enabling it
+issues a token. Store it securely before configuring senders.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::service::spark::IssuedWebhookToken;
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+
+# async fn secure(client: &LarkClient, app_id: &str, option: &RequestOption) -> Result<IssuedWebhookToken, LarkError> {
+let issued = client.spark().automation
+    .enable_webhook_token(app_id, "inbound", option).await?;
+# Ok(issued)
+# }
+```
+
+- `enable_webhook_token` and `reset_webhook_token` expose the bearer token
+  through `token()`. Rotation immediately invalidates the previous token.
+  Trigger reads cannot recover the token.
+- `disable_webhook_token` removes the bearer check. If the IP list is also
+  empty, anyone with the URL can send callbacks.
+- `reset_webhook_url` requires `AutomationWebhookEnvironment::Preview` or
+  `Runtime`. It invalidates the old URL for that environment and exposes
+  the replacement through `url()`.
+
+Debug output and serialization omit issued credentials. Successful raw
+responses can contain secrets. After a timeout, check the trigger state
+before deciding whether to rotate again.
+
+See the official CLI [condition builders](https://github.com/larksuite/cli/blob/7f640c3b/shortcuts/apps/automation_common.go)
+and [webhook operations](https://github.com/larksuite/cli/blob/7f640c3b/shortcuts/apps/apps_automation_webhook.go).
+
 ## Read OpenAPI key metadata
 
 Use `client.spark().openapi_key.list` and `.get` to read the keys of a Spark
