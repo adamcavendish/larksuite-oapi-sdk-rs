@@ -586,6 +586,71 @@ error codes and available diagnostic IDs with a fixed error summary.
 
 Contract source: [official CLI OpenAPI key reads](https://github.com/larksuite/cli/pull/1596).
 
+## Manage OpenAPI keys
+
+Use `client.spark().openapi_key` with a user token and `spark:app:write`.
+All key operations, including reads, reject an `Authorization` override
+or `file_download`. Writes are single attempts without redirects or
+automatic retries. Check the current key list after a timeout before
+deciding whether to submit another write.
+
+### Issue a scoped key
+
+Use method and path pairs from the application's `docs/openapi.json`.
+`OpenApiKeyScope::routes` sends `allow_all: false` and the supplied list.
+`OpenApiKeyScope::all()` explicitly grants every application route.
+Omitting the scope leaves the default to Spark. Set `allow_preview(false)`
+to deny preview access explicitly.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::service::spark::{
+    CreateOpenApiKeyRequest, IssuedOpenApiKey, OpenApiKeyRoute, OpenApiKeyScope,
+};
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+
+# async fn issue(client: &LarkClient, app_id: &str, user_token: String) -> Result<IssuedOpenApiKey, LarkError> {
+let option = RequestOption { user_access_token: Some(user_token), ..Default::default() };
+let routes = [OpenApiKeyRoute::new("GET", "/openapi/orders")?];
+let request = CreateOpenApiKeyRequest::new(app_id, "orders-reader")
+    .scope(OpenApiKeyScope::routes(&routes))
+    .allow_preview(false);
+let issued = client.spark().openapi_key.create(&request, &option).await?;
+# Ok(issued)
+# }
+```
+
+Only `create` and `reset` return an `IssuedOpenApiKey`. Copy the secret
+from `issued.api_key()` directly into secure storage. The SDK never
+persists it. Debug output and serialization omit the secret. Subsequent
+`get` and `list` calls cannot recover it. Treat successful raw responses
+as sensitive.
+
+### Change permissions, rotate or revoke
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::service::spark::UpdateOpenApiKeyRequest;
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+
+# async fn restrict(client: &LarkClient, app_id: &str, key_id: &str, option: &RequestOption) -> Result<(), LarkError> {
+let change = UpdateOpenApiKeyRequest::new(app_id, key_id).allow_preview(false);
+let metadata = client.spark().openapi_key.update(&change, option).await?;
+# let _ = metadata;
+# Ok(())
+# }
+```
+
+- `update` sends only the supplied name, route scope and preview setting.
+  It requires at least one change and never sends a status.
+- `disable` suspends access and `enable` restores it. Both change only
+  the status. Like `update`, they return masked metadata.
+- `reset(app_id, key_id, option)` rotates the secret immediately, invalidating
+  the previous credential while preserving the key's configuration.
+- `delete(app_id, key_id, option)` permanently removes the key. Prefer
+  `disable` when access may need to be restored.
+
+See the [official CLI key management guide](https://github.com/larksuite/cli/blob/7f640c3ba298099fe0234e110da1b8eab00b5d79/skills/lark-apps/references/lark-apps-openapi-key.md)
+and [scope validation](https://github.com/larksuite/cli/blob/7f640c3ba298099fe0234e110da1b8eab00b5d79/shortcuts/apps/apps_openapi_key_common.go).
+
 ## Read app collaborators and policy
 
 Use `client.spark().collaborator.list` to read an app's direct collaborators

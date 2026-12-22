@@ -48,7 +48,9 @@ pub(crate) enum SensitiveResource {
     BaseRecords(&'static str),
     Collaborator,
     AutomationTrigger,
+    OpenApiKeyList,
     OpenApiKey,
+    OpenApiKeyRefresh,
     SqlCommands,
     DdlChanges,
     SparkCache,
@@ -402,6 +404,18 @@ impl SensitiveResource {
                 (&http::Method::GET, "db/data_export") => return Some(Self::SparkTableExport),
                 (&http::Method::POST, "db/data_import") => return Some(Self::SparkTableImport),
                 _ => {}
+            }
+            // Match the complete Spark prefix first. An app or key ID can
+            // itself be named "open-apis".
+            if operation == "oapi_apikeys" {
+                return Some(Self::OpenApiKeyList);
+            }
+            if let Some(item) = operation.strip_prefix("oapi_apikeys/") {
+                return Some(if item.ends_with("/refresh") {
+                    Self::OpenApiKeyRefresh
+                } else {
+                    Self::OpenApiKey
+                });
             }
             let mut parts = operation.split('/');
             if parts.next() == Some("roles") {
@@ -759,7 +773,6 @@ impl SensitiveResource {
         match route.split('/').next()? {
             "members" | "member-settings" => Some(Self::Collaborator),
             "triggers" => Some(Self::AutomationTrigger),
-            "oapi_apikeys" => Some(Self::OpenApiKey),
             "db" if route == "db/changelog_list" => Some(Self::DdlChanges),
             _ => None,
         }
@@ -768,6 +781,11 @@ impl SensitiveResource {
     /// Raw paths can contain literal IDs even when the typed route uses placeholders.
     pub(super) fn path_template(self) -> Option<&'static str> {
         match self {
+            Self::OpenApiKeyList => Some("/open-apis/spark/v1/apps/:app_id/oapi_apikeys"),
+            Self::OpenApiKey => Some("/open-apis/spark/v1/apps/:app_id/oapi_apikeys/:key_id"),
+            Self::OpenApiKeyRefresh => {
+                Some("/open-apis/spark/v1/apps/:app_id/oapi_apikeys/:key_id/refresh")
+            }
             Self::SparkCache => Some("/open-apis/spark/v1/apps/:app_id/cache"),
             Self::SparkCacheClear => Some("/open-apis/spark/v1/apps/:app_id/cache/clear"),
             Self::SparkDbDevInit => Some("/open-apis/spark/v1/apps/:app_id/db_dev_init"),
@@ -907,7 +925,9 @@ impl SensitiveResource {
             | Self::SparkRoleRemove
             | Self::SparkUserRoles => "Spark role",
             Self::AutomationTrigger => "Spark automation trigger",
-            Self::OpenApiKey => "Spark OpenAPI key",
+            Self::OpenApiKeyList | Self::OpenApiKey | Self::OpenApiKeyRefresh => {
+                "Spark OpenAPI key"
+            }
             Self::SqlCommands => "Spark SQL",
             Self::DdlChanges => "Spark DDL history",
             Self::SparkCache | Self::SparkCacheClear => "Spark runtime cache",
@@ -938,6 +958,9 @@ impl SensitiveResource {
         matches!(
             self,
             Self::Collaborator
+                | Self::OpenApiKeyList
+                | Self::OpenApiKey
+                | Self::OpenApiKeyRefresh
                 | Self::SparkCache
                 | Self::SparkCacheClear
                 | Self::SparkDbDevInit
@@ -994,18 +1017,23 @@ impl SensitiveResource {
     ) -> CodeError {
         let body_id = body_id.filter(|id| !id.trim().is_empty());
         // OpenAPI key token errors historically prefer the platform's log ID.
-        let id = if self == Self::OpenApiKey && super::is_token_invalid_error(code) {
+        let key_request = matches!(
+            self,
+            Self::OpenApiKeyList | Self::OpenApiKey | Self::OpenApiKeyRefresh
+        );
+        let id = if key_request && super::is_token_invalid_error(code) {
             body_id.or_else(|| response.diagnostic_id())
         } else {
             response.diagnostic_id().or(body_id)
         };
-        let msg = match self {
-            Self::OpenApiKey => format!("{} request rejected", self.name()),
-            _ => format!(
+        let msg = if key_request {
+            format!("{} request rejected", self.name())
+        } else {
+            format!(
                 "{} request rejected (HTTP {})",
                 self.name(),
                 response.status_code
-            ),
+            )
         };
         CodeError {
             code,
