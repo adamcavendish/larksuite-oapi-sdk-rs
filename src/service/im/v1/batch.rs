@@ -8,6 +8,10 @@ use crate::service::common::{RestRequest, validate_user_or_tenant_json};
 
 const MAX_BATCH_IDS: usize = 50;
 
+pub(super) fn valid_id(id: &str, prefix: &str) -> bool {
+    id.starts_with(prefix) && id.len() > prefix.len() && !id.contains(char::is_whitespace)
+}
+
 fn batch_ids(
     ids: impl IntoIterator<Item = impl Into<String>>,
     prefix: &str,
@@ -22,9 +26,7 @@ fn batch_ids(
             "expected between 1 and {MAX_BATCH_IDS} IDs"
         )));
     }
-    if ids.iter().any(|id| {
-        !id.starts_with(prefix) || id.len() == prefix.len() || id.contains(char::is_whitespace)
-    }) {
+    if ids.iter().any(|id| !valid_id(id, prefix)) {
         return Err(LarkError::IllegalParam(format!("expected a {prefix} ID")));
     }
     Ok(ids)

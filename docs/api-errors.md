@@ -38,6 +38,7 @@ HTTP debug logs omit request and response bodies for user approval submissions,
 event card searches and share links,
 [time suggestions, room searches and availability checks](events-and-channels.md#scheduling-meetings-and-checking-rooms),
 Contact user searches, [IM message lists and batch reads](im-chat-and-feed-groups.md#reading-messages-and-chats-in-batches),
+[IM message searches and reaction batches](im-chat-and-feed-groups.md#searching-messages),
 [IM chat member lists](im-chat-and-feed-groups.md#listing-users-and-bots-in-a-chat),
 [OKR comments](okr-comments.md), [personal flags](im-chat-and-feed-groups.md#personal-flags),
 [feed shortcuts](im-chat-and-feed-groups.md#feed-shortcuts), personal profile queries,
@@ -119,6 +120,10 @@ stops it with `LarkError::Api`, preserving the numeric code and available
 diagnostic ID. The callback and return value omit the token and server text.
 
 ## Source compatibility
+
+IM search pagination adds `LarkError::MissingPageToken` and
+`LarkError::RepeatedPageToken`. Exhaustive matches on `LarkError` need
+arms for both variants. Neither error includes the cursor.
 
 Adding the public `CodeErrorInfo::message` field requires callers using exhaustive
 struct literals to add `message: None` (or their diagnostic). Callers already

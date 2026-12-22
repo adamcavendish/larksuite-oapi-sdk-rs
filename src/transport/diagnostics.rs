@@ -654,6 +654,14 @@ impl SensitiveResource {
             "im/v1/messages/mget" if method == http::Method::GET => {
                 return Some(Self::ImRead("/open-apis/im/v1/messages/mget"));
             }
+            "im/v1/messages/search" if method == http::Method::POST => {
+                return Some(Self::ImRead("/open-apis/im/v1/messages/search"));
+            }
+            "im/v1/messages/reactions/batch_query" if method == http::Method::POST => {
+                return Some(Self::ImRead(
+                    "/open-apis/im/v1/messages/reactions/batch_query",
+                ));
+            }
             "im/v1/chats/batch_query" if method == http::Method::POST => {
                 return Some(Self::ImRead("/open-apis/im/v1/chats/batch_query"));
             }
