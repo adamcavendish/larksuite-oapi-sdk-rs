@@ -44,6 +44,10 @@ pub enum LarkError {
     #[error("token error: {0}")]
     Token(String),
 
+    /// The supplied Minutes view statistics have an invalid response shape.
+    #[error("invalid Minutes viewing statistics")]
+    InvalidMinuteStatistics,
+
     /// The server indicated another page without a continuation token.
     #[error("missing pagination cursor")]
     MissingPageToken,

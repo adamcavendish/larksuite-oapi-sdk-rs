@@ -276,6 +276,87 @@ before trying again to avoid duplicate transcription. Platform error
 `2091008` means the user has insufficient transcription quota. See
 [API errors](api-errors.md) for diagnostic and privacy details.
 
+## Reading a Minutes recording
+
+Pass a bare token from an upload, [search](#searching-minutes) or
+[meeting recording](vc-meetings.md#find-a-minutes-recording). Each read
+accepts a user or tenant token, uses normal read retries and runs only
+when called. If you disable the token cache and supply credentials
+manually, pass a user or tenant token in `RequestOption`. These JSON reads
+reject custom Authorization headers and file download mode before sending.
+
+`client.minutes().minutes.get(token, None, option)` requires
+`minutes:minutes.basic:read`. The [platform fields](https://github.com/larksuite/oapi-sdk-go/blob/e3861dc9810f9c7d766a1ec7d749caf8264c8fd1/service/minutes/v1/model.go#L149-L165)
+`data.minute`, `token` and `title` map to the existing Rust names
+`data.minutes`, `minutes_token` and `topic`. These Rust names also work
+when decoding older payloads and remain the serialized field names.
+`create_time` and `duration` are millisecond strings. An optional
+`note_id` lets you [look up the note](vc-meetings.md#read-the-selected-note)
+with `vc:note:read`.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+use larksuite_oapi_sdk_rs::service::vc::Note;
+
+async fn recording_note(
+    client: &LarkClient,
+    token: &str,
+    option: &RequestOption,
+) -> Result<Option<Note>, LarkError> {
+    let detail = client.minutes().minutes.get(token, None, option).await?;
+    let id = detail.data.and_then(|d| d.minutes).and_then(|m| m.note_id);
+    let Some(id) = id.filter(|id| !id.trim().is_empty()) else {
+        return Ok(None);
+    };
+    let response = client.vc().note().get(&id, None, option).await?;
+    Ok(response.data.and_then(|d| d.note))
+}
+```
+
+The media endpoint requires `minutes:minutes.media:export`. It returns
+a pre-signed `download_url`, which the SDK preserves without following it.
+Keep the complete URL private. If you fetch it separately, do not forward
+Lark authorization headers.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+
+async fn media_link(
+    client: &LarkClient,
+    token: &str,
+    option: &RequestOption,
+) -> Result<Option<String>, LarkError> {
+    let response = client.minutes().minute_media.get(token, option).await?;
+    Ok(response.data.and_then(|d| d.download_url)
+        .filter(|url| !url.trim().is_empty()))
+}
+```
+
+Use `minute_statistics.get` for viewing counts and the latest view time
+of each visitor. `typed_statistics()` parses the existing `statistics`
+JSON locally. Absent or null statistics return `Ok(None)`. An invalid
+shape returns `LarkError::InvalidMinuteStatistics`. The raw field remains
+available in both cases. Counts and Unix millisecond timestamps stay as
+strings. A missing visitor list differs from an empty list.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+use larksuite_oapi_sdk_rs::service::minutes::MinuteStatistics;
+
+async fn viewing_statistics(
+    client: &LarkClient,
+    token: &str,
+    option: &RequestOption,
+) -> Result<Option<MinuteStatistics>, LarkError> {
+    let response = client.minutes().minute_statistics
+        .get(token, Some("open_id"), option).await?;
+    match response.data {
+        Some(data) => data.typed_statistics(),
+        None => Ok(None),
+    }
+}
+```
+
 ## Download a Minutes transcript
 
 Use `client.minutes().transcript.download_by_query` with a bare minute token

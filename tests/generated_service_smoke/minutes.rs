@@ -1,27 +1,42 @@
-use super::prelude::*;
+use super::prelude::{
+    GetMinutesMinutesQuery, GetMinutesTranscriptQuery, GetPostQuery, ListMinutesParticipantQuery,
+    ListPostQuery, PageQuery, RequestOption, client_for, http_response, mock_server_with_requests,
+};
+use crate::common::check;
 
 // ── Minutes ──
 
 #[tokio::test]
 async fn minutes_get_by_query_smoke() {
-    let body = r#"{"code":0,"msg":"ok","data":{"minutes":{"minutes_token":"min-1","topic":"Weekly review"}}}"#;
+    let body = r#"{"code":0,"msg":"ok","data":{"minute":{"token":"min-1","title":"Weekly review","note_id":"note-1"}}}"#;
     let (addr, _handle, requests) = mock_server_with_requests(vec![http_response(200, body)]).await;
 
     let client = client_for(addr);
     let query = GetMinutesMinutesQuery::new("min-1").user_id_type("open_id");
+    let option = RequestOption {
+        tenant_access_token: Some("tenant".into()),
+        ..Default::default()
+    };
     let resp = client
         .minutes()
         .minutes
-        .get_by_query(&query, &RequestOption::default())
+        .get_by_query(&query, &option)
         .await
         .unwrap();
 
     assert!(resp.success());
     let minutes = resp.data.unwrap().minutes.unwrap();
     assert_eq!(minutes.topic.as_deref(), Some("Weekly review"));
-    let request = requests.lock().unwrap().join("\n");
-    assert!(request.contains("GET /open-apis/minutes/v1/minutes/min-1?"));
-    assert!(request.contains("user_id_type=open_id"));
+    assert_eq!(minutes.minutes_token.as_deref(), Some("min-1"));
+    assert_eq!(minutes.note_id.as_deref(), Some("note-1"));
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    check(
+        &requests[0],
+        "GET /open-apis/minutes/v1/minutes/min-1?user_id_type=open_id",
+        "tenant",
+        None,
+    );
 }
 
 #[tokio::test]
