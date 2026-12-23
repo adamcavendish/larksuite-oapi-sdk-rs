@@ -1,4 +1,4 @@
-use super::{MeetingResource, V1};
+use super::{MeetingResource, NoteResource, V1};
 use crate::config::Config;
 use crate::error::LarkError;
 use crate::req::RequestOption;
@@ -49,24 +49,12 @@ impl RecordingEvent {
     }
 }
 
-/// User subscriptions for generated meeting notes.
-pub struct NoteResource<'a> {
-    config: &'a Config,
-}
-
 /// User subscriptions for recording devices (`recording_bean`).
 pub struct RecordingResource<'a> {
     config: &'a Config,
 }
 
 impl<'a> V1<'a> {
-    /// Manage meeting note subscriptions.
-    pub fn note(&self) -> NoteResource<'a> {
-        NoteResource {
-            config: self.meeting.config,
-        }
-    }
-
     /// Manage device events independently of meeting recording controls.
     pub fn recording(&self) -> RecordingResource<'a> {
         RecordingResource {

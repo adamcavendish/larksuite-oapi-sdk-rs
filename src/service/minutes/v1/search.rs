@@ -1,6 +1,4 @@
 use serde::{Deserialize, Serialize};
-use time::OffsetDateTime;
-use time::format_description::well_known::Rfc3339;
 
 use super::MinutesResource;
 use crate::constants::AccessTokenType;
@@ -8,6 +6,9 @@ use crate::error::LarkError;
 use crate::req::RequestOption;
 use crate::service::common::{PageQuery, RestRequest, validate_user_or_tenant_json};
 use crate::service::search_cursor::SearchCursor;
+use crate::service::search_filter::{
+    TimeRange, validate_keyword, validate_open_ids, validate_page,
+};
 
 /// Search visible Minutes recordings by keyword, people or creation time.
 #[derive(Clone, Copy, Serialize)]
@@ -31,15 +32,7 @@ struct MinutesFilter<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     participant_ids: Option<&'a [&'a str]>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    create_time: Option<CreationTime<'a>>,
-}
-
-#[derive(Clone, Copy, Default, Serialize)]
-struct CreationTime<'a> {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    start_time: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    end_time: Option<&'a str>,
+    create_time: Option<TimeRange<'a>>,
 }
 
 impl Default for SearchMinutesQuery<'_> {
@@ -129,55 +122,22 @@ impl<'a> SearchMinutesQuery<'a> {
                 "expected a Minutes keyword or filter".into(),
             ));
         }
-        if self
-            .query
-            .is_some_and(|s| s.trim().is_empty() || s.chars().count() > 50)
-        {
-            return Err(LarkError::IllegalParam(
-                "expected a nonblank query of up to 50 characters".into(),
-            ));
-        }
+        validate_keyword(self.query)?;
         if self.sorter.trim().is_empty() || self.user_id_type.is_some_and(|s| s.trim().is_empty()) {
             return Err(LarkError::IllegalParam(
                 "blank sorter or user_id_type".into(),
             ));
         }
-        if self.page.page_size.is_some_and(|n| !(1..=30).contains(&n)) {
-            return Err(LarkError::IllegalParam("page_size must be 1–30".into()));
-        }
-        if self.page.page_token.is_some_and(str::is_empty) {
-            return Err(LarkError::IllegalParam("empty page_token".into()));
-        }
+        validate_page(self.page)?;
         let filter = self.filter.unwrap_or_default();
         for ids in [filter.owner_ids, filter.participant_ids]
             .into_iter()
             .flatten()
         {
-            if ids.is_empty()
-                || ids.iter().any(|id| {
-                    !id.starts_with("ou_") || id.len() == 3 || id.contains(char::is_whitespace)
-                })
-            {
-                return Err(LarkError::IllegalParam(
-                    "expected a nonempty list of open IDs".into(),
-                ));
-            }
+            validate_open_ids(ids)?;
         }
         if let Some(range) = filter.create_time {
-            let parse = |value: &str| {
-                OffsetDateTime::parse(value, &Rfc3339).map_err(|_| {
-                    LarkError::IllegalParam("expected an RFC 3339 creation time with offset".into())
-                })
-            };
-            let start = range.start_time.map(parse).transpose()?;
-            let end = range.end_time.map(parse).transpose()?;
-            if let (Some(start), Some(end)) = (start, end)
-                && start > end
-            {
-                return Err(LarkError::IllegalParam(
-                    "start_time must not follow end_time".into(),
-                ));
-            }
+            range.validate("creation time")?;
         }
         Ok(())
     }

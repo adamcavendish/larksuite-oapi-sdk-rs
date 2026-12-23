@@ -89,6 +89,8 @@ examples, features, and coverage.
 - [Base v3 field extensions and record share links](base-v3-field-extensions.md)
   covers extension configuration, cell updates, and partial batch share-link
   results.
+- [Meeting search, notes and transcripts](vc-meetings.md) covers finding
+  meetings, checking document availability and reading unified transcripts.
 - [VC meeting bots](vc-bots.md) covers event queries, joining and leaving meetings,
   messages, countdowns, active meetings, invitations and ending a meeting as host.
 - [Unified KMS](unified-kms.md) covers tenant-scoped autonomous-key lifecycle,

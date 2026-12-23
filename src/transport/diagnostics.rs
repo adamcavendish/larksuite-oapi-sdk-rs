@@ -37,6 +37,7 @@ pub(crate) enum SensitiveResource {
     MinutesTranscript,
     MinutesSpeakers,
     VcExport,
+    VcRead(&'static str),
     AcsAccessPhoto,
     AcsUserFace,
     CorehrFile,
@@ -616,6 +617,19 @@ impl SensitiveResource {
             if matches_id("/open-apis/wiki/v2/tasks/", "") {
                 return Some(Self::WikiTask);
             }
+            if matches_id("/open-apis/vc/v1/meetings/", "")
+                && !resource_path.ends_with("/meetings/list_by_no")
+            {
+                return Some(Self::VcRead("/open-apis/vc/v1/meetings/:meeting_id"));
+            }
+            if matches_id("/open-apis/vc/v1/notes/", "") {
+                return Some(Self::VcRead("/open-apis/vc/v1/notes/:note_id"));
+            }
+            if matches_id("/open-apis/vc/v1/notes/", "/unified_note_transcript") {
+                return Some(Self::VcRead(
+                    "/open-apis/vc/v1/notes/:note_id/unified_note_transcript",
+                ));
+            }
             if resource_path.ends_with("/open-apis/vc/v1/exports/download") {
                 return Some(Self::VcExport);
             }
@@ -751,6 +765,9 @@ impl SensitiveResource {
             }
             "minutes/v1/minutes/upload" if method == http::Method::POST => {
                 return Some(Self::MinutesUpload);
+            }
+            "vc/v1/meetings/search" if method == http::Method::POST => {
+                return Some(Self::VcRead("/open-apis/vc/v1/meetings/search"));
             }
             "vc/v1/bots/invite" if method == http::Method::POST => {
                 return Some(Self::VcBotControl("/open-apis/vc/v1/bots/invite"));
@@ -902,6 +919,7 @@ impl SensitiveResource {
             | Self::MinutesEdit(template)
             | Self::ImRead(template)
             | Self::ImFeed(template)
+            | Self::VcRead(template)
             | Self::VcBotControl(template)
             | Self::OkrComment(template)
             | Self::BaseSchema(template)
@@ -948,6 +966,7 @@ impl SensitiveResource {
             Self::MinutesEdit(_) => "Minutes edit",
             Self::WhiteboardExport => "Whiteboard export",
             Self::TaskAgent => "Task agent",
+            Self::VcRead(_) => "VC meeting or note",
             Self::VcBotControl(_) => "VC bot meeting control",
             Self::BaseSchema(_) => "Base schema",
             Self::BaseRecords(_) => "Base records",
@@ -1013,6 +1032,7 @@ impl SensitiveResource {
                 | Self::SparkRoleRemove
                 | Self::SparkUserRoles
                 | Self::ImRead(_)
+                | Self::VcRead(_)
                 | Self::VcBotControl(_)
                 | Self::OkrComment(_)
                 | Self::DrivePermissionApply

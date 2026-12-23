@@ -61,6 +61,9 @@ mod guide_doctests {
     #[doc = include_str!("../docs/vc-bots.md")]
     mod vc_bots {}
 
+    #[doc = include_str!("../docs/vc-meetings.md")]
+    mod vc_meetings {}
+
     #[cfg(feature = "ws")]
     #[doc = include_str!("../docs/tutorial-build-a-feishu-bot.md")]
     mod bot_tutorial {}

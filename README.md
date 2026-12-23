@@ -130,6 +130,7 @@ requests connect directly. WebSocket connections use their separate connector.
 | Build a first Lark / Feishu bot | [Tutorial: build a Lark / Feishu bot](docs/tutorial-build-a-feishu-bot.md) |
 | Call a typed REST endpoint | [`examples/send_message.rs`](examples/send_message.rs) or [generated examples](examples/README.md) |
 | Call an uncovered endpoint | [`examples/raw_api.rs`](examples/raw_api.rs) |
+| Find meetings and read notes | [Meeting search, notes and transcripts](docs/vc-meetings.md) |
 | Control VC meeting bots | [VC meeting bots](docs/vc-bots.md) |
 | Filter or delete Spark apps | [Spark apps](docs/spark-apps.md) |
 | List Spark environment variables | [Spark environment variables](docs/spark-apps.md#list-environment-variables) |
