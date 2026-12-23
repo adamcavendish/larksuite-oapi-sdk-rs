@@ -28,6 +28,7 @@ pub mod docx;
 pub mod drive;
 pub mod ehr;
 pub mod event;
+mod event_subscription;
 pub mod ext;
 pub mod face_detection;
 pub mod go_compatibility;

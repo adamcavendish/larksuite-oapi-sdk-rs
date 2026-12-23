@@ -10,7 +10,10 @@ use crate::service::common::{
 use crate::transport::SensitiveResource;
 
 mod bot_controls;
+mod subscriptions;
 pub use bot_controls::{BotInvite, BotInviteData, BotInviteResp, BotInviteResult};
+
+pub use subscriptions::{NoteResource, ParticipantMeetingEvent, RecordingEvent, RecordingResource};
 
 // ── Domain types ──
 

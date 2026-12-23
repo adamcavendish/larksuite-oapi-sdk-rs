@@ -8,6 +8,7 @@ use larksuite_oapi_sdk_rs::service::minutes::{
     GetTranscriptQuery, RequestedPermission, SearchMinutesQuery, TodoOperation,
     UploadMinutesRespData, WordReplacement,
 };
+use larksuite_oapi_sdk_rs::service::vc::{ParticipantMeetingEvent, RecordingEvent};
 use larksuite_oapi_sdk_rs::{
     AccessTokenType, ApiReq, LarkClient, LarkError, ReqBody, RequestOption,
 };
@@ -102,6 +103,38 @@ async fn assert_user_operations_rejected(sdk: &LarkClient, option: &RequestOptio
     let minutes = sdk.minutes().minutes;
     let transcript = sdk.minutes().transcript;
     for err in [
+        minutes.subscribe_generated(option).await.unwrap_err(),
+        minutes.unsubscribe_generated(option).await.unwrap_err(),
+        sdk.vc()
+            .note()
+            .subscribe_generated(option)
+            .await
+            .unwrap_err(),
+        sdk.vc()
+            .note()
+            .unsubscribe_generated(option)
+            .await
+            .unwrap_err(),
+        sdk.vc()
+            .meeting
+            .subscribe(ParticipantMeetingEvent::Joined, option)
+            .await
+            .unwrap_err(),
+        sdk.vc()
+            .meeting
+            .unsubscribe(ParticipantMeetingEvent::Joined, option)
+            .await
+            .unwrap_err(),
+        sdk.vc()
+            .recording()
+            .subscribe(RecordingEvent::Started, option)
+            .await
+            .unwrap_err(),
+        sdk.vc()
+            .recording()
+            .unsubscribe(RecordingEvent::Started, option)
+            .await
+            .unwrap_err(),
         transcript
             .list_speakers("obcn123", option)
             .await
@@ -1826,5 +1859,108 @@ async fn search_redacts_typed_raw_and_compatibility_diagnostics() {
     let logs = String::from_utf8_lossy(&captured);
     assert!(logs.contains("/open-apis/minutes/v1/minutes/search"));
     assert!(!logs.contains("private-"));
+    server.abort();
+}
+
+#[tokio::test]
+async fn subscriptions_pair_each_user_event_with_its_own_resource() {
+    let responses = (0..8)
+        .flat_map(|_| {
+            [
+                http_response(200, r#"{"code":0,"msg":"success"}"#),
+                success(json!({})),
+            ]
+        })
+        .collect();
+    let (addr, server, requests) = mock_server_with_requests(responses).await;
+    let sdk = client(addr);
+    let minutes = sdk.minutes().minutes;
+    let vc = sdk.vc();
+    let option = user();
+    assert!(
+        minutes
+            .subscribe_generated(&option)
+            .await
+            .unwrap()
+            .success()
+    );
+    minutes.unsubscribe_generated(&option).await.unwrap();
+    vc.note().subscribe_generated(&option).await.unwrap();
+    vc.note().unsubscribe_generated(&option).await.unwrap();
+    for event in [
+        ParticipantMeetingEvent::Started,
+        ParticipantMeetingEvent::Joined,
+        ParticipantMeetingEvent::Ended,
+    ] {
+        vc.meeting.subscribe(event, &option).await.unwrap();
+        vc.meeting.unsubscribe(event, &option).await.unwrap();
+    }
+    for event in [
+        RecordingEvent::Started,
+        RecordingEvent::TranscriptGenerated,
+        RecordingEvent::Ended,
+    ] {
+        vc.recording().subscribe(event, &option).await.unwrap();
+        vc.recording().unsubscribe(event, &option).await.unwrap();
+    }
+    let expected = [
+        ("minutes/v1/minutes", "minutes.minute.generated_v1"),
+        ("vc/v1/notes", "vc.note.generated_v1"),
+        (
+            "vc/v1/meetings",
+            "vc.meeting.participant_meeting_started_v1",
+        ),
+        ("vc/v1/meetings", "vc.meeting.participant_meeting_joined_v1"),
+        ("vc/v1/meetings", "vc.meeting.participant_meeting_ended_v1"),
+        ("vc/v1/recordings", "vc.recording.recording_started_v1"),
+        (
+            "vc/v1/recordings",
+            "vc.recording.recording_transcript_generated_v1",
+        ),
+        ("vc/v1/recordings", "vc.recording.recording_ended_v1"),
+    ];
+    let requests = requests.lock().unwrap();
+    let (pairs, remainder) = requests.as_chunks::<2>();
+    assert_eq!(pairs.len(), expected.len());
+    assert!(remainder.is_empty());
+    for ((path, key), pair) in expected.into_iter().zip(pairs) {
+        for (request, action) in pair.iter().zip(["subscription", "unsubscription"]) {
+            check(
+                request,
+                &format!("POST /open-apis/{path}/{action}"),
+                "user",
+                Some(json!({"event_type": key})),
+            );
+            assert!(request.contains("content-type: application/json"));
+        }
+    }
+    server.abort();
+}
+
+#[tokio::test]
+async fn subscription_failures_never_replay_or_trigger_a_compensating_write() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        http_response(504, ""),
+        http_response_with_headers(307, "Location: /unexpected-replay\r\n", ""),
+        http_response(200, r#"{"code":99991663,"msg":"expired"}"#),
+        http_response(200, r#"{"code":12345,"msg":"denied","data":false}"#),
+    ])
+    .await;
+    let sdk = client(addr);
+    let option = user();
+    assert!(matches!(
+        sdk.minutes().minutes.subscribe_generated(&option).await,
+        Err(LarkError::ServerTimeout(_))
+    ));
+    assert!(
+        matches!(sdk.vc().note().unsubscribe_generated(&option).await, Err(LarkError::Http(aioduct::Error::Status(code))) if code == 307)
+    );
+    assert!(
+        matches!(sdk.vc().meeting.subscribe(ParticipantMeetingEvent::Ended, &option).await, Err(LarkError::Api(err)) if err.code == 99991663)
+    );
+    assert!(
+        matches!(sdk.vc().recording().unsubscribe(RecordingEvent::Ended, &option).await, Err(LarkError::Api(err)) if err.code == 12345)
+    );
+    assert_eq!(requests.lock().unwrap().len(), 4);
     server.abort();
 }

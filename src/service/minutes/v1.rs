@@ -8,6 +8,7 @@ use crate::service::common::{
     DownloadResp, EmptyResp, PageQuery, RestRequest, is_unsafe_token_char, validate_path_id,
     validate_user_json, validate_user_or_tenant, validate_user_or_tenant_json,
 };
+use crate::service::event_subscription::change_subscription;
 use crate::transport::SensitiveResource;
 
 mod artifacts;
@@ -330,6 +331,40 @@ fn validate_minute_token(minute_token: &str) -> Result<(), LarkError> {
 }
 
 impl<'a> MinutesResource<'a> {
+    /// Subscribe the current user to Minutes generation events.
+    ///
+    /// Requires a user token and `minutes:minutes.basic:read`.
+    /// Sends one request without retries or redirects.
+    pub async fn subscribe_generated(
+        &self,
+        option: &RequestOption,
+    ) -> Result<EmptyResp, LarkError> {
+        change_subscription(
+            self.config,
+            "/open-apis/minutes/v1/minutes/subscription",
+            "minutes.minute.generated_v1",
+            option,
+        )
+        .await
+    }
+
+    /// Unsubscribe the current user from Minutes generation events.
+    ///
+    /// Requires a user token and `minutes:minutes.basic:read`.
+    /// Sends one request without retries or redirects.
+    pub async fn unsubscribe_generated(
+        &self,
+        option: &RequestOption,
+    ) -> Result<EmptyResp, LarkError> {
+        change_subscription(
+            self.config,
+            "/open-apis/minutes/v1/minutes/unsubscription",
+            "minutes.minute.generated_v1",
+            option,
+        )
+        .await
+    }
+
     /// Ask the owner for access to a single Minutes recording.
     ///
     /// Supply a bare minute token and a user or tenant access token with
