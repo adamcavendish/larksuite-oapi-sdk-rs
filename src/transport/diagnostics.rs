@@ -32,6 +32,7 @@ pub(crate) enum SensitiveResource {
     DriveSecureLabel(&'static str),
     MindnoteNodes,
     MinutesUpload,
+    MinutesSearch,
     MinutesArtifacts,
     MinutesTranscript,
     MinutesSpeakers,
@@ -745,6 +746,9 @@ impl SensitiveResource {
                 return Some(Self::ContactUserSearch);
             }
             "profile/v2/user_profiles/batch_query" => return Some(Self::UserProfiles),
+            "minutes/v1/minutes/search" if method == http::Method::POST => {
+                return Some(Self::MinutesSearch);
+            }
             "minutes/v1/minutes/upload" if method == http::Method::POST => {
                 return Some(Self::MinutesUpload);
             }
@@ -868,6 +872,7 @@ impl SensitiveResource {
             }
             Self::DriveQuota => Some("/open-apis/drive/v2/quota_details/:quota_detail_id"),
             Self::MindnoteNodes => Some("/open-apis/mindnote/v1/mindnotes/:mindnote_id/nodes"),
+            Self::MinutesSearch => Some("/open-apis/minutes/v1/minutes/search"),
             Self::MinutesUpload => Some("/open-apis/minutes/v1/minutes/upload"),
             Self::VcExport => Some("/open-apis/vc/v1/exports/download"),
             Self::AcsAccessPhoto => {
@@ -930,6 +935,7 @@ impl SensitiveResource {
             Self::DriveSecureLabel(_) => "Drive secure label",
             Self::MindnoteNodes => "Mindnote nodes",
             Self::MinutesUpload => "Minutes upload",
+            Self::MinutesSearch => "Minutes search",
             Self::VcExport => "VC export",
             Self::AcsAccessPhoto => "ACS access photo",
             Self::AcsUserFace => "ACS user face",
@@ -1015,6 +1021,7 @@ impl SensitiveResource {
                 | Self::DrivePreview(_)
                 | Self::DriveVersionWrite(_)
                 | Self::MinutesUpload
+                | Self::MinutesSearch
                 | Self::CorehrSignatureFile
                 | Self::MinutesPermissionApply
                 | Self::MinutesEdit(_)

@@ -6,7 +6,7 @@ use crate::constants::AccessTokenType;
 use crate::error::LarkError;
 use crate::req::RequestOption;
 use crate::service::common::{PageQuery, RestRequest, validate_user_or_tenant_json};
-use crate::service::im::search_cursor::{SearchCursor, continuation};
+use crate::service::search_cursor::{SearchCursor, continuation};
 
 /// Keyword, filters and pagination for IM v1 message search.
 #[derive(Clone, Copy, Serialize)]
