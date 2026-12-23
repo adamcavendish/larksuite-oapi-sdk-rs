@@ -43,6 +43,7 @@ pub(crate) enum SensitiveResource {
     CorehrFile,
     CorehrSignatureFile,
     MinutesPermissionApply,
+    MinutesRead(&'static str),
     MinutesEdit(&'static str),
     WhiteboardExport,
     TaskAgent,
@@ -622,6 +623,11 @@ impl SensitiveResource {
             {
                 return Some(Self::VcRead("/open-apis/vc/v1/meetings/:meeting_id"));
             }
+            if matches_id("/open-apis/vc/v1/meetings/", "/recording") {
+                return Some(Self::VcRead(
+                    "/open-apis/vc/v1/meetings/:meeting_id/recording",
+                ));
+            }
             if matches_id("/open-apis/vc/v1/notes/", "") {
                 return Some(Self::VcRead("/open-apis/vc/v1/notes/:note_id"));
             }
@@ -655,6 +661,21 @@ impl SensitiveResource {
             let (token, action) = tail.split_once('/').unwrap_or((tail, ""));
             if !token.is_empty() {
                 match (method, action) {
+                    (&http::Method::GET, "") => {
+                        return Some(Self::MinutesRead(
+                            "/open-apis/minutes/v1/minutes/:minute_token",
+                        ));
+                    }
+                    (&http::Method::GET, "media") => {
+                        return Some(Self::MinutesRead(
+                            "/open-apis/minutes/v1/minutes/:minute_token/media",
+                        ));
+                    }
+                    (&http::Method::GET, "statistics") => {
+                        return Some(Self::MinutesRead(
+                            "/open-apis/minutes/v1/minutes/:minute_token/statistics",
+                        ));
+                    }
                     (&http::Method::GET, "artifacts") => return Some(Self::MinutesArtifacts),
                     (&http::Method::GET, "transcript") => return Some(Self::MinutesTranscript),
                     (&http::Method::GET, "transcript/speakerlist") => {
@@ -916,6 +937,7 @@ impl SensitiveResource {
             | Self::DriveSecureLabel(template)
             | Self::DrivePreview(template)
             | Self::DriveVersionWrite(template)
+            | Self::MinutesRead(template)
             | Self::MinutesEdit(template)
             | Self::ImRead(template)
             | Self::ImFeed(template)
@@ -963,6 +985,7 @@ impl SensitiveResource {
             Self::MinutesTranscript => "Minutes transcript",
             Self::MinutesSpeakers => "Minutes speakers",
             Self::MinutesPermissionApply => "Minutes permission request",
+            Self::MinutesRead(_) => "Minutes read",
             Self::MinutesEdit(_) => "Minutes edit",
             Self::WhiteboardExport => "Whiteboard export",
             Self::TaskAgent => "Task agent",

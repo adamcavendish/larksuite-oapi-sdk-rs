@@ -5,7 +5,8 @@ use crate::constants::AccessTokenType;
 use crate::error::LarkError;
 use crate::req::RequestOption;
 use crate::service::common::{
-    DownloadResp, EmptyResp, PageQuery, RestRequest, validate_user_or_tenant,
+    DownloadResp, EmptyResp, PageQuery, RestRequest, validate_path_id, validate_user_or_tenant,
+    validate_user_or_tenant_json,
 };
 use crate::transport::SensitiveResource;
 
@@ -1091,7 +1092,7 @@ pub struct MeetingParticipant {
     pub status: Option<i32>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MeetingRecording {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1103,6 +1104,16 @@ pub struct MeetingRecording {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration: Option<String>,
 }
+
+impl MeetingRecording {
+    /// Extract a Minutes token from the recording URL without following it.
+    /// Returns `None` for absent or unrecognized links. The original [Self::url] is preserved.
+    pub fn minute_token(&self) -> Option<String> {
+        crate::service::minutes::v1::minute_token_from_url(self.url.as_deref()?)
+    }
+}
+
+redacted_debug!(MeetingRecording);
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -2571,7 +2582,11 @@ impl_resp_v2!(DownloadExportResp, ());
 
 // ── MeetingRecording response types ──
 
-impl_resp_v2!(GetMeetingRecordingResp, GetMeetingRecordingRespData);
+impl_resp_v2!(
+    GetMeetingRecordingResp,
+    GetMeetingRecordingRespData,
+    redacted
+);
 impl_resp_v2!(SetPermissionMeetingRecordingResp, ());
 impl_resp_v2!(StartMeetingRecordingResp, ());
 impl_resp_v2!(StopMeetingRecordingResp, ());
@@ -2888,21 +2903,24 @@ pub struct MeetingRecordingResource<'a> {
 }
 
 impl<'a> MeetingRecordingResource<'a> {
-    /// GET /open-apis/vc/v1/meetings/:meeting_id/recording — 获取录制文件
+    /// Read recording metadata with a user or tenant token and `vc:record:readonly`.
+    /// Use [MeetingRecording::minute_token] to identify a linked Minutes recording.
     pub async fn get(
         &self,
         meeting_id: &str,
         user_id_type: Option<&str>,
         option: &RequestOption,
     ) -> Result<GetMeetingRecordingResp, LarkError> {
-        let path = format!("/open-apis/vc/v1/meetings/{meeting_id}/recording");
+        validate_path_id("meeting_id", meeting_id)?;
+        validate_user_or_tenant_json(self.config, option)?;
         RestRequest::new(
             self.config,
             http::Method::GET,
-            path,
+            "/open-apis/vc/v1/meetings/:meeting_id/recording",
             vec![AccessTokenType::Tenant, AccessTokenType::User],
             option,
         )
+        .path_param("meeting_id", meeting_id)
         .query("user_id_type", user_id_type)
         .send_v2_response::<GetMeetingRecordingRespData, GetMeetingRecordingResp>()
         .await

@@ -52,6 +52,8 @@ Contact user searches, [IM message lists and batch reads](im-chat-and-feed-group
 [secure label lists and updates](drive-files.md#secure-labels),
 Drive quota details, file title updates, new comments, Mindnote node reads and edits,
 [Minutes uploads](drive-files.md#generate-minutes-from-a-drive-file),
+[Minutes details, media links and viewing statistics](drive-files.md#reading-a-minutes-recording),
+[VC recording lookups](vc-meetings.md#find-a-minutes-recording),
 [Minutes searches](drive-files.md#searching-minutes),
 [AI artifact reads](drive-files.md#reading-minutes-artifacts),
 [transcript downloads and reads](drive-files.md#download-a-minutes-transcript),
@@ -129,6 +131,11 @@ stops it with `LarkError::Api`, preserving the numeric code and available
 diagnostic ID. The callback and return value omit the token and server text.
 
 ## Source compatibility
+
+Exhaustive matches on `LarkError` need an arm for
+`LarkError::InvalidMinuteStatistics`. Only the optional
+[`typed_statistics()` decoder](drive-files.md#reading-a-minutes-recording)
+returns this error. The original statistics JSON remains available.
 
 IM search pagination adds `LarkError::MissingPageToken` and
 `LarkError::RepeatedPageToken`. Exhaustive matches on `LarkError` need

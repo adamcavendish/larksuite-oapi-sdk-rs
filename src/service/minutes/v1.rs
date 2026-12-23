@@ -20,14 +20,14 @@ pub use transcript_edits::*;
 
 // ── Domain types ──
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MinutesInfo {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, alias = "token", skip_serializing_if = "Option::is_none")]
     pub minutes_token: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, alias = "title", skip_serializing_if = "Option::is_none")]
     pub topic: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub create_time: Option<String>,
@@ -35,7 +35,18 @@ pub struct MinutesInfo {
     pub owner_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner_type: Option<i32>,
+    /// Cover image URL when available.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cover: Option<String>,
+    /// Duration in milliseconds, as returned by the platform.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration: Option<String>,
+    /// Meeting note ID for [crate::service::vc::NoteResource::get].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note_id: Option<String>,
 }
+
+redacted_debug!(MinutesInfo);
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -143,31 +154,35 @@ impl UploadMinutesRespData {
     /// Extract a token suitable for [MinutesResource::get] from a Minutes link.
     /// An unrecognized link is still available in [Self::minute_url].
     pub fn minute_token(&self) -> Option<String> {
-        let url = url::Url::parse(self.minute_url.as_deref()?).ok()?;
-        if !matches!(url.scheme(), "https" | "http") {
-            return None;
-        }
-        let mut segments = url.path_segments()?;
-        segments.find(|part| *part == "minutes")?;
-        let token = percent_encoding::percent_decode_str(segments.next()?)
-            .decode_utf8()
-            .ok()?;
-        // The detail and download APIs use lowercase alphanumeric minute tokens.
-        if token.is_empty()
-            || !token
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-        {
-            return None;
-        }
-        Some(token.into_owned())
+        minute_token_from_url(self.minute_url.as_deref()?)
     }
+}
+
+pub(in crate::service) fn minute_token_from_url(link: &str) -> Option<String> {
+    let url = url::Url::parse(link).ok()?;
+    if !matches!(url.scheme(), "https" | "http") {
+        return None;
+    }
+    let mut segments = url.path_segments()?;
+    segments.find(|part| *part == "minutes")?;
+    let token = percent_encoding::percent_decode_str(segments.next()?)
+        .decode_utf8()
+        .ok()?;
+    // The detail and download APIs use lowercase alphanumeric minute tokens.
+    if token.is_empty()
+        || !token
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+    {
+        return None;
+    }
+    Some(token.into_owned())
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MinutesInfoData {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, alias = "minute", skip_serializing_if = "Option::is_none")]
     pub minutes: Option<MinutesInfo>,
 }
 
@@ -190,26 +205,84 @@ pub struct TranscriptData {
 }
 
 impl_resp!(UploadMinutesResp, UploadMinutesRespData);
-impl_resp!(GetMinutesResp, MinutesInfoData);
+impl_resp!(GetMinutesResp, MinutesInfoData, redacted);
 impl_resp!(ListParticipantResp, ParticipantListData);
 impl_resp!(GetTranscriptResp, TranscriptData);
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MinuteMediaData {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media: Option<crate::JsonValue>,
+    /// Original pre-signed URL. Keep the signature private and check for an
+    /// empty value before use. The SDK does not follow this link.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub download_url: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+redacted_debug!(MinuteMediaData);
+
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MinuteStatisticsData {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub statistics: Option<crate::JsonValue>,
 }
 
-impl_resp!(GetMinuteMediaResp, MinuteMediaData);
-impl_resp!(GetMinuteStatisticsResp, MinuteStatisticsData);
+redacted_debug!(MinuteStatisticsData);
+
+/// Viewing counts and visitors for one recording.
+#[derive(Clone, Deserialize)]
+#[non_exhaustive]
+pub struct MinuteStatistics {
+    /// Unique viewers, including an explicit "0".
+    pub user_view_count: Option<String>,
+    /// Total page views, as a decimal string.
+    pub page_view_count: Option<String>,
+    /// Visitors in server order. An omitted list differs from an empty one.
+    pub user_view_list: Option<Vec<MinuteUserView>>,
+}
+
+/// The latest visit reported for a user.
+#[derive(Clone, Deserialize)]
+#[non_exhaustive]
+pub struct MinuteUserView {
+    /// Viewer in the requested user ID namespace.
+    pub user_id: Option<String>,
+    /// Time of the latest view in Unix milliseconds.
+    pub view_time: Option<String>,
+}
+
+redacted_debug!(MinuteStatistics);
+redacted_debug!(MinuteUserView);
+
+impl MinuteStatisticsData {
+    /// Decode the existing statistics without another request. Missing or null
+    /// statistics yield `None`. Malformed values return [LarkError::InvalidMinuteStatistics]
+    /// without exposing visitor information. The original JSON remains available.
+    pub fn typed_statistics(&self) -> Result<Option<MinuteStatistics>, LarkError> {
+        let Some(value) = self.statistics.as_ref() else {
+            return Ok(None);
+        };
+        // Serde also accepts positional arrays for structs. These wire objects
+        // have named fields, so an empty array must not become an empty record.
+        let raw = value.as_value();
+        if !raw.is_object()
+            || raw
+                .get("user_view_list")
+                .and_then(|list| list.as_array())
+                .is_some_and(|views| views.iter().any(|view| !view.is_object()))
+        {
+            return Err(LarkError::InvalidMinuteStatistics);
+        }
+        MinuteStatistics::deserialize(raw)
+            .map(Some)
+            .map_err(|_| LarkError::InvalidMinuteStatistics)
+    }
+}
+
+impl_resp!(GetMinuteMediaResp, MinuteMediaData, redacted);
+impl_resp!(GetMinuteStatisticsResp, MinuteStatisticsData, redacted);
 
 // -- Query parameter types --
 
@@ -560,6 +633,7 @@ impl<'a> MinutesResource<'a> {
         .await
     }
 
+    /// Read recording details with a user or tenant token and `minutes:minutes.basic:read`.
     pub async fn get(
         &self,
         minutes_token: &str,
@@ -578,14 +652,16 @@ impl<'a> MinutesResource<'a> {
         query: &GetMinutesQuery<'_>,
         option: &RequestOption,
     ) -> Result<GetMinutesResp, LarkError> {
-        let path = format!("/open-apis/minutes/v1/minutes/{}", query.minutes_token);
+        validate_minute_token(query.minutes_token)?;
+        validate_user_or_tenant_json(self.config, option)?;
         RestRequest::new(
             self.config,
             http::Method::GET,
-            path,
+            "/open-apis/minutes/v1/minutes/:minute_token",
             vec![AccessTokenType::Tenant, AccessTokenType::User],
             option,
         )
+        .path_param("minute_token", query.minutes_token)
         .query("user_id_type", query.user_id_type)
         .send_response::<MinutesInfoData, GetMinutesResp>()
         .await
@@ -716,19 +792,22 @@ pub struct MinuteMediaResource<'a> {
 }
 
 impl<'a> MinuteMediaResource<'a> {
+    /// Request a pre-signed media link with a user or tenant token and `minutes:minutes.media:export`.
     pub async fn get(
         &self,
         minutes_token: &str,
         option: &RequestOption,
     ) -> Result<GetMinuteMediaResp, LarkError> {
-        let path = format!("/open-apis/minutes/v1/minutes/{minutes_token}/media");
+        validate_minute_token(minutes_token)?;
+        validate_user_or_tenant_json(self.config, option)?;
         RestRequest::new(
             self.config,
             http::Method::GET,
-            path,
+            "/open-apis/minutes/v1/minutes/:minute_token/media",
             vec![AccessTokenType::Tenant, AccessTokenType::User],
             option,
         )
+        .path_param("minute_token", minutes_token)
         .send_response::<MinuteMediaData, GetMinuteMediaResp>()
         .await
     }
@@ -739,6 +818,7 @@ pub struct MinuteStatisticsResource<'a> {
 }
 
 impl<'a> MinuteStatisticsResource<'a> {
+    /// Read viewing statistics with a user or tenant token. See [MinuteStatisticsData::typed_statistics].
     pub async fn get(
         &self,
         minutes_token: &str,
@@ -757,17 +837,16 @@ impl<'a> MinuteStatisticsResource<'a> {
         query: &GetMinuteStatisticsQuery<'_>,
         option: &RequestOption,
     ) -> Result<GetMinuteStatisticsResp, LarkError> {
-        let path = format!(
-            "/open-apis/minutes/v1/minutes/{}/statistics",
-            query.minutes_token
-        );
+        validate_minute_token(query.minutes_token)?;
+        validate_user_or_tenant_json(self.config, option)?;
         RestRequest::new(
             self.config,
             http::Method::GET,
-            path,
+            "/open-apis/minutes/v1/minutes/:minute_token/statistics",
             vec![AccessTokenType::Tenant, AccessTokenType::User],
             option,
         )
+        .path_param("minute_token", query.minutes_token)
         .query("user_id_type", query.user_id_type)
         .send_response::<MinuteStatisticsData, GetMinuteStatisticsResp>()
         .await

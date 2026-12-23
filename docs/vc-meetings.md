@@ -10,6 +10,7 @@ search and meeting lookup. Each read below issues its own request.
 | `meeting.search` / `search_pages` | User or tenant, `vc:meeting.search:read` | Meeting IDs, snippets, metadata and per-page notices |
 | `meeting.get` | User or tenant | Meeting details and an optional note ID |
 | `meeting.related_artifacts` | User or tenant | Document tokens visible to the caller |
+| `meeting_recording.get` | User or tenant, `vc:record:readonly` | Recording link and optional Minutes token via `minute_token()` |
 | `note().get` | User or tenant, `vc:note:read` | Note layout, generated documents, references and source |
 | `note().transcript` / `transcript_pages` | User, `vc:note:read` | Markdown or plain text chunks for a unified note |
 
@@ -86,6 +87,38 @@ On a note, `note_doc_token()` identifies the main document and
 `display_type()` preserves unknown codes. Only type 2 indicates a unified
 note. Document tokens, note IDs and [Minutes recording tokens](drive-files.md#searching-minutes)
 are different identifiers.
+
+## Find a Minutes recording
+
+Use `meeting_recording.get` to look up a recording by meeting ID. The
+[official CLI](https://github.com/larksuite/cli/blob/7f640c3ba298099fe0234e110da1b8eab00b5d79/shortcuts/vc/vc_recording.go#L42-L84)
+extracts the Minutes token from the recording link. The SDK's
+`minute_token()` reads the path locally and leaves `recording.url` intact.
+An absent or unrecognized link returns `None`. Recording IDs and note IDs
+cannot substitute for Minutes tokens.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+use larksuite_oapi_sdk_rs::service::minutes::MinutesInfo;
+
+async fn recording_details(
+    client: &LarkClient,
+    meeting_id: &str,
+    option: &RequestOption,
+) -> Result<Option<MinutesInfo>, LarkError> {
+    let response = client.vc().meeting_recording.get(meeting_id, None, option).await?;
+    let Some(token) = response.data.and_then(|d| d.recording)
+        .and_then(|r| r.minute_token()) else {
+        return Ok(None);
+    };
+    let detail = client.minutes().minutes.get(&token, None, option).await?;
+    Ok(detail.data.and_then(|d| d.minutes))
+}
+```
+
+The second request needs `minutes:minutes.basic:read`. If a recording
+already came from [Minutes search](drive-files.md#searching-minutes),
+use the selected token directly to [read its details](drive-files.md#reading-a-minutes-recording).
 
 ## Read a unified transcript
 

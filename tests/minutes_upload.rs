@@ -5,10 +5,12 @@ use common::{
 };
 use larksuite_oapi_sdk_rs::service::go_compatibility::GoCompatibilityEndpoint;
 use larksuite_oapi_sdk_rs::service::minutes::{
-    GetTranscriptQuery, RequestedPermission, SearchMinutesQuery, TodoOperation,
-    UploadMinutesRespData, WordReplacement,
+    GetTranscriptQuery, MinuteMediaData, MinuteStatisticsData, MinutesInfoData,
+    RequestedPermission, SearchMinutesQuery, TodoOperation, UploadMinutesRespData, WordReplacement,
 };
-use larksuite_oapi_sdk_rs::service::vc::{ParticipantMeetingEvent, RecordingEvent};
+use larksuite_oapi_sdk_rs::service::vc::{
+    MeetingRecording, ParticipantMeetingEvent, RecordingEvent,
+};
 use larksuite_oapi_sdk_rs::{
     AccessTokenType, ApiReq, LarkClient, LarkError, ReqBody, RequestOption,
 };
@@ -83,6 +85,14 @@ fn token_extraction_is_optional_and_uses_only_the_minutes_path_segment() {
             Some("obcn123"),
         ),
         ("https://example.com/site/minutes/abc%31?x=1", Some("abc1")),
+        (
+            "https://example.com/minutes/abc123/more#section",
+            Some("abc123"),
+        ),
+        (
+            "https://example.com/minutes/abc123/?share=yes#time",
+            Some("abc123"),
+        ),
         ("https://example.com/docx/abc?next=/minutes/obcn123", None),
         ("https://example.com/minutes/", None),
         ("https://example.com/minutes//abc", None),
@@ -95,6 +105,9 @@ fn token_extraction_is_optional_and_uses_only_the_minutes_path_segment() {
             serde_json::from_value(json!({"minute_url":link})).unwrap();
         assert_eq!(data.minute_token().as_deref(), expected, "{link}");
         assert_eq!(data.minute_url.as_deref(), Some(link));
+        let recording: MeetingRecording = serde_json::from_value(json!({"url":link})).unwrap();
+        assert_eq!(recording.minute_token().as_deref(), expected, "{link}");
+        assert_eq!(recording.url.as_deref(), Some(link));
     }
     assert_eq!(UploadMinutesRespData::default().minute_token(), None);
 }
@@ -384,7 +397,7 @@ async fn upload_never_replays_a_transcription_and_preserves_gateway_diagnostics(
 }
 
 #[tokio::test]
-async fn reads_on_the_same_path_keep_existing_retries_and_error_messages() {
+async fn detail_reads_keep_retries_and_redact_errors_even_for_a_token_named_upload() {
     let (addr, server, requests) = mock_server_with_requests(vec![
         http_response(504, ""),
         http_response(200, r#"{"code":123,"msg":"minute unavailable"}"#),
@@ -401,7 +414,9 @@ async fn reads_on_the_same_path_keep_existing_retries_and_error_messages() {
         .get("upload", None, &tenant)
         .await
         .unwrap_err();
-    assert!(matches!(err, LarkError::Api(e) if e.code == 123 && e.msg == "minute unavailable"));
+    assert!(
+        matches!(err, LarkError::Api(e) if e.code == 123 && !e.msg.contains("minute unavailable"))
+    );
     let requests = requests.lock().unwrap();
     assert_eq!(requests.len(), 2);
     for request in requests.iter() {
@@ -586,8 +601,8 @@ async fn transcript_downloads_redact_content_and_reject_error_responses() {
     drop(guard);
     let err = sdk
         .minutes()
-        .minutes
-        .get("obcn123", None, &user())
+        .participant
+        .list("obcn123", None, None, None, &user())
         .await
         .unwrap_err();
     assert!(matches!(err, LarkError::Api(e) if e.msg == "neighbor"));
@@ -831,7 +846,7 @@ async fn permission_requests_hide_typed_and_raw_targets_and_preserve_platform_er
         .raw_request_typed_with_token::<Value>(other, AccessTokenType::User, &option)
         .await
         .unwrap_err();
-    assert!(matches!(err, LarkError::Api(e) if e.msg == "private-echo"));
+    assert!(matches!(err, LarkError::Api(e) if e.code == 123 && !e.msg.contains("private-echo")));
     assert_eq!(requests.lock().unwrap().len(), 4);
     let logs = LOGS.lock().unwrap();
     let logs = String::from_utf8_lossy(&logs);
@@ -1129,7 +1144,7 @@ async fn edits_redact_typed_and_raw_content_and_keep_platform_diagnostics() {
     assert!(matches!(malformed, LarkError::Http(_)));
     drop(guard);
     let err = minutes.get("obcn123", None, &option).await.unwrap_err();
-    assert!(matches!(err, LarkError::Api(e) if e.msg == "read-error"));
+    assert!(matches!(err, LarkError::Api(e) if e.code == 123 && !e.msg.contains("read-error")));
     assert_eq!(requests.lock().unwrap().len(), 9);
     let captured = LOGS.lock().unwrap();
     let logs = String::from_utf8_lossy(&captured);
@@ -1962,5 +1977,458 @@ async fn subscription_failures_never_replay_or_trigger_a_compensating_write() {
         matches!(sdk.vc().recording().unsubscribe(RecordingEvent::Ended, &option).await, Err(LarkError::Api(err)) if err.code == 12345)
     );
     assert_eq!(requests.lock().unwrap().len(), 4);
+    server.abort();
+}
+
+#[tokio::test]
+async fn minutes_read_decodes_the_platform_minute_and_keeps_legacy_field_names() {
+    let (addr, server, requests) = mock_server_with_requests(vec![success(json!({
+        "minute":{"token":"abc123","owner_id":"owner","title":"Review","url":"link",
+                  "create_time":"1700000000000","duration":"0","cover":"image","note_id":"n1"}
+    }))])
+    .await;
+    let detail = client(addr)
+        .minutes()
+        .minutes
+        .get("abc123", Some("open_id"), &user())
+        .await
+        .unwrap();
+    assert!(detail.success());
+    let info = detail.data.unwrap().minutes.unwrap();
+    assert_eq!(info.minutes_token.as_deref(), Some("abc123"));
+    assert_eq!(info.topic.as_deref(), Some("Review"));
+    assert_eq!(
+        json!(info),
+        json!({
+            "minutes_token":"abc123","owner_id":"owner","topic":"Review","url":"link",
+            "create_time":"1700000000000","duration":"0","cover":"image","note_id":"n1"
+        })
+    );
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    check(
+        &requests[0],
+        "GET /open-apis/minutes/v1/minutes/abc123?user_id_type=open_id",
+        "user",
+        None,
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn minutes_read_keeps_the_signed_media_url_without_following_it() {
+    let link = "https://example.invalid/file?signature=private-signature%2B&part=2";
+    let (addr, server, requests) =
+        mock_server_with_requests(vec![success(json!({"download_url":link}))]).await;
+    let response = client(addr)
+        .minutes()
+        .minute_media
+        .get("abc123", &user())
+        .await
+        .unwrap();
+    assert!(response.success());
+    assert!(!format!("{response:?}").contains("raw_body"));
+    let data = response.data.unwrap();
+    assert_eq!(data.download_url.as_deref(), Some(link));
+    assert_eq!(json!(data)["download_url"], link);
+    assert!(!format!("{data:?}").contains("private-signature"));
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    check(
+        &requests[0],
+        "GET /open-apis/minutes/v1/minutes/abc123/media",
+        "user",
+        None,
+    );
+    server.abort();
+}
+
+#[test]
+fn minutes_reads_distinguish_missing_empty_and_legacy_data() {
+    let empty: MinutesInfoData = serde_json::from_value(json!({"minute": {}})).unwrap();
+    let info = empty.minutes.unwrap();
+    assert!(info.minutes_token.is_none() && info.note_id.is_none() && info.duration.is_none());
+    let missing: MinutesInfoData = serde_json::from_value(json!({})).unwrap();
+    assert!(missing.minutes.is_none());
+    let legacy = json!({"minutes":{"minutes_token":"legacy","topic":"title","owner_type":0}});
+    let detail: MinutesInfoData = serde_json::from_value(legacy.clone()).unwrap();
+    assert_eq!(json!(detail), legacy);
+    let media: MinuteMediaData = serde_json::from_value(json!({"media":{"key":"value"}})).unwrap();
+    assert!(media.download_url.is_none());
+    assert_eq!(json!(media)["media"]["key"], "value");
+    let empty: MinuteMediaData = serde_json::from_value(json!({"download_url":""})).unwrap();
+    assert_eq!(empty.download_url.as_deref(), Some(""));
+}
+
+#[tokio::test]
+async fn recording_links_lead_to_minutes_and_notes_only_on_explicit_reads() {
+    let url = "https://meetings.feishu.cn/minutes/abc123/?from=share#section";
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(
+            json!({"recording":{"id":"record1","meeting_id":"m1","url":url,"duration":"1000"}}),
+        ),
+        success(json!({"minute":{"token":"abc123","note_id":"note1"}})),
+        success(json!({"note":{"note_display_type":2}})),
+        success(json!({"recording":{"id":"record2"}})),
+    ])
+    .await;
+    let sdk = client(addr);
+    let option = RequestOption {
+        tenant_access_token: Some("tenant".into()),
+        ..Default::default()
+    };
+    let recording = sdk
+        .vc()
+        .meeting_recording
+        .get("会/%", Some("union_id"), &option)
+        .await
+        .unwrap()
+        .data
+        .unwrap()
+        .recording
+        .unwrap();
+    let token = recording.minute_token().unwrap();
+    assert_eq!(token, "abc123");
+    assert_eq!(recording.url.as_deref(), Some(url));
+    assert!(!format!("{recording:?}").contains("abc123"));
+    assert_eq!(requests.lock().unwrap().len(), 1);
+    let detail = sdk
+        .minutes()
+        .minutes
+        .get(&token, None, &option)
+        .await
+        .unwrap()
+        .data
+        .unwrap()
+        .minutes
+        .unwrap();
+    assert_eq!(requests.lock().unwrap().len(), 2);
+    let note = sdk
+        .vc()
+        .note()
+        .get(detail.note_id.as_deref().unwrap(), None, &option)
+        .await
+        .unwrap();
+    assert!(note.data.unwrap().note.unwrap().is_unified());
+    let other = sdk
+        .vc()
+        .meeting_recording
+        .get("m2", None, &user())
+        .await
+        .unwrap();
+    assert!(
+        other
+            .data
+            .unwrap()
+            .recording
+            .unwrap()
+            .minute_token()
+            .is_none()
+    );
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 4);
+    check(
+        &requests[0],
+        "GET /open-apis/vc/v1/meetings/%E4%BC%9A%2F%25/recording?user_id_type=union_id",
+        "tenant",
+        None,
+    );
+    check(
+        &requests[1],
+        "GET /open-apis/minutes/v1/minutes/abc123",
+        "tenant",
+        None,
+    );
+    check(
+        &requests[2],
+        "GET /open-apis/vc/v1/notes/note1",
+        "tenant",
+        None,
+    );
+    check(
+        &requests[3],
+        "GET /open-apis/vc/v1/meetings/m2/recording",
+        "user",
+        None,
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn statistics_preserve_raw_fields_visitor_order_and_millisecond_strings() {
+    let raw = json!({"user_view_count":"2","page_view_count":"100","extra":true,
+        "user_view_list":[{"user_id":"private-viewer","view_time":"1700000000123"},{"user_id":"viewer2"}]});
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({"statistics":raw})),
+        success(json!({"download_url":""})),
+        success(json!({"statistics":{"user_view_count":"0","user_view_list":[]}})),
+    ])
+    .await;
+    let sdk = client(addr);
+    let option = RequestOption {
+        tenant_access_token: Some("tenant".into()),
+        ..Default::default()
+    };
+    let minutes = sdk.minutes();
+    let response = minutes
+        .minute_statistics
+        .get("文", Some("union_id"), &option)
+        .await
+        .unwrap();
+    let data = response.data.unwrap();
+    let stats = data.typed_statistics().unwrap().unwrap();
+    assert!(!format!("{stats:?} {data:?}").contains("private-viewer"));
+    assert_eq!(stats.user_view_count.as_deref(), Some("2"));
+    assert_eq!(stats.page_view_count.as_deref(), Some("100"));
+    let views = stats.user_view_list.unwrap();
+    assert_eq!(views[0].user_id.as_deref(), Some("private-viewer"));
+    assert_eq!(views[0].view_time.as_deref(), Some("1700000000123"));
+    assert_eq!(views[1].user_id.as_deref(), Some("viewer2"));
+    assert!(views[1].view_time.is_none());
+    assert_eq!(data.statistics.unwrap().as_value(), &raw);
+    let media = minutes.minute_media.get("文", &option).await.unwrap();
+    assert_eq!(media.data.unwrap().download_url.as_deref(), Some(""));
+    let data = minutes
+        .minute_statistics
+        .get("abc", None, &user())
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    let zero = data.typed_statistics().unwrap().unwrap();
+    assert_eq!(zero.user_view_count.as_deref(), Some("0"));
+    assert!(zero.page_view_count.is_none());
+    assert!(zero.user_view_list.unwrap().is_empty());
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    check(
+        &requests[0],
+        "GET /open-apis/minutes/v1/minutes/%E6%96%87/statistics?user_id_type=union_id",
+        "tenant",
+        None,
+    );
+    check(
+        &requests[1],
+        "GET /open-apis/minutes/v1/minutes/%E6%96%87/media",
+        "tenant",
+        None,
+    );
+    check(
+        &requests[2],
+        "GET /open-apis/minutes/v1/minutes/abc/statistics",
+        "user",
+        None,
+    );
+    server.abort();
+}
+
+#[test]
+fn typed_statistics_distinguish_absence_from_malformed_data() {
+    for raw in [json!({}), json!({"statistics":null})] {
+        let data: MinuteStatisticsData = serde_json::from_value(raw).unwrap();
+        assert!(data.typed_statistics().unwrap().is_none());
+    }
+    let data: MinuteStatisticsData = serde_json::from_value(json!({"statistics":{}})).unwrap();
+    assert!(
+        data.typed_statistics()
+            .unwrap()
+            .unwrap()
+            .user_view_list
+            .is_none()
+    );
+    for raw in [
+        json!([]),
+        json!("private-data"),
+        json!({"user_view_count":0}),
+        json!({"user_view_list":[[]]}),
+        json!({"user_view_list":[{"user_id":{"id":"private-viewer"}}]}),
+    ] {
+        let data: MinuteStatisticsData = serde_json::from_value(json!({"statistics":raw})).unwrap();
+        let error = data.typed_statistics().unwrap_err();
+        assert!(!format!("{error} {error:?}").contains("private-"));
+        assert!(matches!(error, LarkError::InvalidMinuteStatistics));
+        assert_eq!(data.statistics.unwrap().as_value(), &raw);
+    }
+}
+
+#[tokio::test]
+async fn minutes_and_recording_reads_reject_invalid_inputs_before_io() {
+    let (addr, server, requests) = mock_server_with_requests(vec![success(json!({}))]).await;
+    let sdk = client(addr);
+    let resource = sdk.vc().meeting_recording;
+    let mut headers = http::HeaderMap::new();
+    headers.insert(
+        http::header::AUTHORIZATION,
+        "Bearer override".parse().unwrap(),
+    );
+    let override_client = LarkClient::builder("app", "secret")
+        .base_url(format!("http://{addr}"))
+        .default_headers(headers.clone())
+        .build()
+        .unwrap();
+    for id in ["", " ", ".", ".."] {
+        assert!(matches!(
+            resource.get(id, None, &user()).await,
+            Err(LarkError::IllegalParam(_))
+        ));
+    }
+    for token in ["", " ", ".", "..", "foo/bar", "%2F", "abc?key", "a#b"] {
+        assert_invalid_minutes_reads(&sdk, token, &user()).await;
+    }
+    let manual = LarkClient::builder("app", "secret")
+        .base_url(format!("http://{addr}"))
+        .disable_token_cache()
+        .build()
+        .unwrap();
+    for (sdk, option) in [
+        (&manual, RequestOption::default()),
+        (
+            &sdk,
+            RequestOption {
+                headers: Some(headers),
+                ..user()
+            },
+        ),
+        (
+            &sdk,
+            RequestOption {
+                file_download: true,
+                ..user()
+            },
+        ),
+        (
+            &sdk,
+            RequestOption {
+                user_access_token: Some(" ".into()),
+                ..Default::default()
+            },
+        ),
+        (&override_client, user()),
+    ] {
+        assert_invalid_minutes_reads(sdk, "abc", &option).await;
+        assert!(matches!(
+            sdk.vc().meeting_recording.get("m", None, &option).await,
+            Err(LarkError::IllegalParam(_))
+        ));
+    }
+    assert!(requests.lock().unwrap().is_empty());
+    server.abort();
+}
+
+async fn assert_invalid_minutes_reads(sdk: &LarkClient, token: &str, option: &RequestOption) {
+    let api = sdk.minutes();
+    for error in [
+        api.minutes.get(token, None, option).await.unwrap_err(),
+        api.minute_media.get(token, option).await.unwrap_err(),
+        api.minute_statistics
+            .get(token, None, option)
+            .await
+            .unwrap_err(),
+    ] {
+        assert!(matches!(error, LarkError::IllegalParam(_)));
+    }
+}
+
+#[tokio::test]
+async fn recording_and_minutes_reads_protect_typed_and_raw_diagnostics() {
+    static LOGS: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(Vec::new());
+    let guard = capture_logs(&LOGS);
+    let rejection = |status| {
+        http_response_with_headers(
+            status,
+            "Content-Type: application/json\r\nX-Tt-Logid: safe-id\r\n",
+            r#"{"code":2091005,"msg":"private-echo","data":"private-data"}"#,
+        )
+    };
+    let mut responses = vec![rejection(200); 4];
+    responses.extend(vec![rejection(403); 4]);
+    responses.push(success(json!({"download_url":["private-malformed"]})));
+    responses.push(success(
+        json!({"download_url":"https://example.invalid/media?sig=private-signature"}),
+    ));
+    let (addr, server, requests) = mock_server_with_requests(responses).await;
+    let sdk = LarkClient::builder("app", "secret")
+        .base_url(format!("http://{addr}"))
+        .log_req_at_debug()
+        .build()
+        .unwrap();
+    let api = sdk.minutes();
+    let option = user();
+    let mut errors = vec![
+        api.minutes
+            .get("private-token", None, &option)
+            .await
+            .unwrap_err(),
+        api.minute_media
+            .get("private-token", &option)
+            .await
+            .unwrap_err(),
+        api.minute_statistics
+            .get("private-token", None, &option)
+            .await
+            .unwrap_err(),
+        sdk.vc()
+            .meeting_recording
+            .get("private-meeting", None, &option)
+            .await
+            .unwrap_err(),
+    ];
+    for route in [
+        "minutes/v1/minutes/private-token",
+        "minutes/v1/minutes/private-token/media",
+        "minutes/v1/minutes/private-token/statistics",
+        "vc/v1/meetings/private-meeting/recording",
+    ] {
+        let req = ApiReq::new(
+            http::Method::GET,
+            format!("/gateway/open-apis/./extra/%2e%2e/{route}/?query=private-query"),
+        );
+        errors.push(
+            sdk.raw_request_typed_with_token::<Value>(req, AccessTokenType::User, &option)
+                .await
+                .unwrap_err(),
+        );
+    }
+    for error in errors {
+        assert!(!format!("{error:?} {error}").contains("private-"));
+        let LarkError::Api(api) = error else {
+            panic!("expected platform error")
+        };
+        assert_eq!(api.code, 2091005);
+        assert_eq!(api.error.unwrap().log_id.as_deref(), Some("safe-id"));
+    }
+    let bad = api
+        .minute_media
+        .get("private-token", &option)
+        .await
+        .unwrap_err();
+    assert!(matches!(bad, LarkError::Http(_)));
+    assert!(!format!("{bad:?} {bad}").contains("private-"));
+    let response = api
+        .minute_media
+        .get("private-token", &option)
+        .await
+        .unwrap();
+    assert!(!format!("{response:?}").contains("private-"));
+    assert!(
+        response
+            .data
+            .unwrap()
+            .download_url
+            .unwrap()
+            .ends_with("private-signature")
+    );
+    assert_eq!(requests.lock().unwrap().len(), 10);
+    drop(guard);
+    let logs = LOGS.lock().unwrap();
+    let logs = String::from_utf8_lossy(&logs);
+    for path in [
+        "/open-apis/minutes/v1/minutes/:minute_token/media",
+        "/open-apis/minutes/v1/minutes/:minute_token/statistics",
+        "/open-apis/vc/v1/meetings/:meeting_id/recording",
+    ] {
+        assert!(logs.contains(path), "{path}");
+    }
+    assert!(!logs.contains("private-"));
     server.abort();
 }

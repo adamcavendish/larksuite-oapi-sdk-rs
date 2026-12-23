@@ -102,9 +102,27 @@ macro_rules! card_locale_struct {
     };
 }
 
+// Omit all fields, including raw response bytes and headers on envelopes.
+macro_rules! redacted_debug {
+    ($name:ident) => {
+        impl std::fmt::Debug for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.debug_struct(stringify!($name)).finish_non_exhaustive()
+            }
+        }
+    };
+}
+
 macro_rules! impl_resp {
     ($name:ident, $data:ty) => {
-        #[derive(Debug, Clone)]
+        impl_resp!(@define $name, $data, Debug, Clone);
+    };
+    ($name:ident, $data:ty, redacted) => {
+        impl_resp!(@define $name, $data, Clone);
+        redacted_debug!($name);
+    };
+    (@define $name:ident, $data:ty, $($derive:ident),+) => {
+        #[derive($($derive),+)]
         #[non_exhaustive]
         pub struct $name {
             pub api_resp: $crate::resp::ApiResp,
@@ -161,7 +179,14 @@ macro_rules! impl_resp {
 
 macro_rules! impl_resp_v2 {
     ($name:ident, $data:ty) => {
-        #[derive(Debug, Clone)]
+        impl_resp_v2!(@define $name, $data, Debug, Clone);
+    };
+    ($name:ident, $data:ty, redacted) => {
+        impl_resp_v2!(@define $name, $data, Clone);
+        redacted_debug!($name);
+    };
+    (@define $name:ident, $data:ty, $($derive:ident),+) => {
+        #[derive($($derive),+)]
         #[non_exhaustive]
         pub struct $name {
             pub api_resp: $crate::resp::ApiResp,
