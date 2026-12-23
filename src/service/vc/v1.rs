@@ -10,10 +10,24 @@ use crate::service::common::{
 use crate::transport::SensitiveResource;
 
 mod bot_controls;
+mod notes;
+mod search;
 mod subscriptions;
+mod transcript;
 pub use bot_controls::{BotInvite, BotInviteData, BotInviteResp, BotInviteResult};
-
-pub use subscriptions::{NoteResource, ParticipantMeetingEvent, RecordingEvent, RecordingResource};
+pub use notes::{
+    GetNoteResp, GetNoteRespData, MeetingRelatedArtifacts, Note, NoteArtifact, NoteReference,
+    NoteResource, NoteSource,
+};
+pub use search::{
+    MeetingSearchItem, MeetingSearchMeta, MeetingSearchPages, SearchMeetingsQuery,
+    SearchMeetingsResp, SearchMeetingsRespData,
+};
+pub use subscriptions::{ParticipantMeetingEvent, RecordingEvent, RecordingResource};
+pub use transcript::{
+    NoteTranscript, NoteTranscriptData, NoteTranscriptFormat, NoteTranscriptPages,
+    NoteTranscriptQuery, NoteTranscriptResp,
+};
 
 // ── Domain types ──
 
@@ -124,6 +138,15 @@ pub struct Meeting {
     pub participants: Option<Vec<Participant>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ability: Option<MeetingAbility>,
+    /// Note ID for [NoteResource::get], when a note is available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note_id: Option<String>,
+    /// Link to the meeting detail page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_link: Option<String>,
+    /// Associated calendar event, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calendar_event_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -549,6 +572,9 @@ pub struct RoomConfigData {
 pub struct MeetingData {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub meeting: Option<Meeting>,
+    /// Document tokens returned by [MeetingResource::related_artifacts].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub related_artifacts: Option<MeetingRelatedArtifacts>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -2265,25 +2291,6 @@ impl<'a> ListMeetingByNoQuery<'a> {
 }
 
 impl<'a> MeetingResource<'a> {
-    pub async fn get(
-        &self,
-        meeting_id: &str,
-        user_id_type: Option<&str>,
-        option: &RequestOption,
-    ) -> Result<GetMeetingResp, LarkError> {
-        let path = format!("/open-apis/vc/v1/meetings/{meeting_id}");
-        RestRequest::new(
-            self.config,
-            http::Method::GET,
-            path,
-            vec![AccessTokenType::Tenant, AccessTokenType::User],
-            option,
-        )
-        .query("user_id_type", user_id_type)
-        .send_response::<MeetingData, GetMeetingResp>()
-        .await
-    }
-
     pub async fn invite(
         &self,
         meeting_id: &str,

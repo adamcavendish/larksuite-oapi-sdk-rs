@@ -59,6 +59,7 @@ Drive quota details, file title updates, new comments, Mindnote node reads and e
 [access requests](drive-files.md#requesting-access-to-minutes) and
 [title, summary and to-do edits](drive-files.md#editing-minutes),
 [whiteboard exports](whiteboard-export.md),
+[VC meeting searches, details, notes and transcripts](vc-meetings.md),
 [VC bot invitations and meeting termination](vc-bots.md#inviting-participants-and-ending-a-meeting),
 [Spark role reads](spark-apps.md#read-application-roles)
 and [role and membership changes](spark-apps.md#manage-roles-and-membership),

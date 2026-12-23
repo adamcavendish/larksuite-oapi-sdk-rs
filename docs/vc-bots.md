@@ -116,5 +116,7 @@ Serialization emits the original `id` shape, never a `structured_id` wire key;
 setting both Rust fields is rejected as ambiguous. Existing string-ID callers
 remain source-compatible, but should inspect `structured_id` for new payloads.
 
-Meeting search through `GoCompatibilityEndpoint::PostVcV1MeetingsSearch` now
-accepts both user and tenant tokens, matching the pinned Go v3.12.0 contract.
+For [meeting search and note reads](vc-meetings.md), use
+`client.vc().meeting.search` and `client.vc().note().get`. The existing
+`GoCompatibilityEndpoint::PostVcV1MeetingsSearch` accepts both user and
+tenant tokens.

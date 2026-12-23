@@ -1,4 +1,15 @@
-use super::prelude::*;
+use larksuite_oapi_sdk_rs::service::go_compatibility::GoCompatibilityEndpoint;
+use larksuite_oapi_sdk_rs::service::vc::{
+    NoteTranscriptFormat, NoteTranscriptQuery, SearchMeetingsQuery,
+};
+use larksuite_oapi_sdk_rs::{AccessTokenType, ApiReq, LarkClient, LarkError, ReqBody};
+use serde_json::json;
+
+use super::prelude::{
+    GetMeetingListQuery, ListMeetingByNoQuery, PageQuery, RequestOption, client_for, http_response,
+    http_response_with_headers, mock_server_with_requests,
+};
+use crate::common::{check, success};
 
 // VC meeting smoke tests
 
@@ -93,4 +104,647 @@ async fn vc_get_meeting_smoke() {
     assert!(request.contains("page_size=20"));
     assert!(request.contains("page_token=next-page"));
     assert!(request.contains("user_id_type=open_id"));
+}
+
+#[tokio::test]
+async fn meeting_detail_keeps_the_note_id_and_links() {
+    let body = r#"{"code":0,"data":{"meeting":{"id":"m1","note_id":"note1","app_link":"https://example.org/meeting","calendar_event_id":"evt1"}}}"#;
+    let (addr, _server, requests) = mock_server_with_requests(vec![http_response(200, body)]).await;
+    let option = user();
+    let detail = client_for(addr)
+        .vc()
+        .meeting
+        .get("m1", None, &option)
+        .await
+        .unwrap();
+    let meeting = detail.data.unwrap().meeting.unwrap();
+    assert_eq!(meeting.note_id.as_deref(), Some("note1"));
+    assert_eq!(
+        meeting.app_link.as_deref(),
+        Some("https://example.org/meeting")
+    );
+    assert_eq!(meeting.calendar_event_id.as_deref(), Some("evt1"));
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    check(
+        &requests[0],
+        "GET /open-apis/vc/v1/meetings/m1",
+        "user",
+        None,
+    );
+}
+
+fn user() -> RequestOption {
+    RequestOption {
+        user_access_token: Some("user".into()),
+        ..Default::default()
+    }
+}
+
+fn tenant() -> RequestOption {
+    RequestOption {
+        tenant_access_token: Some("tenant".into()),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn artifact_only_reads_distinguish_unavailable_and_hidden_documents() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({"related_artifacts":{"note_doc_token":"note-doc","verbatim_doc_token":""}})),
+        success(json!({"related_artifacts":{}})),
+    ])
+    .await;
+    let client = client_for(addr);
+    let meeting = client.vc().meeting;
+    let data = meeting
+        .related_artifacts("m/中%", &tenant())
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    assert!(data.meeting.is_none());
+    let artifacts = data.related_artifacts.unwrap();
+    assert_eq!(artifacts.note_doc_token.as_deref(), Some("note-doc"));
+    assert_eq!(artifacts.verbatim_doc_token.as_deref(), Some(""));
+    let hidden = meeting
+        .related_artifacts("m/中%", &user())
+        .await
+        .unwrap()
+        .data
+        .unwrap()
+        .related_artifacts
+        .unwrap();
+    assert!(hidden.note_doc_token.is_none());
+    assert!(hidden.verbatim_doc_token.is_none());
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    for (request, token) in requests.iter().zip(["tenant", "user"]) {
+        check(
+            request,
+            "GET /open-apis/vc/v1/meetings/m%2F%E4%B8%AD%25?query_mode=1",
+            token,
+            None,
+        );
+    }
+    server.abort();
+}
+
+#[tokio::test]
+async fn note_detail_preserves_document_types_and_source_without_fetching_content() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({"note":{
+            "creator_id":"creator","create_time":"1700000000","note_display_type":1,
+            "note_source":{"source_type":"meeting","source_entity_id":"m1"},
+            "artifacts":[{"artifact_type":2,"doc_token":"transcript"},{"artifact_type":77},{"artifact_type":1,"doc_token":"summary","create_time":"1700000001"}],
+            "references":[{"reference_type":10,"doc_token":"ref"}]
+        }})),
+        success(json!({"note":{"display_type":2,"artifacts":[]}})),
+        success(json!({"note":{"note_display_type":17,"display_type":2}})),
+    ]).await;
+    let client = client_for(addr);
+    let notes = client.vc().note();
+    let note = notes
+        .get("n/中%", Some("union_id"), &tenant())
+        .await
+        .unwrap()
+        .data
+        .unwrap()
+        .note
+        .unwrap();
+    assert_eq!(note.creator_id.as_deref(), Some("creator"));
+    assert_eq!(note.create_time.as_deref(), Some("1700000000"));
+    assert_eq!(note.display_type(), Some(1));
+    assert_eq!(note.note_doc_token(), Some("summary"));
+    assert_eq!(note.verbatim_doc_token(), Some("transcript"));
+    assert_eq!(
+        note.note_source.unwrap().source_entity_id.as_deref(),
+        Some("m1")
+    );
+    assert_eq!(note.artifacts.unwrap()[1].artifact_type, Some(77));
+    assert_eq!(
+        note.references.unwrap()[0].doc_token.as_deref(),
+        Some("ref")
+    );
+    let unified = notes
+        .get("n", None, &user())
+        .await
+        .unwrap()
+        .data
+        .unwrap()
+        .note
+        .unwrap();
+    assert!(unified.is_unified());
+    assert!(unified.artifacts.unwrap().is_empty());
+    let unknown = notes
+        .get("n", None, &user())
+        .await
+        .unwrap()
+        .data
+        .unwrap()
+        .note
+        .unwrap();
+    assert_eq!(unknown.display_type(), Some(17));
+    assert!(!unknown.is_unified());
+    assert!(unknown.artifacts.is_none());
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    check(
+        &requests[0],
+        "GET /open-apis/vc/v1/notes/n%2F%E4%B8%AD%25?user_id_type=union_id",
+        "tenant",
+        None,
+    );
+    check(&requests[1], "GET /open-apis/vc/v1/notes/n", "user", None);
+    server.abort();
+}
+
+#[tokio::test]
+async fn meeting_search_retains_filters_and_notices_across_empty_pages_and_errors() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({"items":[],"notice":"partial","total":200,"has_more":true,"page_token":"page +/"})),
+        http_response(200, r#"{"code":123,"msg":"rejected"}"#),
+        success(json!({"items":[{"id":"m1","display_info":"<h>review</h>","meta_data":{"app_link":"link","avatar":"cover","description":"desc"}}],"has_more":false,"page_token":"ignore"})),
+        success(json!({"items":[]})),
+    ]).await;
+    let client = client_for(addr);
+    let option = tenant();
+    let query = SearchMeetingsQuery::new()
+        .organizer_ids(&["ou_host"])
+        .participant_ids(&["ou_member"])
+        .open_room_ids(&["room"])
+        .start_time("2026-12-02T00:00:00+08:00")
+        .end_time("2026-12-01T16:00:00Z")
+        .page_size(30);
+    let mut pages = client.vc().meeting.search_pages(query, &option);
+    assert!(requests.lock().unwrap().is_empty());
+    let page = pages.next().await.unwrap().unwrap().data.unwrap();
+    assert_eq!(page.total, Some(200));
+    assert_eq!(page.notice.as_deref(), Some("partial"));
+    assert!(page.items.unwrap().is_empty());
+    assert!(matches!(pages.next().await, Err(LarkError::Api(e)) if e.code == 123));
+    assert_eq!(pages.next_page_token(), Some("page +/"));
+    let page = pages.next().await.unwrap().unwrap().data.unwrap();
+    let item = &page.items.unwrap()[0];
+    assert_eq!(item.id.as_deref(), Some("m1"));
+    assert_eq!(item.display_info.as_deref(), Some("<h>review</h>"));
+    assert_eq!(
+        item.meta_data.as_ref().unwrap().description.as_deref(),
+        Some("desc")
+    );
+    assert!(pages.next().await.unwrap().is_none());
+    let keyword = "会".repeat(50);
+    client
+        .vc()
+        .meeting
+        .search(
+            &SearchMeetingsQuery::new().query(&keyword).page_size(1),
+            &user(),
+        )
+        .await
+        .unwrap();
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 4);
+    let body = json!({"meeting_filter":{"organizer_ids":["ou_host"],"participant_ids":["ou_member"],"open_room_ids":["room"],"start_time":{"start_time":"2026-12-02T00:00:00+08:00","end_time":"2026-12-01T16:00:00Z"}}});
+    check(
+        &requests[0],
+        "POST /open-apis/vc/v1/meetings/search?page_size=30",
+        "tenant",
+        Some(body.clone()),
+    );
+    for request in &requests[1..3] {
+        check(
+            request,
+            "POST /open-apis/vc/v1/meetings/search?page_size=30&page_token=page+%2B%2F",
+            "tenant",
+            Some(body.clone()),
+        );
+    }
+    check(
+        &requests[3],
+        "POST /open-apis/vc/v1/meetings/search?page_size=1",
+        "user",
+        Some(json!({"query":keyword})),
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn transcript_pages_preserve_content_and_large_cursors_across_failed_requests() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({"transcript":{"markdown":"# first\n"},"has_more":true,"next_cursor_id":7648924766078847940_u64})),
+        http_response(200, r#"{"code":123,"msg":"retry later"}"#),
+        success(json!({"has_more":true,"next_cursor_id":"abc +"})),
+        success(json!({"transcript":{"markdown":"second\n"},"has_more":false})),
+        success(json!({"transcript":{"plain_text":"hello"},"has_more":false})),
+    ]).await;
+    let client = client_for(addr);
+    let option = user();
+    let query = NoteTranscriptQuery::new("n/中%", NoteTranscriptFormat::Markdown, "zh_cn");
+    let mut pages = client.vc().note().transcript_pages(query, &option);
+    assert!(requests.lock().unwrap().is_empty());
+    let data = pages.next().await.unwrap().unwrap().data.unwrap();
+    assert_eq!(
+        data.transcript.unwrap().markdown.as_deref(),
+        Some("# first\n")
+    );
+    assert!(matches!(pages.next().await, Err(LarkError::Api(e)) if e.code == 123));
+    assert_eq!(pages.next_cursor_id(), Some("7648924766078847940"));
+    assert!(
+        pages
+            .next()
+            .await
+            .unwrap()
+            .unwrap()
+            .data
+            .unwrap()
+            .transcript
+            .is_none()
+    );
+    let data = pages.next().await.unwrap().unwrap().data.unwrap();
+    assert_eq!(
+        data.transcript.unwrap().markdown.as_deref(),
+        Some("second\n")
+    );
+    assert!(pages.next().await.unwrap().is_none());
+    let plain =
+        NoteTranscriptQuery::new("n", NoteTranscriptFormat::PlainText, "en_us").cursor_id("token");
+    let data = client
+        .vc()
+        .note()
+        .transcript(&plain, &option)
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    assert_eq!(
+        data.transcript.unwrap().plain_text.as_deref(),
+        Some("hello")
+    );
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 5);
+    for (request, prefix) in requests.iter().zip([
+        "",
+        "cursor_id=7648924766078847940&",
+        "cursor_id=7648924766078847940&",
+        "cursor_id=abc+%2B&",
+    ]) {
+        check(
+            request,
+            &format!(
+                "GET /open-apis/vc/v1/notes/n%2F%E4%B8%AD%25/unified_note_transcript?{prefix}format=markdown&locale=zh_cn&page_size=200"
+            ),
+            "user",
+            None,
+        );
+    }
+    check(
+        &requests[4],
+        "GET /open-apis/vc/v1/notes/n/unified_note_transcript?cursor_id=token&format=plain_text&locale=en_us&page_size=200",
+        "user",
+        None,
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn incomplete_transcript_envelopes_do_not_end_a_traversal_successfully() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        http_response(200, r#"{"code":0}"#),
+        success(json!({"transcript":{"markdown":"private-chunk"}})),
+        success(json!({"has_more":false})),
+    ])
+    .await;
+    let client = client_for(addr);
+    let option = user();
+    let query =
+        NoteTranscriptQuery::new("n", NoteTranscriptFormat::Markdown, "en_us").cursor_id("resume");
+    let mut pages = client.vc().note().transcript_pages(query, &option);
+    for _ in 0..2 {
+        let error = pages.next().await.unwrap_err();
+        assert!(!format!("{error:?} {error}").contains("private-chunk"));
+        assert_eq!(pages.next_cursor_id(), Some("resume"));
+    }
+    assert!(pages.next().await.unwrap().is_some());
+    assert!(pages.next().await.unwrap().is_none());
+    assert_eq!(requests.lock().unwrap().len(), 3);
+    server.abort();
+}
+
+#[tokio::test]
+async fn meeting_and_transcript_traversals_stop_on_cycles_and_missing_continuations() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({"has_more":true,"page_token":"b"})),
+        success(json!({"has_more":true,"page_token":"a"})),
+        success(json!({"has_more":true})),
+        success(json!({"has_more":true,"next_cursor_id":"b"})),
+        success(json!({"has_more":true,"next_cursor_id":"a"})),
+        success(json!({"has_more":true})),
+        success(json!({"has_more":true,"next_cursor_id":0})),
+    ])
+    .await;
+    let client = client_for(addr);
+    let option = user();
+    let query = SearchMeetingsQuery::new()
+        .end_time("2026-12-24T00:00:00Z")
+        .page_token("a");
+    let mut search = client.vc().meeting.search_pages(query, &option);
+    search.next().await.unwrap().unwrap();
+    assert!(matches!(
+        search.next().await,
+        Err(LarkError::RepeatedPageToken)
+    ));
+    assert!(search.next().await.unwrap().is_none());
+    let mut search = client.vc().meeting.search_pages(query, &option);
+    assert!(matches!(
+        search.next().await,
+        Err(LarkError::MissingPageToken)
+    ));
+    let query =
+        NoteTranscriptQuery::new("n", NoteTranscriptFormat::Markdown, "zh_cn").cursor_id("a");
+    let mut transcript = client.vc().note().transcript_pages(query, &option);
+    transcript.next().await.unwrap().unwrap();
+    assert!(matches!(
+        transcript.next().await,
+        Err(LarkError::RepeatedPageToken)
+    ));
+    assert!(transcript.next().await.unwrap().is_none());
+    for _ in 0..2 {
+        let mut transcript = client.vc().note().transcript_pages(query, &option);
+        assert!(matches!(
+            transcript.next().await,
+            Err(LarkError::MissingPageToken)
+        ));
+        assert!(transcript.next().await.unwrap().is_none());
+    }
+    assert_eq!(requests.lock().unwrap().len(), 7);
+    server.abort();
+}
+
+#[tokio::test]
+async fn invalid_meeting_reads_fail_before_io() {
+    let (addr, server, requests) = mock_server_with_requests(vec![success(json!({}))]).await;
+    let client = LarkClient::builder("app", "secret")
+        .base_url(format!("http://{addr}"))
+        .build()
+        .unwrap();
+    let vc = client.vc();
+    let notes = vc.note();
+    let option = user();
+    let search = SearchMeetingsQuery::new();
+    let too_long = "会".repeat(51);
+    for query in [
+        search,
+        search.query(" "),
+        search.query(&too_long),
+        search.query("k").page_size(0),
+        search.query("k").page_size(31),
+        search.query("k").page_token(""),
+        search.organizer_ids(&["bad"]),
+        search.participant_ids(&[]),
+        search.participant_ids(&["ou_a"; 129]),
+        search.open_room_ids(&["r"; 129]),
+        search.open_room_ids(&[" "]),
+        search.start_time("2026-12-24"),
+        search
+            .start_time("2026-12-24T00:00:00Z")
+            .end_time("2026-12-24T01:00:00+08:00"),
+    ] {
+        assert!(matches!(
+            vc.meeting.search(&query, &option).await,
+            Err(LarkError::IllegalParam(_))
+        ));
+    }
+    let transcript = NoteTranscriptQuery::new("n", NoteTranscriptFormat::Markdown, "en_us");
+    for invalid in ["", " ", ".", ".."] {
+        assert!(matches!(
+            vc.meeting.get(invalid, None, &option).await,
+            Err(LarkError::IllegalParam(_))
+        ));
+        assert!(matches!(
+            vc.meeting.related_artifacts(invalid, &option).await,
+            Err(LarkError::IllegalParam(_))
+        ));
+        assert!(matches!(
+            notes.get(invalid, None, &option).await,
+            Err(LarkError::IllegalParam(_))
+        ));
+        let query = NoteTranscriptQuery::new(invalid, NoteTranscriptFormat::Markdown, "en_us");
+        assert!(matches!(
+            notes.transcript(&query, &option).await,
+            Err(LarkError::IllegalParam(_))
+        ));
+    }
+    for query in [
+        transcript.cursor_id("0"),
+        transcript.cursor_id(" "),
+        NoteTranscriptQuery::new("n", NoteTranscriptFormat::PlainText, " "),
+    ] {
+        assert!(matches!(
+            notes.transcript(&query, &option).await,
+            Err(LarkError::IllegalParam(_))
+        ));
+    }
+    for invalid in [
+        tenant(),
+        RequestOption::default(),
+        RequestOption {
+            user_access_token: Some(" ".into()),
+            ..Default::default()
+        },
+    ] {
+        assert!(matches!(
+            notes.transcript(&transcript, &invalid).await,
+            Err(LarkError::IllegalParam(_))
+        ));
+    }
+    let mut headers = http::HeaderMap::new();
+    headers.insert(
+        http::header::AUTHORIZATION,
+        "Bearer override".parse().unwrap(),
+    );
+    let override_client = LarkClient::builder("app", "secret")
+        .base_url(format!("http://{addr}"))
+        .default_headers(headers.clone())
+        .build()
+        .unwrap();
+    for (sdk, invalid) in [
+        (
+            &client,
+            RequestOption {
+                headers: Some(headers),
+                ..user()
+            },
+        ),
+        (
+            &client,
+            RequestOption {
+                file_download: true,
+                ..user()
+            },
+        ),
+        (&override_client, user()),
+    ] {
+        let vc = sdk.vc();
+        assert!(matches!(
+            vc.meeting.search(&search.query("k"), &invalid).await,
+            Err(LarkError::IllegalParam(_))
+        ));
+        assert!(matches!(
+            vc.meeting.related_artifacts("m", &invalid).await,
+            Err(LarkError::IllegalParam(_))
+        ));
+        assert!(matches!(
+            vc.note().get("n", None, &invalid).await,
+            Err(LarkError::IllegalParam(_))
+        ));
+        assert!(matches!(
+            vc.note().transcript(&transcript, &invalid).await,
+            Err(LarkError::IllegalParam(_))
+        ));
+    }
+    assert!(requests.lock().unwrap().is_empty());
+    server.abort();
+}
+
+#[tokio::test]
+async fn vc_read_diagnostics_protect_typed_raw_and_compatibility_requests() {
+    use tracing_subscriber::fmt::MakeWriter;
+
+    static LOGS: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(Vec::new());
+    let guard = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(|| LOGS.make_writer())
+            .finish(),
+    );
+    let rejected = http_response_with_headers(
+        403,
+        "Content-Type: application/json\r\nX-Tt-Logid: safe-id\r\n",
+        r#"{"code":123,"msg":"private-echo","data":"private-data"}"#,
+    );
+    let mut responses = vec![rejected; 11];
+    responses.push(success(
+        json!({"has_more":false,"transcript":{"markdown":"private-transcript"}}),
+    ));
+    responses.push(success(
+        json!({"has_more":true,"next_cursor_id":1.5,"transcript":{"markdown":"private-malformed"}}),
+    ));
+    responses.push(http_response(200, r#"{"code":456,"msg":"ordinary"}"#));
+    let (addr, server, requests) = mock_server_with_requests(responses).await;
+    let client = LarkClient::builder("app", "secret")
+        .base_url(format!("http://{addr}"))
+        .log_req_at_debug()
+        .build()
+        .unwrap();
+    let vc = client.vc();
+    let option = user();
+    let search = SearchMeetingsQuery::new()
+        .query("private-text")
+        .participant_ids(&["ou_private-person"])
+        .page_token("private-token");
+    let transcript =
+        NoteTranscriptQuery::new("private-note", NoteTranscriptFormat::Markdown, "en_us")
+            .cursor_id("private-cursor");
+    let bridge = client.go_compatibility();
+    let mut errors = vec![
+        vc.meeting
+            .get("private-id", None, &option)
+            .await
+            .unwrap_err(),
+        vc.meeting
+            .related_artifacts("private-id", &option)
+            .await
+            .unwrap_err(),
+        vc.meeting.search(&search, &option).await.unwrap_err(),
+        vc.note()
+            .get("private-note", None, &option)
+            .await
+            .unwrap_err(),
+        vc.note()
+            .transcript(&transcript, &option)
+            .await
+            .unwrap_err(),
+        bridge
+            .request(
+                GoCompatibilityEndpoint::PostVcV1MeetingsSearch,
+                [] as [(&str, &str); 0],
+                [("page_token", "private-token")],
+                Some(ReqBody::json(&search).unwrap()),
+                &option,
+            )
+            .await
+            .unwrap_err(),
+        bridge
+            .request(
+                GoCompatibilityEndpoint::GetVcV1NotesByNoteId,
+                [("note_id", "private-note")],
+                [] as [(&str, &str); 0],
+                None,
+                &option,
+            )
+            .await
+            .unwrap_err(),
+    ];
+    for (method, path) in [
+        (http::Method::GET, "meetings/private-id?query_mode=1"),
+        (http::Method::GET, "notes/private-note/"),
+        (
+            http::Method::GET,
+            "notes/private-note/unified_note_transcript?cursor_id=private-cursor",
+        ),
+        (
+            http::Method::POST,
+            "meetings/search?page_token=private-token",
+        ),
+    ] {
+        let mut req = ApiReq::new(
+            method.clone(),
+            format!("/gateway/open-apis/vc/./v1/extra/%2e%2e/{path}"),
+        );
+        if method == http::Method::POST {
+            req.body = Some(ReqBody::json(&search).unwrap());
+        }
+        errors.push(
+            client
+                .raw_request_typed_with_token::<serde_json::Value>(
+                    req,
+                    AccessTokenType::User,
+                    &option,
+                )
+                .await
+                .unwrap_err(),
+        );
+    }
+    for error in errors {
+        assert!(!format!("{error} {error:?}").contains("private-"));
+        let LarkError::Api(api) = error else {
+            panic!("expected a platform error")
+        };
+        assert_eq!(api.code, 123);
+        assert_eq!(api.error.unwrap().log_id.as_deref(), Some("safe-id"));
+    }
+    let page = vc.note().transcript(&transcript, &option).await.unwrap();
+    assert_eq!(
+        page.data.unwrap().transcript.unwrap().markdown.as_deref(),
+        Some("private-transcript")
+    );
+    let malformed = vc
+        .note()
+        .transcript(&transcript, &option)
+        .await
+        .unwrap_err();
+    assert!(!format!("{malformed:?} {malformed}").contains("private-"));
+    let control = ApiReq::new(http::Method::GET, "/open-apis/vc/v1/meetings/list_by_no");
+    let error = client
+        .raw_request_typed_with_token::<serde_json::Value>(control, AccessTokenType::User, &option)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, LarkError::Api(e) if e.msg == "ordinary"));
+    assert_eq!(requests.lock().unwrap().len(), 14);
+    drop(guard);
+    let logs = String::from_utf8(LOGS.lock().unwrap().clone()).unwrap();
+    assert!(!logs.contains("private-"));
+    server.abort();
 }
