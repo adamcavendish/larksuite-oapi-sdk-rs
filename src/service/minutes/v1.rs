@@ -10,7 +10,9 @@ use crate::service::common::{
 };
 use crate::transport::SensitiveResource;
 
+mod artifacts;
 mod transcript_edits;
+pub use artifacts::*;
 pub use transcript_edits::*;
 
 // ── Domain types ──

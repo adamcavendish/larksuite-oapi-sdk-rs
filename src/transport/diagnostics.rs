@@ -32,6 +32,7 @@ pub(crate) enum SensitiveResource {
     DriveSecureLabel(&'static str),
     MindnoteNodes,
     MinutesUpload,
+    MinutesArtifacts,
     MinutesTranscript,
     MinutesSpeakers,
     VcExport,
@@ -639,6 +640,7 @@ impl SensitiveResource {
             let (token, action) = tail.split_once('/').unwrap_or((tail, ""));
             if !token.is_empty() {
                 match (method, action) {
+                    (&http::Method::GET, "artifacts") => return Some(Self::MinutesArtifacts),
                     (&http::Method::GET, "transcript") => return Some(Self::MinutesTranscript),
                     (&http::Method::GET, "transcript/speakerlist") => {
                         return Some(Self::MinutesSpeakers);
@@ -873,6 +875,7 @@ impl SensitiveResource {
             Self::CorehrSignatureFile => {
                 Some("/open-apis/corehr/v2/signature_files/:signature_file_id/download")
             }
+            Self::MinutesArtifacts => Some("/open-apis/minutes/v1/minutes/:minute_token/artifacts"),
             Self::MinutesTranscript => {
                 Some("/open-apis/minutes/v1/minutes/:minute_token/transcript")
             }
@@ -929,6 +932,7 @@ impl SensitiveResource {
             Self::AcsUserFace => "ACS user face",
             Self::CorehrFile => "CoreHR file",
             Self::CorehrSignatureFile => "CoreHR signature file",
+            Self::MinutesArtifacts => "Minutes artifacts",
             Self::MinutesTranscript => "Minutes transcript",
             Self::MinutesSpeakers => "Minutes speakers",
             Self::MinutesPermissionApply => "Minutes permission request",

@@ -3,6 +3,7 @@ mod common;
 use common::{
     check, http_response, http_response_with_headers, mock_server_with_requests, success,
 };
+use larksuite_oapi_sdk_rs::service::go_compatibility::GoCompatibilityEndpoint;
 use larksuite_oapi_sdk_rs::service::minutes::{
     GetTranscriptQuery, RequestedPermission, TodoOperation, UploadMinutesRespData, WordReplacement,
 };
@@ -135,7 +136,7 @@ async fn assert_user_operations_rejected(sdk: &LarkClient, option: &RequestOptio
 }
 
 #[tokio::test]
-async fn minutes_writes_reject_invalid_input_and_credential_overrides_before_io() {
+async fn minutes_operations_reject_invalid_input_and_credential_overrides_before_io() {
     let (addr, server, requests) = mock_server_with_requests(vec![success(json!({}))]).await;
     let sdk = client(addr);
     let minutes = sdk.minutes().minutes;
@@ -149,6 +150,12 @@ async fn minutes_writes_reject_invalid_input_and_credential_overrides_before_io(
         "private%2Ffile",
         "private\nfile",
     ] {
+        let err = minutes
+            .artifacts(file, &RequestOption::default())
+            .await
+            .unwrap_err();
+        assert!(matches!(err, LarkError::IllegalParam(_)));
+        assert!(!format!("{err} {err:?}").contains("private"));
         let err = minutes.upload(file, &user()).await.unwrap_err();
         assert!(matches!(err, LarkError::IllegalParam(_)));
         assert!(!format!("{err:?}").contains("private"));
@@ -278,6 +285,10 @@ async fn minutes_writes_reject_invalid_input_and_credential_overrides_before_io(
     ] {
         let minutes = client.minutes().minutes;
         assert_user_operations_rejected(client, &option).await;
+        assert!(matches!(
+            minutes.artifacts("obcn123", &option).await,
+            Err(LarkError::IllegalParam(_))
+        ));
         assert!(matches!(
             minutes
                 .apply_permission("obcn123", RequestedPermission::View, &option)
@@ -1356,6 +1367,165 @@ async fn transcript_operations_redact_typed_and_raw_diagnostics() {
             "/open-apis/minutes/v1/minutes/:minute_token/transcript/{action}"
         )));
     }
+    assert!(!logs.contains("private-"));
+    server.abort();
+}
+
+#[tokio::test]
+async fn artifacts_preserve_chapters_todos_and_absent_fields_for_both_identities() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({
+            "summary":"## Meeting\n",
+            "minute_chapters":[{"title":"Scope","start_ms":"0","stop_ms":"120000","summary_content":"**Decisions**"}],
+            "minute_todos":[{"todo_id":"001","content":"Publish","assignees":["ou_b","ou_a"],"is_done":false,"operation":"future"}],
+            "keywords":["release"],
+            "transcript":"Speaker: Hi\n"
+        })),
+        success(json!({"minute_todos":[{}],"keywords":[],"transcript":null})),
+    ]).await;
+    let sdk = client(addr);
+    let minutes = sdk.minutes().minutes;
+    let data = minutes
+        .artifacts("obcn123", &user())
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    assert_eq!(data.summary.as_deref(), Some("## Meeting\n"));
+    assert_eq!(data.transcript.as_deref(), Some("Speaker: Hi\n"));
+    assert_eq!(data.keywords.unwrap(), ["release"]);
+    let chapters = data.minute_chapters.unwrap();
+    assert_eq!(chapters[0].title.as_deref(), Some("Scope"));
+    assert_eq!(chapters[0].start_ms.as_deref(), Some("0"));
+    assert_eq!(chapters[0].stop_ms.as_deref(), Some("120000"));
+    assert_eq!(
+        chapters[0].summary_content.as_deref(),
+        Some("**Decisions**")
+    );
+    let todos = data.minute_todos.unwrap();
+    assert_eq!(todos[0].todo_id.as_deref(), Some("001"));
+    assert_eq!(todos[0].content.as_deref(), Some("Publish"));
+    assert_eq!(todos[0].assignees.as_ref().unwrap(), &["ou_b", "ou_a"]);
+    assert_eq!(todos[0].is_done, Some(false));
+    assert_eq!(todos[0].operation.as_deref(), Some("future"));
+
+    let tenant = RequestOption {
+        tenant_access_token: Some("tenant".into()),
+        ..Default::default()
+    };
+    let partial = minutes
+        .artifacts("文", &tenant)
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    assert!(partial.summary.is_none());
+    assert!(partial.transcript.is_none());
+    assert!(partial.minute_chapters.is_none());
+    assert!(partial.keywords.unwrap().is_empty());
+    assert_eq!(partial.minute_todos.unwrap()[0].is_done, None);
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    check(
+        &requests[0],
+        "GET /open-apis/minutes/v1/minutes/obcn123/artifacts",
+        "user",
+        None,
+    );
+    check(
+        &requests[1],
+        "GET /open-apis/minutes/v1/minutes/%E6%96%87/artifacts",
+        "tenant",
+        None,
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn artifacts_return_processing_without_polling_and_redact_all_request_paths() {
+    static LOGS: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(Vec::new());
+    let guard = capture_logs(&LOGS);
+    let failure = |status, code| {
+        http_response_with_headers(
+            status,
+            "Content-Type: application/json\r\nX-Tt-Logid: safe-id\r\n",
+            &json!({"code":code,"msg":"private-echo","data":"private-text"}).to_string(),
+        )
+    };
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        failure(200, 2091003),
+        failure(403, 2091005),
+        failure(403, 2091005),
+        failure(403, 2091005),
+        success(json!({"summary":"private-summary","minute_todos":"private-malformed"})),
+        success(json!({"transcript":"private-transcript"})),
+    ])
+    .await;
+    let sdk = LarkClient::builder("app", "secret")
+        .base_url(format!("http://{addr}"))
+        .log_req_at_debug()
+        .build()
+        .unwrap();
+    let option = user();
+    let minutes = sdk.minutes().minutes;
+    let processing = minutes
+        .artifacts("private-token", &option)
+        .await
+        .unwrap_err();
+    assert_eq!(requests.lock().unwrap().len(), 1);
+    let denied = minutes
+        .artifacts("private-token", &option)
+        .await
+        .unwrap_err();
+    let bridge = sdk
+        .go_compatibility()
+        .request(
+            GoCompatibilityEndpoint::GetMinutesV1MinutesByMinuteTokenArtifacts,
+            [("minute_token", "private-token")],
+            [] as [(&str, &str); 0],
+            None,
+            &option,
+        )
+        .await
+        .unwrap_err();
+    let req = ApiReq::new(
+        http::Method::GET,
+        "/gateway/open-apis/minutes/v1/minutes/./private-extra/%2e%2e/private-token/artifacts/?x=private-query",
+    );
+    let raw = sdk
+        .raw_request_typed_with_token::<Value>(req, AccessTokenType::User, &option)
+        .await
+        .unwrap_err();
+    for (err, code) in [
+        (processing, 2091003),
+        (denied, 2091005),
+        (bridge, 2091005),
+        (raw, 2091005),
+    ] {
+        assert!(!format!("{err} {err:?}").contains("private-"));
+        let LarkError::Api(api) = err else {
+            panic!("expected platform error")
+        };
+        assert_eq!(api.code, code);
+        assert_eq!(api.error.unwrap().log_id.as_deref(), Some("safe-id"));
+    }
+    let malformed = minutes
+        .artifacts("private-token", &option)
+        .await
+        .unwrap_err();
+    assert!(!format!("{malformed} {malformed:?}").contains("private-"));
+    let data = minutes
+        .artifacts("private-token", &option)
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    assert_eq!(data.transcript.as_deref(), Some("private-transcript"));
+    drop(guard);
+    assert_eq!(requests.lock().unwrap().len(), 6);
+    let captured = LOGS.lock().unwrap();
+    let logs = String::from_utf8_lossy(&captured);
+    assert!(logs.contains("/open-apis/minutes/v1/minutes/:minute_token/artifacts"));
     assert!(!logs.contains("private-"));
     server.abort();
 }

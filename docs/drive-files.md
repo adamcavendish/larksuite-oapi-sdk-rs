@@ -341,6 +341,42 @@ Choose `RequestedPermission::Edit` to request editing access. A successful
 grant access. A failed read never triggers an automatic application. Each explicit
 call sends one request without retries, redirects or identity changes.
 
+## Reading Minutes artifacts
+
+Call `client.minutes().minutes.artifacts` with a bare minute token and a user
+or tenant token with `minutes:minutes.artifacts:read`. One GET returns the
+available summary, chapters, to-dos, keywords and transcript text. Chapter
+offsets are decimal strings in milliseconds. For a formatted TXT or SRT file,
+use [transcript download](#download-a-minutes-transcript).
+
+The configured read retry policy applies. Platform code `2091003` means
+generation is still in progress. Decide when to read again. The SDK does
+not poll or request permission. A missing list is distinct from an empty
+list, and an absent completion state is unknown.
+
+This example returns the IDs of open items for a caller to select before
+[editing a to-do](#editing-to-dos). Keep the returned recording content
+and identifiers out of logs.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+
+async fn open_todo_ids(
+    client: &LarkClient,
+    minute_token: &str,
+    option: &RequestOption,
+) -> Result<Option<Vec<String>>, LarkError> {
+    let response = client.minutes().minutes.artifacts(minute_token, option).await?;
+    let todos = response.data.and_then(|data| data.minute_todos);
+    Ok(todos.map(|items| {
+        items.into_iter()
+            .filter(|item| item.is_done == Some(false))
+            .filter_map(|item| item.todo_id)
+            .collect()
+    }))
+}
+```
+
 ## Editing Minutes
 
 Use a user token with `minutes:minutes:update` and edit access to the
@@ -348,11 +384,10 @@ recording. An app's approved access does not grant that user permission.
 Pass the bare minute token and nonblank text. The SDK preserves the original
 text, including Markdown indentation and trailing newlines.
 
-**`replace_summary` overwrites the entire AI summary.** If you need the
-current text, read it first with the [compatibility API](go-compatibility.md)
-using `GetMinutesV1MinutesByMinuteTokenArtifacts` and the `minute_token`
-path parameter. The response's `data.summary` contains the summary when
-available. Neither edit reads the recording or requests access automatically.
+**`replace_summary` overwrites the entire AI summary.** The example below
+also needs [artifact read access](#reading-minutes-artifacts). It appends a
+decision only when the server returns a summary. Reading and replacing are
+separate operations. A concurrent edit can still be overwritten.
 
 ```rust,no_run
 use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
@@ -365,8 +400,11 @@ let option = RequestOption {
 let minutes = client.minutes().minutes;
 minutes.update_topic(minute_token, "Release review", &option).await?;
 
-let summary = "## Decisions\n\n- Publish the release notes on Friday.\n";
-minutes.replace_summary(minute_token, summary, &option).await?;
+let response = minutes.artifacts(minute_token, &option).await?;
+if let Some(mut summary) = response.data.and_then(|data| data.summary) {
+    summary.push_str("\n\n## Decisions\n\n- Publish the release notes on Friday.\n");
+    minutes.replace_summary(minute_token, &summary, &option).await?;
+}
 # Ok(())
 # }
 ```
@@ -385,9 +423,8 @@ access to the recording. Pass a single operation or mix operations in a
 nonempty slice. The SDK checks the entire slice before sending one request
 in the supplied order. It neither reads the list nor requests access.
 
-To look up existing IDs, use the [compatibility API](go-compatibility.md)
-with `GetMinutesV1MinutesByMinuteTokenArtifacts` and read
-`data.minute_todos[].todo_id`. Adding or updating a to-do requires nonblank
+Use the [artifact read](#reading-minutes-artifacts) to find the
+`todo_id` of each item to change. Adding or updating a to-do requires nonblank
 plain text and an explicit completion status. To reopen an item, include
 its text and set `is_done` to `false`.
 
