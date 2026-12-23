@@ -1,5 +1,7 @@
 //! Video Conference (VC) v1 event handlers.
 
+use std::fmt;
+
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Serialize};
 
@@ -370,7 +372,7 @@ pub struct ParticipantLeftItem {
     pub leave_time: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct TranscriptItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -380,11 +382,37 @@ pub struct TranscriptItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "optional_millis")]
     pub start_time_ms: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "optional_millis")]
     pub end_time_ms: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sentence_id: Option<String>,
+}
+
+// Recording transcripts use both JSON integers and decimal strings.
+fn optional_millis<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Millis {
+        Text(String),
+        Number(i64),
+    }
+    Ok(
+        Option::<Millis>::deserialize(deserializer)?.map(|value| match value {
+            Millis::Text(text) => text,
+            Millis::Number(number) => number.to_string(),
+        }),
+    )
+}
+
+impl fmt::Debug for TranscriptItem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TranscriptItem").finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -593,6 +621,24 @@ pub struct P2VcMeetingAllMeetingEndedV1 {
     pub operator: Option<MeetingEventUser>,
 }
 
+/// The start of a meeting associated with the subscribed participant.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct P2VcMeetingParticipantMeetingStartedV1 {
+    /// Meeting metadata, including the calendar event ID when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meeting: Option<MeetingEventMeeting>,
+}
+
+/// The subscribed participant joined a meeting.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct P2VcMeetingParticipantMeetingJoinedV1 {
+    /// Meeting metadata, including the calendar event ID when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meeting: Option<MeetingEventMeeting>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct P2VcMeetingParticipantMeetingEndedV1 {
@@ -613,11 +659,68 @@ pub struct P2VcNoteGeneratedV1Data {
     pub subscriber_ids: Option<Vec<UserId>>,
 }
 
+/// A generated meeting note, preserving the original public envelope.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(from = "NoteGeneratedWire")]
 #[non_exhaustive]
 pub struct P2VcNoteGeneratedV1 {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// The note and its subscribers, if supplied.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub event: Option<P2VcNoteGeneratedV1Data>,
+}
+
+// EventDispatcher passes the inner body. Direct callers may supply the envelope.
+#[derive(Deserialize)]
+struct NoteGeneratedWire {
+    event: Option<P2VcNoteGeneratedV1Data>,
+    #[serde(flatten)]
+    body: P2VcNoteGeneratedV1Data,
+}
+
+impl From<NoteGeneratedWire> for P2VcNoteGeneratedV1 {
+    fn from(wire: NoteGeneratedWire) -> Self {
+        let body = wire.body;
+        Self {
+            event: wire.event.or_else(|| {
+                (body.note_id.is_some() || body.subscriber_ids.is_some()).then_some(body)
+            }),
+        }
+    }
+}
+
+/// A recording device session started or finished uploading.
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct RecordingSession {
+    /// Correlates start, transcript and end notifications for one session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unique_key: Option<String>,
+    /// Device source, currently `recording_bean`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+}
+
+impl fmt::Debug for RecordingSession {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RecordingSession").finish_non_exhaustive()
+    }
+}
+
+/// The device started recording.
+pub type P2VcRecordingRecordingStartedV1 = RecordingSession;
+/// The device finished recording and uploading.
+pub type P2VcRecordingRecordingEndedV1 = RecordingSession;
+
+/// One batch of transcript items for a recording device session.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct P2VcRecordingRecordingTranscriptGeneratedV1 {
+    /// Session key and recording source.
+    #[serde(flatten)]
+    pub session: RecordingSession,
+    /// Sentences in delivery order, with start and end times in milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcript_items: Option<Vec<TranscriptItem>>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -749,10 +852,25 @@ event_handlers! {
         : "vc.meeting.all_meeting_started_v1",
     on_p2_vc_meeting_all_meeting_ended_v1 => P2VcMeetingAllMeetingEndedV1
         : "vc.meeting.all_meeting_ended_v1",
+    /// Handle the start of a meeting associated with the subscribed user.
+    on_p2_vc_meeting_participant_meeting_started_v1 => P2VcMeetingParticipantMeetingStartedV1
+        : "vc.meeting.participant_meeting_started_v1",
+    /// Handle the subscribed user joining a meeting.
+    on_p2_vc_meeting_participant_meeting_joined_v1 => P2VcMeetingParticipantMeetingJoinedV1
+        : "vc.meeting.participant_meeting_joined_v1",
     on_p2_vc_meeting_participant_meeting_ended_v1 => P2VcMeetingParticipantMeetingEndedV1
         : "vc.meeting.participant_meeting_ended_v1",
     on_p2_vc_note_generated_v1 => P2VcNoteGeneratedV1
         : "vc.note.generated_v1",
+    /// Handle a recording device starting a session.
+    on_p2_vc_recording_recording_started_v1 => P2VcRecordingRecordingStartedV1
+        : "vc.recording.recording_started_v1",
+    /// Handle a batch of transcript items from a recording device.
+    on_p2_vc_recording_recording_transcript_generated_v1 => P2VcRecordingRecordingTranscriptGeneratedV1
+        : "vc.recording.recording_transcript_generated_v1",
+    /// Handle a recording device finishing its upload.
+    on_p2_vc_recording_recording_ended_v1 => P2VcRecordingRecordingEndedV1
+        : "vc.recording.recording_ended_v1",
     on_p2_vc_meeting_recording_started_v1 => P2VcMeetingRecordingStartedV1
         : "vc.meeting.recording_started_v1",
     on_p2_vc_meeting_recording_ended_v1 => P2VcMeetingRecordingEndedV1

@@ -1,3 +1,6 @@
+use std::sync::mpsc;
+
+use larksuite_oapi_sdk_rs::event::{EventDispatcher, EventReq};
 use larksuite_oapi_sdk_rs::events::vc::{
     P2VcMeetingLeftV1, P2VcMeetingParticipantMeetingEndedV1, P2VcMeetingRecordingReadyV1,
     P2VcMeetingStartedV1, P2VcNoteGeneratedV1, P2VcReserveConfigUpdatedV1, P2VcRoomCreatedV1,
@@ -344,4 +347,175 @@ fn vc_note_generated_event_is_typed() {
 
     let empty: P2VcNoteGeneratedV1 = serde_json::from_value(serde_json::json!({})).unwrap();
     assert!(empty.event.is_none());
+}
+
+async fn dispatch(dispatcher: &EventDispatcher, key: &str, event: serde_json::Value) {
+    let body = serde_json::json!({
+        "schema": "2.0",
+        "header": {"event_id": "event-1", "event_type": key, "create_time": "1608725989000"},
+        "event": event
+    });
+    let response = dispatcher
+        .handle(EventReq {
+            headers: Default::default(),
+            body: serde_json::to_vec(&body).unwrap(),
+            request_uri: "/events".into(),
+        })
+        .await;
+    assert_eq!(response.status_code, 200, "{key}");
+}
+
+#[tokio::test]
+async fn note_generated_delivers_the_note_and_subscribers_from_the_event_body() {
+    let (tx, rx) = mpsc::channel();
+    let dispatcher = EventDispatcher::new("", "").on_p2_vc_note_generated_v1(move |note| {
+        tx.send(note.event).unwrap();
+        async { Ok(()) }
+    });
+    dispatch(
+        &dispatcher,
+        "vc.note.generated_v1",
+        serde_json::json!({
+            "note_id": "note-1", "subscriber_ids": [{"open_id": "ou_subscriber"}]
+        }),
+    )
+    .await;
+    let data = rx.try_recv().unwrap().expect("dispatched note data");
+    assert_eq!(data.note_id.as_deref(), Some("note-1"));
+    assert_eq!(
+        data.subscriber_ids.unwrap()[0].open_id(),
+        Some("ou_subscriber")
+    );
+}
+
+#[tokio::test]
+async fn participant_events_and_minutes_use_distinct_handlers() {
+    let (tx, rx) = mpsc::channel();
+    let started = tx.clone();
+    let joined = tx.clone();
+    let ended = tx.clone();
+    let dispatcher = EventDispatcher::new("", "")
+        .on_p2_vc_meeting_participant_meeting_started_v1(move |event| {
+            started
+                .send(("started", event.meeting.unwrap().id))
+                .unwrap();
+            async { Ok(()) }
+        })
+        .on_p2_vc_meeting_participant_meeting_joined_v1(move |event| {
+            joined
+                .send(("joined", event.meeting.unwrap().calendar_event_id))
+                .unwrap();
+            async { Ok(()) }
+        })
+        .on_p2_vc_meeting_participant_meeting_ended_v1(move |event| {
+            ended
+                .send(("ended", event.meeting.unwrap().end_time))
+                .unwrap();
+            async { Ok(()) }
+        })
+        .on_p2_minutes_minute_generated_v1(move |event| {
+            tx.send(("generated", event.minute_token)).unwrap();
+            async { Ok(()) }
+        });
+    for (key, expected) in [
+        (
+            "vc.meeting.participant_meeting_started_v1",
+            ("started", "meeting-id"),
+        ),
+        (
+            "vc.meeting.participant_meeting_joined_v1",
+            ("joined", "calendar-id"),
+        ),
+        (
+            "vc.meeting.participant_meeting_ended_v1",
+            ("ended", "1608883899"),
+        ),
+    ] {
+        dispatch(
+            &dispatcher,
+            key,
+            serde_json::json!({"meeting": {
+                "id": "meeting-id", "calendar_event_id": "calendar-id", "end_time": "1608883899"
+            }}),
+        )
+        .await;
+        let (handler, value) = rx.try_recv().unwrap();
+        assert_eq!((handler, value.unwrap().as_str()), expected);
+    }
+    dispatch(
+        &dispatcher,
+        "minutes.minute.generated_v1",
+        serde_json::json!({"minute_token": "minute-1"}),
+    )
+    .await;
+    assert_eq!(
+        rx.try_recv().unwrap(),
+        ("generated", Some("minute-1".into()))
+    );
+}
+
+#[tokio::test]
+async fn device_recordings_preserve_the_session_and_redact_transcript_debug_output() {
+    let (tx, rx) = mpsc::channel();
+    let start = tx.clone();
+    let (batches, received) = mpsc::channel();
+    let dispatcher = EventDispatcher::new("", "")
+        .on_p2_vc_recording_recording_started_v1(move |event| {
+            start.send(("started", event)).unwrap();
+            async { Ok(()) }
+        })
+        .on_p2_vc_recording_recording_ended_v1(move |event| {
+            tx.send(("ended", event)).unwrap();
+            async { Ok(()) }
+        })
+        .on_p2_vc_recording_recording_transcript_generated_v1(move |event| {
+            batches.send(event).unwrap();
+            async { Ok(()) }
+        });
+    for (key, expected) in [
+        ("vc.recording.recording_started_v1", "started"),
+        ("vc.recording.recording_ended_v1", "ended"),
+    ] {
+        dispatch(
+            &dispatcher,
+            key,
+            serde_json::json!({"source":"recording_bean","unique_key":"private-key"}),
+        )
+        .await;
+        let (handler, session) = rx.try_recv().unwrap();
+        assert_eq!(handler, expected);
+        assert_eq!(session.unique_key.as_deref(), Some("private-key"));
+        assert_eq!(session.source.as_deref(), Some("recording_bean"));
+    }
+    dispatch(
+        &dispatcher,
+        "vc.recording.recording_transcript_generated_v1",
+        serde_json::json!({
+            "source": "recording_bean", "unique_key": "private-key",
+            "transcript_items": [{
+                "speaker": {"id": {"open_id":"private-id"}, "user_name":"private-name"},
+                "text": "private-text", "language":"en_us", "sentence_id":"private-sentence",
+                "start_time_ms":"1761782399000", "end_time_ms":1761782400000_i64
+            }, {"start_time_ms":null}]
+        }),
+    )
+    .await;
+    let batch = received.try_recv().unwrap();
+    assert!(!format!("{batch:?}").contains("private-"));
+    assert_eq!(batch.session.unique_key.as_deref(), Some("private-key"));
+    let items = batch.transcript_items.unwrap();
+    assert_eq!(items.len(), 2);
+    let first = &items[0];
+    let speaker = first.speaker.as_ref().unwrap();
+    assert_eq!(speaker.user_name.as_deref(), Some("private-name"));
+    assert_eq!(
+        speaker.structured_id.as_ref().unwrap().open_id(),
+        Some("private-id")
+    );
+    assert_eq!(first.text.as_deref(), Some("private-text"));
+    assert_eq!(first.sentence_id.as_deref(), Some("private-sentence"));
+    assert_eq!(first.start_time_ms.as_deref(), Some("1761782399000"));
+    assert_eq!(first.end_time_ms.as_deref(), Some("1761782400000"));
+    assert!(items[1].start_time_ms.is_none());
+    assert!(items[1].end_time_ms.is_none());
 }

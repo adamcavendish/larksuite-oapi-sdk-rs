@@ -275,6 +275,82 @@ Use `CardActionHandler::new` to serialize a JSON value, including a JSON
 string. Use `new_custom` to choose the HTTP status. All three constructors
 use the same signature, credential rotation and URL challenge checks.
 
+## Subscribe to Minutes and video conference events
+
+Enable each event in the developer console and grant the corresponding
+scope. Register the handler on your webhook or WebSocket dispatcher before
+subscribing. The REST call selects an event type for the current user across
+resources. It needs a user access token even if the app already receives
+other events over a tenant connection.
+
+| Resource | Console event keys | User scope |
+| --- | --- | --- |
+| `client.minutes().minutes` | `minutes.minute.generated_v1` | `minutes:minutes.basic:read` |
+| `client.vc().meeting` | `vc.meeting.participant_meeting_started_v1`, `vc.meeting.participant_meeting_joined_v1`, `vc.meeting.participant_meeting_ended_v1` | `vc:meeting.meetingevent:read` |
+| `client.vc().note()` | `vc.note.generated_v1` | `vc:note:read` |
+| `client.vc().recording()` | `vc.recording.recording_started_v1`, `vc.recording.recording_transcript_generated_v1`, `vc.recording.recording_ended_v1` | `vc:recording:read` |
+
+For example, pass a generated Minutes token to your application for an
+[explicit read](drive-files.md#searching-minutes). The event handler makes
+no follow-up API requests.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::{EventDispatcher, LarkClient, LarkError, RequestOption};
+
+fn register(dispatcher: EventDispatcher, queue: tokio::sync::mpsc::Sender<String>) -> EventDispatcher {
+    dispatcher.on_p2_minutes_minute_generated_v1(move |event| {
+        let queue = queue.clone();
+        async move {
+            if let Some(token) = event.minute_token {
+                queue.send(token).await.map_err(|_| LarkError::Event("queue closed".into()))?;
+            }
+            Ok(())
+        }
+    })
+}
+
+async fn subscribe(client: &LarkClient, user_token: &str) -> Result<(), LarkError> {
+    let option = RequestOption {
+        user_access_token: Some(user_token.into()),
+        ..Default::default()
+    };
+    client.minutes().minutes.subscribe_generated(&option).await?;
+    Ok(())
+}
+```
+
+For meeting notes use `client.vc().note().subscribe_generated(&option)`.
+The `on_p2_vc_note_generated_v1` handler receives the note ID and subscriber
+IDs in its payload's `event` field. Both generation subscriptions have a
+matching `unsubscribe_generated` method.
+
+Choose each participant or device event independently. The device events
+cover a `recording_bean` connected to Feishu software. They use a separate
+event family from `vc.meeting.recording_*`. Correlate transcript batches
+by `session.unique_key`. Sentence times are milliseconds. Keep transcript
+text, speaker identities and tokens out of logs.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::service::vc::{ParticipantMeetingEvent, RecordingEvent};
+# use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+# async fn start(client: &LarkClient, option: &RequestOption) -> Result<(), LarkError> {
+client.vc().meeting.subscribe(ParticipantMeetingEvent::Joined, option).await?;
+client.vc().recording().subscribe(RecordingEvent::TranscriptGenerated, option).await?;
+# Ok(())
+# }
+# async fn stop(client: &LarkClient, option: &RequestOption) -> Result<(), LarkError> {
+// After the last consumer for each user and event type has stopped.
+client.vc().meeting.unsubscribe(ParticipantMeetingEvent::Joined, option).await?;
+client.vc().recording().unsubscribe(RecordingEvent::TranscriptGenerated, option).await?;
+# Ok(())
+# }
+```
+
+Every change is a separate POST sent once without retries or redirects.
+Keep track of successful subscriptions if a later call fails. Disconnecting
+or dropping a dispatcher leaves subscriptions in place. Only unsubscribe
+when no other consumer needs that user's event.
+
 ## Creating and reading calendar events
 
 **The existing `event.create` method now sends one request.** A timeout can
