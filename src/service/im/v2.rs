@@ -6,7 +6,9 @@ use crate::error::LarkError;
 use crate::req::RequestOption;
 use crate::service::common::RestRequest;
 
+mod chat_search;
 mod feed_shortcuts;
+pub use chat_search::*;
 pub use feed_shortcuts::*;
 
 // ── Response data types ───────────────────────────────────────────────────────

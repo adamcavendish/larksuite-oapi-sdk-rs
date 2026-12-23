@@ -19,6 +19,9 @@ use larksuite_oapi_sdk_rs::service::im::v1::{
     MessageReactionQuery, MessageType, MgetMessageQuery, PatchMessageReqBody, ReplyMessageReqBody,
     SearchMessageQuery, UpdateMessageReqBody,
 };
+use larksuite_oapi_sdk_rs::service::im::v2::{
+    ChatSearchMode, ChatSearchSorter, ChatSearchType, SearchChatV2Query,
+};
 use larksuite_oapi_sdk_rs::{AccessTokenType, ApiReq, LarkClient, LarkError};
 use serde_json::json;
 use tracing_subscriber::fmt::MakeWriter;
@@ -539,6 +542,13 @@ async fn batch_reads_reject_invalid_credentials_and_download_mode_before_io() {
             Err(LarkError::IllegalParam(_))
         ));
         assert!(matches!(
+            sdk.im_v2()
+                .chat()
+                .search(&SearchChatV2Query::new().query("test"), &option)
+                .await,
+            Err(LarkError::IllegalParam(_))
+        ));
+        assert!(matches!(
             sdk.im()
                 .message
                 .search(&SearchMessageQuery::new("test"), &option)
@@ -618,7 +628,7 @@ async fn batch_diagnostics_hide_ids_and_bodies_for_typed_and_raw_reads() {
         private,
         success(json!({"items":[]})),
     ];
-    responses.extend(vec![rejection; 6]);
+    responses.extend(vec![rejection; 9]);
     let (addr, server, requests) = mock_server_with_requests(responses).await;
     let client = LarkClient::builder("app", "secret")
         .base_url(format!("http://{addr}"))
@@ -682,6 +692,23 @@ async fn batch_diagnostics_hide_ids_and_bodies_for_typed_and_raw_reads() {
         BatchMessageReactionsQuery::new([MessageReactionQuery::new("om_private-id")]).unwrap();
     for (endpoint, path, value, typed) in [
         (
+            GoCompatibilityEndpoint::PostImV2ChatsSearch,
+            "/gateway/open-apis/im/v2/chats/./extra/%2e%2e/search/?x=private-param",
+            json!({"query":"private-query","filter":{"member_ids":["ou_private-user"]}}),
+            client
+                .im_v2()
+                .chat()
+                .search(
+                    &SearchChatV2Query::new()
+                        .query("private-query")
+                        .member_ids(&["ou_private-user"])
+                        .page_token("private-cursor"),
+                    &batch_user(),
+                )
+                .await
+                .unwrap_err(),
+        ),
+        (
             GoCompatibilityEndpoint::PostImV1MessagesSearch,
             "/gateway/open-apis/im/v1/messages/./search",
             json!({"query":"private-query"}),
@@ -728,10 +755,11 @@ async fn batch_diagnostics_hide_ids_and_bodies_for_typed_and_raw_reads() {
             assert_eq!(api.error.unwrap().log_id.as_deref(), Some("safe-id"));
         }
     }
-    assert_eq!(requests.lock().unwrap().len(), 13);
+    assert_eq!(requests.lock().unwrap().len(), 16);
     let captured = LOGS.lock().unwrap();
     let logs = String::from_utf8_lossy(&captured);
-    assert_eq!(logs.matches("lark.request method=").count(), 13);
+    assert_eq!(logs.matches("lark.request method=").count(), 16);
+    assert!(logs.contains("/open-apis/im/v2/chats/search"));
     assert!(logs.contains("/open-apis/im/v1/messages/search"));
     assert!(logs.contains("/open-apis/im/v1/messages/reactions/batch_query"));
     assert!(logs.contains("/open-apis/im/v1/messages/mget"));
@@ -997,5 +1025,190 @@ async fn invalid_search_and_reaction_queries_fail_before_io() {
         Err(LarkError::IllegalParam(_))
     ));
     assert!(requests.lock().unwrap().is_empty());
+    server.abort();
+}
+
+#[tokio::test]
+async fn chat_search_keeps_filters_and_notices_across_empty_pages_and_resume() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({
+            "items": [], "has_more": true, "notice": "partial",
+            "page_token": "", "next_page_token": "resume"
+        })),
+        success(json!({
+            "items": [{"id": "hit", "display_info": "<h>研发</h>", "meta_data": {
+                "chat_id": "oc_chat", "chat_mode": "topic", "external": false,
+                "owner_id": "ou_owner", "name": "研发", "chat_status": "future"
+            }}, {"id": "no-meta"}],
+            "total": 3, "has_more": true, "page_token": "preferred", "next_page_token": "unused"
+        })),
+        success(json!({"has_more": false, "page_token": "ignored"})),
+    ])
+    .await;
+    let client = client_for(addr);
+    let option = batch_user();
+    let query = SearchChatV2Query::new()
+        .query("研发-A")
+        .search_types(&[ChatSearchType::Private, ChatSearchType::PublicNotJoined])
+        .chat_modes(&[ChatSearchMode::Topic, ChatSearchMode::Group])
+        .member_ids(&["ou_one", "ou_two"])
+        .is_manager(false)
+        .disable_search_by_user(true)
+        .sorter(ChatSearchSorter::MemberCountDesc)
+        .user_id_type("open_id")
+        .page_size(100);
+    let mut pages = client
+        .im_v2()
+        .chat()
+        .search_pages(query.page_token("start"), &option);
+    assert!(requests.lock().unwrap().is_empty());
+    let first = pages.next().await.unwrap().unwrap().data.unwrap();
+    assert_eq!(first.notice.as_deref(), Some("partial"));
+    assert!(first.items.unwrap().is_empty());
+    assert_eq!(pages.next_page_token(), Some("resume"));
+    let second = pages.next().await.unwrap().unwrap().data.unwrap();
+    assert!(second.notice.is_none());
+    assert_eq!(second.total, Some(3));
+    assert_eq!(second.next_page_token(), Some("preferred"));
+    assert_eq!(second.next_page_token.as_deref(), Some("unused"));
+    let items = second.items.unwrap();
+    assert_eq!(items[0].id.as_deref(), Some("hit"));
+    assert_eq!(items[0].display_info.as_deref(), Some("<h>研发</h>"));
+    let meta = items[0].meta_data.as_ref().unwrap();
+    assert_eq!(meta.chat_id.as_deref(), Some("oc_chat"));
+    assert_eq!(meta.chat_mode.as_deref(), Some("topic"));
+    assert_eq!(meta.external, Some(false));
+    assert_eq!(meta.chat_status.as_deref(), Some("future"));
+    assert_eq!(items[1].id.as_deref(), Some("no-meta"));
+    assert!(items[1].meta_data.is_none());
+    let resume = query.page_token(pages.next_page_token().unwrap());
+    let mut resumed = client.im_v2().chat().search_pages(resume, &option);
+    let last = resumed.next().await.unwrap().unwrap().data.unwrap();
+    assert_eq!(last.next_page_token(), None);
+    assert!(resumed.next().await.unwrap().is_none());
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    for (request, cursor) in requests.iter().zip(["start", "resume", "preferred"]) {
+        check(
+            request,
+            &format!(
+                "POST /open-apis/im/v2/chats/search?page_size=100&page_token={cursor}&user_id_type=open_id"
+            ),
+            "batch-user",
+            Some(json!({
+                "query": "研发-A", "sorter": "member_count_desc",
+                "filter": {"search_types":["private","public_not_joined"],
+                    "chat_modes":["thread","default"],"member_ids":["ou_one","ou_two"],
+                    "is_manager":false,"disable_search_by_user":true}
+            })),
+        );
+    }
+    server.abort();
+}
+
+#[tokio::test]
+async fn chat_search_accepts_members_alone_and_rejects_invalid_queries_before_io() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({"has_more":true,"page_token":"later"})),
+        success(json!({})),
+    ])
+    .await;
+    let client = client_for(addr);
+    let chat = client.im_v2().chat();
+    let option = batch_tenant();
+    let base = SearchChatV2Query::new().query("private-query");
+    let too_long = "搜".repeat(51);
+    for query in [
+        SearchChatV2Query::new().is_manager(true),
+        base.query(" "),
+        base.query(&too_long),
+        base.page_size(0),
+        base.page_size(101),
+        base.page_token(""),
+        base.user_id_type(" "),
+        base.member_ids(&[]),
+        base.member_ids(&["ou_private"; 51]),
+        base.member_ids(&["private-user"]),
+        base.member_ids(&["ou_"]),
+        base.member_ids(&["ou_private id"]),
+        base.search_types(&[]),
+        base.chat_modes(&[]),
+        base.chat_modes(&[ChatSearchMode::Topic, ChatSearchMode::Topic]),
+    ] {
+        let error = chat.search(&query, &option).await.unwrap_err();
+        assert!(matches!(error, LarkError::IllegalParam(_)));
+        assert!(!format!("{error:?} {error}").contains("private"));
+    }
+    assert!(requests.lock().unwrap().is_empty());
+    let ids: Vec<_> = (0..50).map(|i| format!("member_{i}")).collect();
+    let members: Vec<_> = ids.iter().map(String::as_str).collect();
+    let query = SearchChatV2Query::new()
+        .member_ids(&members)
+        .user_id_type("user_id")
+        .page_size(1);
+    let page = chat.search(&query, &option).await.unwrap().data.unwrap();
+    assert_eq!(page.next_page_token(), Some("later"));
+    assert_eq!(requests.lock().unwrap().len(), 1);
+    let keyword = "搜".repeat(50);
+    chat.search(&base.query(&keyword), &option).await.unwrap();
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    check(
+        &requests[0],
+        "POST /open-apis/im/v2/chats/search?page_size=1&user_id_type=user_id",
+        "batch-tenant",
+        Some(json!({"filter":{"member_ids":ids}})),
+    );
+    check(
+        &requests[1],
+        "POST /open-apis/im/v2/chats/search",
+        "batch-tenant",
+        Some(json!({"query":keyword})),
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn chat_search_retries_failed_page_and_stops_on_missing_or_cyclic_continuation() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({"has_more":true,"page_token":""})),
+        http_response(200, r#"{"code":9499,"msg":"rejected"}"#),
+        success(json!({"has_more":true,"page_token":"other"})),
+        success(json!({"items":[{"id":"duplicate"}],"has_more":true,"next_page_token":"start"})),
+    ])
+    .await;
+    let client = client_for(addr);
+    let chat = client.im_v2().chat();
+    let option = batch_user();
+    let query = SearchChatV2Query::new()
+        .query("release")
+        .page_token("start");
+    let mut missing = chat.search_pages(query, &option);
+    assert!(matches!(
+        missing.next().await,
+        Err(LarkError::MissingPageToken)
+    ));
+    assert!(missing.next().await.unwrap().is_none());
+    let mut pages = chat.search_pages(query, &option);
+    assert!(matches!(pages.next().await, Err(LarkError::Api(_))));
+    assert_eq!(pages.next_page_token(), Some("start"));
+    assert!(pages.next().await.unwrap().is_some());
+    assert_eq!(pages.next_page_token(), Some("other"));
+    assert!(matches!(
+        pages.next().await,
+        Err(LarkError::RepeatedPageToken)
+    ));
+    assert!(pages.next().await.unwrap().is_none());
+    assert_eq!(pages.next_page_token(), None);
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 4);
+    for (request, token) in requests.iter().zip(["start", "start", "start", "other"]) {
+        check(
+            request,
+            &format!("POST /open-apis/im/v2/chats/search?page_token={token}"),
+            "batch-user",
+            Some(json!({"query":"release"})),
+        );
+    }
     server.abort();
 }

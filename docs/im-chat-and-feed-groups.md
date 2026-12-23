@@ -1,10 +1,68 @@
 # IM chats and feed groups
 
-Use `client.im()` for chat and message resources. The nickname, notification
-and feed group methods operate on the user identified by
+Use `client.im()` for IM v1 resources and `client.im_v2().chat()` for group
+search. The nickname, notification and feed group methods operate on the
+user identified by
 `RequestOption::user_access_token`. Pass raw IDs and let the SDK encode
 path segments. These JSON methods reject custom `Authorization` headers
 and file download mode.
+
+## Searching visible chats
+
+Use `client.im_v2().chat().search(&query, option)` for one page with a user
+or tenant token and `im:chat:read`. This POST read uses the configured retry
+policy and makes no follow-up lookups. The v1 GET at `client.im().chat.search`
+remains available for keyword searches.
+
+Supply a keyword of up to 50 Unicode characters, 1–50 member IDs, or both.
+Omit `query` to search by members alone. Use `ou_` IDs by default. The SDK
+passes keywords unchanged and sends explicit `false` filters. Set
+`page_size` to 1–100 or omit it to use the service default.
+`ChatSearchMode::Group` and `ChatSearchMode::Topic` send `default` and
+`thread` respectively. The response preserves the server's `chat_mode`.
+
+Use `search_pages` to step through results. This example reads at most
+three pages and returns a cursor for resuming with the same filters and
+identity. Each page retains its own `notice`, including when a later
+page omits it.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+use larksuite_oapi_sdk_rs::service::im::v2::{
+    ChatSearchMode, ChatSearchSorter, SearchChatV2Query,
+};
+
+# async fn search(client: &LarkClient, option: &RequestOption, resume: Option<&str>) -> Result<Option<String>, LarkError> {
+let mut query = SearchChatV2Query::new()
+    .member_ids(&["ou_member"])
+    .chat_modes(&[ChatSearchMode::Topic])
+    .sorter(ChatSearchSorter::UpdateTimeDesc)
+    .page_size(20);
+if let Some(token) = resume {
+    query = query.page_token(token);
+}
+
+let mut pages = client.im_v2().chat().search_pages(query, option);
+for _ in 0..3 {
+    let Some(page) = pages.next().await? else { break };
+    let Some(data) = page.data else { continue };
+    if data.notice.is_some() {
+        eprintln!("Check the search notice for incomplete results");
+    }
+    let ids: Vec<_> = data.items.iter().flatten()
+        .filter_map(|item| item.meta_data.as_ref()?.chat_id.as_deref())
+        .collect();
+    println!("Found {} chat IDs", ids.len());
+}
+Ok(pages.next_page_token().map(str::to_owned))
+# }
+```
+
+An empty page can still have a continuation. While `has_more` is true,
+the SDK prefers a nonempty `page_token`, falling back to `next_page_token`.
+A missing or repeated cursor stops traversal with an error. A failed fetch
+leaves the cursor available for retry. Treat result snippets, member IDs
+and cursors as private.
 
 ## Searching messages
 

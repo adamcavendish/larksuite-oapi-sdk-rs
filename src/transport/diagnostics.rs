@@ -722,6 +722,9 @@ impl SensitiveResource {
                     "/open-apis/im/v1/messages/reactions/batch_query",
                 ));
             }
+            "im/v2/chats/search" if method == http::Method::POST => {
+                return Some(Self::ImRead("/open-apis/im/v2/chats/search"));
+            }
             "im/v1/chats/batch_query" if method == http::Method::POST => {
                 return Some(Self::ImRead("/open-apis/im/v1/chats/batch_query"));
             }
