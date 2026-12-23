@@ -52,6 +52,7 @@ Contact user searches, [IM message lists and batch reads](im-chat-and-feed-group
 [secure label lists and updates](drive-files.md#secure-labels),
 Drive quota details, file title updates, new comments, Mindnote node reads and edits,
 [Minutes uploads](drive-files.md#generate-minutes-from-a-drive-file),
+[Minutes searches](drive-files.md#searching-minutes),
 [AI artifact reads](drive-files.md#reading-minutes-artifacts),
 [transcript downloads and reads](drive-files.md#download-a-minutes-transcript),
 [speaker lists and transcript edits](drive-files.md#editing-a-minutes-transcript),

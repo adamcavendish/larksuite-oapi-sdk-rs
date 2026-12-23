@@ -5,7 +5,8 @@ use common::{
 };
 use larksuite_oapi_sdk_rs::service::go_compatibility::GoCompatibilityEndpoint;
 use larksuite_oapi_sdk_rs::service::minutes::{
-    GetTranscriptQuery, RequestedPermission, TodoOperation, UploadMinutesRespData, WordReplacement,
+    GetTranscriptQuery, RequestedPermission, SearchMinutesQuery, TodoOperation,
+    UploadMinutesRespData, WordReplacement,
 };
 use larksuite_oapi_sdk_rs::{
     AccessTokenType, ApiReq, LarkClient, LarkError, ReqBody, RequestOption,
@@ -285,6 +286,12 @@ async fn minutes_operations_reject_invalid_input_and_credential_overrides_before
     ] {
         let minutes = client.minutes().minutes;
         assert_user_operations_rejected(client, &option).await;
+        assert!(matches!(
+            minutes
+                .search(&SearchMinutesQuery::new().query("weekly"), &option)
+                .await,
+            Err(LarkError::IllegalParam(_))
+        ));
         assert!(matches!(
             minutes.artifacts("obcn123", &option).await,
             Err(LarkError::IllegalParam(_))
@@ -785,7 +792,8 @@ async fn permission_requests_hide_typed_and_raw_targets_and_preserve_platform_er
         assert_eq!(e.error.unwrap().log_id.as_deref(), Some("safe-id"));
     }
     drop(guard);
-    let other = ApiReq::new(http::Method::POST, "/open-apis/minutes/v1/minutes/search");
+    // A GET here reads a recording whose token happens to be "search".
+    let other = ApiReq::new(http::Method::GET, "/open-apis/minutes/v1/minutes/search");
     let err = sdk
         .raw_request_typed_with_token::<Value>(other, AccessTokenType::User, &option)
         .await
@@ -1526,6 +1534,297 @@ async fn artifacts_return_processing_without_polling_and_redact_all_request_path
     let captured = LOGS.lock().unwrap();
     let logs = String::from_utf8_lossy(&captured);
     assert!(logs.contains("/open-apis/minutes/v1/minutes/:minute_token/artifacts"));
+    assert!(!logs.contains("private-"));
+    server.abort();
+}
+
+#[tokio::test]
+async fn search_keeps_filters_and_notices_across_empty_pages_and_resume() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({"items":[], "has_more":true, "page_token":"resume", "notice":"partial"})),
+        success(json!({
+            "items":[{"token":"obcn123","display_info":"<h>Weekly</h>","meta_data":{
+                "app_link":"https://example.com/minutes/obcn123","avatar":"cover","description":"Notes"
+            }},{"token":"obcn456"}],
+            "total":2,"has_more":false,"page_token":"ignored"
+        })),
+        success(json!({"summary":"Decisions"})),
+    ]).await;
+    let sdk = client(addr);
+    let minutes = sdk.minutes().minutes;
+    let option = user();
+    let query = SearchMinutesQuery::new()
+        .owner_ids(&["ou_owner"])
+        .participant_ids(&["ou_one", "ou_two"])
+        .start_time("2026-12-23T08:00:00+08:00")
+        .end_time("2026-12-23T01:00:00Z")
+        .user_id_type("open_id")
+        .page_size(30);
+    let mut pages = minutes.search_pages(query.page_token("start"), &option);
+    assert!(requests.lock().unwrap().is_empty());
+    let first = pages.next().await.unwrap().unwrap().data.unwrap();
+    assert!(first.items.as_ref().unwrap().is_empty());
+    assert_eq!(first.notice.as_deref(), Some("partial"));
+    assert_eq!(first.next_page_token(), Some("resume"));
+    let resume = query.page_token(pages.next_page_token().unwrap());
+    let mut resumed = minutes.search_pages(resume, &option);
+    let last = resumed.next().await.unwrap().unwrap().data.unwrap();
+    assert_eq!(last.total, Some(2));
+    assert!(last.notice.is_none());
+    assert_eq!(last.next_page_token(), None);
+    assert!(resumed.next().await.unwrap().is_none());
+    assert_eq!(requests.lock().unwrap().len(), 2);
+    let items = last.items.unwrap();
+    assert_eq!(items[0].display_info.as_deref(), Some("<h>Weekly</h>"));
+    let meta = items[0].meta_data.as_ref().unwrap();
+    assert_eq!(
+        meta.app_link.as_deref(),
+        Some("https://example.com/minutes/obcn123")
+    );
+    assert_eq!(meta.avatar.as_deref(), Some("cover"));
+    assert_eq!(meta.description.as_deref(), Some("Notes"));
+    assert!(items[1].meta_data.is_none());
+    let token = items[0].token.as_deref().unwrap();
+    let artifacts = minutes
+        .artifacts(token, &option)
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    assert_eq!(artifacts.summary.as_deref(), Some("Decisions"));
+
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    for (request, cursor) in requests.iter().zip(["start", "resume"]) {
+        check(
+            request,
+            &format!(
+                "POST /open-apis/minutes/v1/minutes/search?page_size=30&page_token={cursor}&user_id_type=open_id"
+            ),
+            "user",
+            Some(json!({
+                "sorter":"create_time_desc",
+                "filter":{"owner_ids":["ou_owner"], "participant_ids":["ou_one","ou_two"],
+                    "create_time":{"start_time":"2026-12-23T08:00:00+08:00","end_time":"2026-12-23T01:00:00Z"}}
+            })),
+        );
+    }
+    check(
+        &requests[2],
+        "GET /open-apis/minutes/v1/minutes/obcn123/artifacts",
+        "user",
+        None,
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn search_sends_one_page_for_keywords_or_one_sided_time_ranges() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({"has_more":true,"page_token":"next","notice":"truncated"})),
+        success(json!({})),
+        success(json!({})),
+    ])
+    .await;
+    let sdk = client(addr);
+    let minutes = sdk.minutes().minutes;
+    let tenant = RequestOption {
+        tenant_access_token: Some("tenant".into()),
+        ..Default::default()
+    };
+    let keyword = "会".repeat(50);
+    let query = SearchMinutesQuery::new().query(&keyword).page_size(1);
+    let data = minutes.search(&query, &tenant).await.unwrap().data.unwrap();
+    assert_eq!(data.next_page_token(), Some("next"));
+    assert_eq!(data.notice.as_deref(), Some("truncated"));
+    assert_eq!(requests.lock().unwrap().len(), 1);
+    let bound = "2026-12-23T00:00:00Z";
+    minutes
+        .search(&SearchMinutesQuery::new().start_time(bound), &tenant)
+        .await
+        .unwrap();
+    minutes
+        .search(
+            &SearchMinutesQuery::new().end_time(bound).sorter("custom"),
+            &tenant,
+        )
+        .await
+        .unwrap();
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    let target = "POST /open-apis/minutes/v1/minutes/search";
+    check(
+        &requests[0],
+        &format!("{target}?page_size=1"),
+        "tenant",
+        Some(json!({"query":keyword,"sorter":"create_time_desc"})),
+    );
+    check(
+        &requests[1],
+        target,
+        "tenant",
+        Some(json!({"filter":{"create_time":{"start_time":bound}},"sorter":"create_time_desc"})),
+    );
+    check(
+        &requests[2],
+        target,
+        "tenant",
+        Some(json!({"filter":{"create_time":{"end_time":bound}},"sorter":"custom"})),
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn search_rejects_invalid_filters_and_ranges_before_token_lookup() {
+    let (addr, server, requests) = mock_server_with_requests(vec![success(json!({}))]).await;
+    let sdk = client(addr);
+    let base = SearchMinutesQuery::new().query("private-query");
+    let long = "会".repeat(51);
+    for query in [
+        SearchMinutesQuery::new().page_size(15),
+        base.query(" "),
+        base.query(&long),
+        base.page_size(0),
+        base.page_size(31),
+        base.user_id_type(" "),
+        base.sorter(" "),
+        base.page_token(""),
+        base.owner_ids(&[]),
+        base.owner_ids(&["private-owner"]),
+        base.participant_ids(&["ou_"]),
+        base.participant_ids(&["ou_private user"]),
+        base.start_time("2026-12-23T12:00:00"),
+        base.end_time("private-time"),
+        base.start_time("2026-12-23T01:00:00Z")
+            .end_time("2026-12-23T08:00:00+08:00"),
+    ] {
+        let err = sdk
+            .minutes()
+            .minutes
+            .search(&query, &RequestOption::default())
+            .await
+            .unwrap_err();
+        assert!(matches!(err, LarkError::IllegalParam(_)));
+        assert!(!format!("{err:?} {err}").contains("private"));
+    }
+    assert!(requests.lock().unwrap().is_empty());
+    server.abort();
+}
+
+#[tokio::test]
+async fn search_retries_the_failed_cursor_and_stops_on_missing_or_cyclic_tokens() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({"has_more":true,"page_token":"","next_page_token":"not-supported"})),
+        http_response(200, r#"{"code":2091005,"msg":"denied"}"#),
+        success(json!({"has_more":true,"page_token":"other"})),
+        success(json!({"has_more":true,"page_token":"start"})),
+    ])
+    .await;
+    let sdk = client(addr);
+    let minutes = sdk.minutes().minutes;
+    let option = user();
+    let query = SearchMinutesQuery::new()
+        .query("Weekly")
+        .page_token("start");
+    let mut missing = minutes.search_pages(query, &option);
+    assert!(matches!(
+        missing.next().await,
+        Err(LarkError::MissingPageToken)
+    ));
+    assert!(missing.next().await.unwrap().is_none());
+    let mut pages = minutes.search_pages(query, &option);
+    assert!(matches!(pages.next().await,Err(LarkError::Api(err)) if err.code==2091005));
+    assert_eq!(pages.next_page_token(), Some("start"));
+    assert!(pages.next().await.unwrap().is_some());
+    assert_eq!(pages.next_page_token(), Some("other"));
+    assert!(matches!(
+        pages.next().await,
+        Err(LarkError::RepeatedPageToken)
+    ));
+    assert_eq!(pages.next_page_token(), None);
+    assert!(pages.next().await.unwrap().is_none());
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 4);
+    for (request, cursor) in requests.iter().zip(["start", "start", "start", "other"]) {
+        check(
+            request,
+            &format!("POST /open-apis/minutes/v1/minutes/search?page_token={cursor}"),
+            "user",
+            Some(json!({"query":"Weekly","sorter":"create_time_desc"})),
+        );
+    }
+    server.abort();
+}
+
+#[tokio::test]
+async fn search_redacts_typed_raw_and_compatibility_diagnostics() {
+    static LOGS: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(Vec::new());
+    let guard = capture_logs(&LOGS);
+    let rejection = http_response_with_headers(
+        403,
+        "Content-Type: application/json\r\nX-Tt-Logid: safe-id\r\n",
+        r#"{"code":2091005,"msg":"private-echo","data":"private-data"}"#,
+    );
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        rejection.clone(),
+        rejection.clone(),
+        rejection,
+        success(json!({"items":"private-malformed"})),
+        success(json!({"items":[{"token":"private-token","display_info":"private-text"}]})),
+    ])
+    .await;
+    let sdk = LarkClient::builder("app", "secret")
+        .base_url(format!("http://{addr}"))
+        .log_req_at_debug()
+        .build()
+        .unwrap();
+    let option = user();
+    let minutes = sdk.minutes().minutes;
+    let query = SearchMinutesQuery::new()
+        .query("private-query")
+        .owner_ids(&["ou_private-id"])
+        .page_token("private-cursor");
+    let typed = minutes.search(&query, &option).await.unwrap_err();
+    let mut req = ApiReq::new(
+        http::Method::POST,
+        "/gateway/open-apis/minutes/v1/./minutes/extra/%2e%2e/search/?page_token=private-cursor",
+    );
+    req.body = Some(ReqBody::json(&query).unwrap());
+    let bridge = sdk
+        .go_compatibility()
+        .request(
+            GoCompatibilityEndpoint::PostMinutesV1MinutesSearch,
+            [] as [(&str, &str); 0],
+            [("page_token", "private-cursor")],
+            req.body.clone(),
+            &option,
+        )
+        .await
+        .unwrap_err();
+    let raw = sdk
+        .raw_request_typed_with_token::<Value>(req, AccessTokenType::User, &option)
+        .await
+        .unwrap_err();
+    for err in [typed, bridge, raw] {
+        assert!(!format!("{err:?} {err}").contains("private-"));
+        let LarkError::Api(api) = err else {
+            panic!("expected platform error")
+        };
+        assert_eq!(api.code, 2091005);
+        assert_eq!(api.error.unwrap().log_id.as_deref(), Some("safe-id"));
+    }
+    let malformed = minutes.search(&query, &option).await.unwrap_err();
+    assert!(!format!("{malformed:?} {malformed}").contains("private-"));
+    let data = minutes.search(&query, &option).await.unwrap().data.unwrap();
+    assert_eq!(
+        data.items.unwrap()[0].token.as_deref(),
+        Some("private-token")
+    );
+    drop(guard);
+    assert_eq!(requests.lock().unwrap().len(), 5);
+    let captured = LOGS.lock().unwrap();
+    let logs = String::from_utf8_lossy(&captured);
+    assert!(logs.contains("/open-apis/minutes/v1/minutes/search"));
     assert!(!logs.contains("private-"));
     server.abort();
 }

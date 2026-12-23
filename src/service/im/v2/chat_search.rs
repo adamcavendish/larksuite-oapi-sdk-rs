@@ -6,7 +6,7 @@ use crate::constants::AccessTokenType;
 use crate::error::LarkError;
 use crate::req::RequestOption;
 use crate::service::common::{PageQuery, RestRequest, validate_user_or_tenant_json};
-use crate::service::im::search_cursor::{SearchCursor, continuation};
+use crate::service::search_cursor::{SearchCursor, continuation};
 
 /// Visibility categories accepted by IM v2 chat search.
 #[derive(Debug, Clone, Copy, Serialize)]

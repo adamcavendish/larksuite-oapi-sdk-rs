@@ -52,6 +52,7 @@ pub mod performance;
 pub mod personal_settings;
 pub mod report;
 pub mod search;
+mod search_cursor;
 pub mod security_and_compliance;
 pub mod sheets;
 pub mod slides_ai;

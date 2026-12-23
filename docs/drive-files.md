@@ -341,6 +341,60 @@ Choose `RequestedPermission::Edit` to request editing access. A successful
 grant access. A failed read never triggers an automatic application. Each explicit
 call sends one request without retries, redirects or identity changes.
 
+## Searching Minutes
+
+Use `client.minutes().minutes.search(&query, option)` to read one page with
+a user or tenant token and `minutes:minutes.search:read`. Provide a keyword
+of up to 50 Unicode characters, a filter, or both. Filter by creator or
+participant open IDs and by creation time. Either time bound can stand
+alone. Use RFC 3339 with an offset or `Z`. Set the page size to 1–30 or
+omit it to use the service default.
+
+The SDK requests `create_time_desc` by default, following the
+[official CLI](https://github.com/larksuite/cli/commit/39aaf9fca0e08825b51f6d8c6c617bf781db761b).
+Keep the same identity, sort order and filters when resuming. Check each
+page's `notice` for truncated queries or incomplete results.
+
+This example searches by participant and time alone. The caller selects a
+recording before making a separate [artifact read](#reading-minutes-artifacts),
+which also requires `minutes:minutes.artifacts:read`.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+use larksuite_oapi_sdk_rs::service::minutes::{MinuteSearchItem, SearchMinutesQuery};
+
+# async fn read_selected(client: &LarkClient, option: &RequestOption, select: impl Fn(&MinuteSearchItem) -> bool) -> Result<Option<String>, LarkError> {
+let minutes = client.minutes().minutes;
+let query = SearchMinutesQuery::new()
+    .participant_ids(&["ou_member"])
+    .start_time("2026-12-01T00:00:00+08:00")
+    .page_size(15);
+let mut pages = minutes.search_pages(query, option);
+while let Some(page) = pages.next().await? {
+    let Some(data) = page.data else { continue };
+    if data.notice.is_some() {
+        eprintln!("Check the search notice for incomplete results");
+    }
+    for item in data.items.into_iter().flatten() {
+        if select(&item) {
+            if let Some(token) = item.token {
+                let result = minutes.artifacts(&token, option).await?;
+                return Ok(result.data.and_then(|artifacts| artifacts.summary));
+            }
+        }
+    }
+}
+Ok(None)
+# }
+```
+
+Each `next().await` fetches one page, including an empty page with a
+continuation. Save `pages.next_page_token()` and pass it to `query.page_token`
+to resume. A failed fetch leaves the cursor available for retry. A missing
+or repeated `page_token` with `has_more: true` ends traversal with an error.
+Search uses normal read retries and never requests permission or loads
+artifacts automatically. Keep successful results and cursors out of logs.
+
 ## Reading Minutes artifacts
 
 Call `client.minutes().minutes.artifacts` with a bare minute token and a user

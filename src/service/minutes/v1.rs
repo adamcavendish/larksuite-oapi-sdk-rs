@@ -11,8 +11,10 @@ use crate::service::common::{
 use crate::transport::SensitiveResource;
 
 mod artifacts;
+mod search;
 mod transcript_edits;
 pub use artifacts::*;
+pub use search::*;
 pub use transcript_edits::*;
 
 // ── Domain types ──

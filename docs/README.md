@@ -110,6 +110,8 @@ examples, features, and coverage.
   shows how to save TXT or SRT bytes with optional speakers and timestamps.
 - [Requesting access to Minutes](drive-files.md#requesting-access-to-minutes)
   explains how a user or app can ask for view or edit access.
+- [Searching Minutes](drive-files.md#searching-minutes) shows how to locate
+  recordings by keyword, creator, participant or creation time.
 - [Reading Minutes artifacts](drive-files.md#reading-minutes-artifacts) covers
   summaries, chapters, to-do IDs, keywords and transcript text.
 - [Editing Minutes](drive-files.md#editing-minutes) shows how to change a title,
