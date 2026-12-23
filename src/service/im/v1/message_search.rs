@@ -1,5 +1,3 @@
-use std::collections::HashSet;
-
 use serde::{Deserialize, Serialize};
 
 use super::MessageResource;
@@ -8,6 +6,7 @@ use crate::constants::AccessTokenType;
 use crate::error::LarkError;
 use crate::req::RequestOption;
 use crate::service::common::{PageQuery, RestRequest, validate_user_or_tenant_json};
+use crate::service::im::search_cursor::{SearchCursor, continuation};
 
 /// Keyword, filters and pagination for IM v1 message search.
 #[derive(Clone, Copy, Serialize)]
@@ -267,10 +266,11 @@ pub struct SearchMessageRespData {
 impl SearchMessageRespData {
     /// Prefer a nonempty `page_token` over `next_page_token` while more pages exist.
     pub fn next_page_token(&self) -> Option<&str> {
-        [self.page_token.as_deref(), self.next_page_token.as_deref()]
-            .into_iter()
-            .flatten()
-            .find(|token| self.has_more == Some(true) && !token.is_empty())
+        continuation(
+            self.has_more,
+            self.page_token.as_deref(),
+            self.next_page_token.as_deref(),
+        )
     }
 }
 
@@ -309,14 +309,11 @@ impl<'a> MessageResource<'a> {
     where
         'a: 'b,
     {
-        let token = query.page.page_token.map(str::to_owned);
         MessageSearchPages {
             resource: self.clone(),
             query,
             option,
-            seen: HashSet::new(),
-            token,
-            done: false,
+            cursor: SearchCursor::new(query.page.page_token),
         }
     }
 }
@@ -327,40 +324,29 @@ pub struct MessageSearchPages<'a> {
     resource: MessageResource<'a>,
     query: SearchMessageQuery<'a>,
     option: &'a RequestOption,
-    seen: HashSet<String>,
-    token: Option<String>,
-    done: bool,
+    cursor: SearchCursor,
 }
 
 impl MessageSearchPages<'_> {
     /// Cursor for the next request, including after a failed fetch.
     pub fn next_page_token(&self) -> Option<&str> {
-        self.token.as_deref()
+        self.cursor.token()
     }
 
     /// Fetch one page, even if empty. Missing or repeated continuation tokens
     /// terminate the traversal with an error. A failed fetch can be retried.
     pub async fn next(&mut self) -> Result<Option<SearchMessageResp>, LarkError> {
-        if self.done {
+        if self.cursor.done() {
             return Ok(None);
         }
         let mut query = self.query;
-        query.page.page_token = self.token.as_deref();
+        query.page.page_token = self.cursor.token();
         let response = self.resource.search(&query, self.option).await?;
-        self.done = true;
-        if let Some(request_token) = self.token.take() {
-            self.seen.insert(request_token);
-        }
-        if let Some(data) = &response.data
-            && data.has_more == Some(true)
-        {
-            let token = data.next_page_token().ok_or(LarkError::MissingPageToken)?;
-            if self.seen.contains(token) {
-                return Err(LarkError::RepeatedPageToken);
-            }
-            self.token = Some(token.to_owned());
-            self.done = false;
-        }
+        let data = response.data.as_ref();
+        self.cursor.advance(
+            data.is_some_and(|page| page.has_more == Some(true)),
+            data.and_then(SearchMessageRespData::next_page_token),
+        )?;
         Ok(Some(response))
     }
 }
