@@ -7,6 +7,54 @@ user identified by
 path segments. These JSON methods reject custom `Authorization` headers
 and file download mode.
 
+## Downloading message attachments
+
+Use `get_complete_stream_by_query` with a user or tenant token and message
+read access (`im:message:readonly`). Pass the raw message ID, resource key
+and either `file` or `image`. The stream reports the whole attachment size
+when known. Treat the suggested filename as untrusted.
+
+```rust,no_run
+use std::io::Write;
+use larksuite_oapi_sdk_rs::service::im::GetMessageResourceDownloadQuery;
+use larksuite_oapi_sdk_rs::{LarkClient, RequestOption};
+
+# async fn save(client: &LarkClient, option: &RequestOption, mut staging: std::fs::File) -> Result<(), Box<dyn std::error::Error>> {
+let query = GetMessageResourceDownloadQuery::new("om_message", "file_key", "file");
+let mut stream = client.im().message_resource
+    .get_complete_stream_by_query(&query, option).await?;
+while let Some(chunk) = stream.next_chunk().await? {
+    staging.write_all(&chunk)?;
+}
+staging.flush()?;
+# Ok(())
+# }
+```
+
+Publish the file only after the loop succeeds. Discard partial output on
+error. The [download example](../examples/im_stream_download.rs) checks
+`MAX_BYTES` against both the advertised total and bytes received, then
+renames a temporary file. Dropping the stream cancels the download.
+
+Files start with a 32 MiB range request. A full 200 response is consumed
+directly. An initial 400 or 416 triggers one full request. Images always
+use a full request. The SDK owns `Range`, `If-Range`, `Accept-Encoding`
+and DPoP proofs and rejects redirects. Successful JSON attachments are
+delivered as bytes. Use `get_stream_by_query` for a single HTTP response
+with custom ranges or raw headers.
+
+Each 206 must start at the next undelivered byte and agree with the total
+length. The SDK pins a strong ETag once observed. Without one, continuation
+relies on IM resource keys identifying immutable content. If the server
+switches to 200, the stream checks the representation and skips the prefix
+already delivered. A full response without a known size relies on HTTP EOF.
+
+Only interrupted range bodies can resume within the same stream. The SDK
+allows up to three retries per part, limited by `max_retries` including the
+initial attempt, and three seconds of cumulative retry delay. It accepts
+at most four times the expected number of ranges, with a minimum budget of
+64 responses. Request authentication and token refresh run on each fetch.
+
 ## Searching visible chats
 
 Use `client.im_v2().chat().search(&query, option)` for one page with a user

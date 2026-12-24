@@ -87,6 +87,7 @@ HTTP debug logs omit request and response bodies for user approval submissions,
 event card searches and share links,
 [time suggestions, room searches and availability checks](events-and-channels.md#scheduling-meetings-and-checking-rooms),
 Contact user searches, [IM message lists and batch reads](im-chat-and-feed-groups.md#reading-messages-and-chats-in-batches),
+[IM attachment downloads](im-chat-and-feed-groups.md#downloading-message-attachments),
 [IM v2 chat searches](im-chat-and-feed-groups.md#searching-visible-chats),
 [IM message searches and reaction batches](im-chat-and-feed-groups.md#searching-messages),
 [IM chat member lists](im-chat-and-feed-groups.md#listing-users-and-bots-in-a-chat),
@@ -196,6 +197,15 @@ proof-target failure reports `LarkError::DPoPProof` and stops automatic
 reconnects before sending the request. The SDK omits clock error text.
 
 ## Source compatibility
+
+Exhaustive matches on `LarkError` need an arm for
+`LarkError::MessageResourceDownload { reason, status, log_id }`. The complete
+IM stream reports invalid ranges, changed attachments and interrupted bodies
+with a non-exhaustive `MessageResourceDownloadFailure` reason. Use
+`error.message_resource_download_failure()` to borrow it. A platform
+rejection decoded from a bounded JSON error body retains the numeric code
+and available diagnostic ID in `LarkError::Api`. Neither error exposes file
+keys, ETags or server messages.
 
 Exhaustive matches on `LarkError` need an arm for
 `LarkError::InvalidMinuteStatistics`. Only the optional

@@ -14,6 +14,7 @@ use crate::service::common::{
 
 mod batch;
 mod chat_preferences;
+mod complete_download;
 mod discovery;
 mod feed_groups;
 mod flags;
@@ -22,6 +23,7 @@ mod message_search;
 mod reaction_batch;
 pub use batch::*;
 pub use chat_preferences::*;
+pub use complete_download::{CompleteMessageResourceStream, MessageResourceDownloadFailure};
 pub use discovery::*;
 pub use feed_groups::*;
 pub use flags::*;
@@ -2176,6 +2178,8 @@ impl<'a> MessageResourceDownload<'a> {
         self.request(query, option).download().await
     }
 
+    /// Open one HTTP response, including any partial response requested by the caller.
+    /// Use [`Self::get_complete_stream_by_query`] to validate and join file ranges.
     pub async fn get_stream_by_query(
         &self,
         query: &GetMessageResourceDownloadQuery<'_>,
