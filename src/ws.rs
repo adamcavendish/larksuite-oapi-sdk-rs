@@ -39,6 +39,7 @@ use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 
 use crate::config::Config;
 use crate::constants::HEADER_X_TARGET_SERVICE;
+use crate::dpop::{DPoPBinding, DPoPError};
 use crate::error::LarkError;
 use crate::event::EventDispatcher;
 use crate::resp::{ApiResp, CodeError, CodeErrorInfo};
@@ -441,6 +442,50 @@ pub trait TenantAccessTokenProvider: Send + Sync {
     ) -> Pin<Box<dyn Future<Output = Result<String, LarkError>> + Send + '_>>;
 }
 
+/// Supplies a current DPoP-bound tenant access token for WebSocket discovery.
+///
+/// Return the token and its original signing key together. The provider owns
+/// caching and refresh. Each discovery, including a reconnect, requests a
+/// fresh snapshot. Shutdown can cancel a pending lookup. Keep credentials
+/// out of diagnostic IDs, which may reach the error callback.
+pub trait TenantDPoPBindingProvider: Send + Sync {
+    /// Retrieve the binding for this discovery attempt.
+    fn retrieve_binding(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<DPoPBinding, LarkError>> + Send + '_>>;
+}
+
+fn tenant_authorization(scheme: &str, token: &str) -> Result<HeaderValue, ConnectionDisposition> {
+    let invalid_token = || {
+        ConnectionDisposition::Stop(LarkError::Token(
+            "invalid WebSocket tenant access token".into(),
+        ))
+    };
+    if token.is_empty() || token.bytes().any(|byte| byte.is_ascii_whitespace()) {
+        return Err(invalid_token());
+    }
+    let mut header =
+        HeaderValue::from_str(&format!("{scheme} {token}")).map_err(|_| invalid_token())?;
+    header.set_sensitive(true);
+    Ok(header)
+}
+
+fn discovery_proof(
+    config: &Config,
+    binding: &DPoPBinding,
+    url: &str,
+) -> Result<HeaderValue, LarkError> {
+    let now = config
+        .dpop_clock
+        .now_unix_seconds()
+        .map_err(|_| DPoPError::Clock("WebSocket discovery clock unavailable".into()))?;
+    let proof = binding.websocket_proof(url, now)?;
+    let mut header = HeaderValue::from_str(&proof)
+        .map_err(|_| LarkError::IllegalParam("invalid WebSocket DPoP proof header".into()))?;
+    header.set_sensitive(true);
+    Ok(header)
+}
+
 fn redact_provider_error(error: LarkError) -> LarkError {
     const MESSAGE: &str = "WebSocket tenant access token provider failed";
     match error {
@@ -616,6 +661,7 @@ pub struct WsClient {
     domain: String,
     headers: HashMap<String, String>,
     tenant_access_token_provider: Option<Arc<dyn TenantAccessTokenProvider>>,
+    tenant_dpop_binding_provider: Option<Arc<dyn TenantDPoPBindingProvider>>,
     connection_host: Option<String>,
     connection_headers: HashMap<String, String>,
     channel_tag: Option<String>,
@@ -712,6 +758,7 @@ impl WsClient {
             domain,
             headers: HashMap::new(),
             tenant_access_token_provider: None,
+            tenant_dpop_binding_provider: None,
             connection_host: None,
             connection_headers: HashMap::new(),
             channel_tag: None,
@@ -806,7 +853,9 @@ impl WsClient {
         self
     }
 
-    /// Authenticate endpoint discovery with an externally supplied tenant token.
+    /// Authenticate endpoint discovery with an externally supplied Bearer tenant token.
+    ///
+    /// For a DPoP-bound token, use [`Self::tenant_dpop_binding_provider`].
     ///
     /// This mode uses `/callback/ws/v2/endpoint`, which must be available on the
     /// configured domain. The provider supplies the bootstrap Authorization
@@ -820,6 +869,22 @@ impl WsClient {
         provider: Arc<dyn TenantAccessTokenProvider>,
     ) -> Self {
         self.tenant_access_token_provider = Some(provider);
+        self
+    }
+
+    /// Sign each `POST /callback/ws/v2/endpoint` with a bound tenant token.
+    ///
+    /// This opt-in mode uses the provider's key and the configured DPoP clock.
+    /// It requires a nonblank AppID and ignores AppSecret. Do not combine it
+    /// with the Bearer provider, ClientAssertion, a channel tag or manual
+    /// Authorization or DPoP headers. Signed requests never follow redirects.
+    /// Neither credential header is forwarded to the WebSocket handshake.
+    #[must_use]
+    pub fn tenant_dpop_binding_provider(
+        mut self,
+        provider: Arc<dyn TenantDPoPBindingProvider>,
+    ) -> Self {
+        self.tenant_dpop_binding_provider = Some(provider);
         self
     }
 
@@ -961,9 +1026,37 @@ impl WsClient {
         self.run().await
     }
 
-    async fn run(&self) -> Result<(), LarkError> {
+    fn validate_bootstrap(&self) -> Result<(), LarkError> {
         validate_connection_config(self.connection_host.as_deref(), &self.connection_headers)?;
-        if self.tenant_access_token_provider.is_some() {
+        if self.tenant_dpop_binding_provider.is_some() {
+            if self.domain.contains(['?', '#']) {
+                return Err(LarkError::IllegalParam(
+                    "WebSocket DPoP domain cannot include a query or fragment".into(),
+                ));
+            }
+            if self.tenant_access_token_provider.is_some() {
+                return Err(LarkError::IllegalParam(
+                    "choose one WebSocket tenant token provider".into(),
+                ));
+            }
+            if self
+                .headers
+                .keys()
+                .chain(self.connection_headers.keys())
+                .any(|name| {
+                    name.eq_ignore_ascii_case("authorization") || name.eq_ignore_ascii_case("dpop")
+                })
+                || self.config.default_headers.contains_key(AUTHORIZATION)
+                || self.config.default_headers.contains_key("dpop")
+            {
+                return Err(LarkError::IllegalParam(
+                    "WebSocket DPoP discovery owns Authorization and DPoP headers".into(),
+                ));
+            }
+        }
+        if self.tenant_access_token_provider.is_some()
+            || self.tenant_dpop_binding_provider.is_some()
+        {
             if self.config.app_id.trim().is_empty() {
                 return Err(LarkError::IllegalParam(
                     "WebSocket tenant token bootstrap requires an AppID".into(),
@@ -987,6 +1080,11 @@ impl WsClient {
                 "WebSocket bootstrap requires an AppSecret or a credential provider".into(),
             ));
         }
+        Ok(())
+    }
+
+    async fn run(&self) -> Result<(), LarkError> {
+        self.validate_bootstrap()?;
         let mut consecutive_failures: u32 = 0;
         // A clean peer close resets the failure budget but still replaces a connection.
         let mut was_reconnecting = false;
@@ -1155,40 +1253,48 @@ impl WsClient {
 impl<'a> WsGateway<'a> {
     async fn endpoint(&self) -> Result<WsEndpoint, ConnectionDisposition> {
         let base = self.client.domain.trim_end_matches('/');
-        let (url, body, target_service_header, authorization) =
-            if let Some(provider) = &self.client.tenant_access_token_provider {
-                let token = provider
-                    .retrieve_token()
+        let config = &self.client.config;
+        let binding = match &self.client.tenant_dpop_binding_provider {
+            Some(provider) => Some(
+                provider
+                    .retrieve_binding()
                     .await
-                    .map_err(redact_provider_error)?;
-                let invalid_token = || {
-                    ConnectionDisposition::Stop(LarkError::Token(
-                        "invalid WebSocket tenant access token".into(),
-                    ))
-                };
-                if token.is_empty() || token.bytes().any(|byte| byte.is_ascii_whitespace()) {
-                    return Err(invalid_token());
-                }
-                let mut authorization = HeaderValue::from_str(&format!("Bearer {token}"))
-                    .map_err(|_| invalid_token())?;
-                authorization.set_sensitive(true);
-                (
-                    format!("{base}/callback/ws/v2/endpoint"),
-                    serde_json::json!({}),
-                    None,
-                    Some(authorization),
-                )
-            } else {
-                let (url, body, target_service_header) = self.legacy_bootstrap(base).await?;
-                (url, body, target_service_header, None)
-            };
+                    .map_err(redact_provider_error)?,
+            ),
+            None => None,
+        };
+        let authorization = if let Some(binding) = &binding {
+            Some(tenant_authorization("DPoP", binding.access_token())?)
+        } else if let Some(provider) = &self.client.tenant_access_token_provider {
+            let token = provider
+                .retrieve_token()
+                .await
+                .map_err(redact_provider_error)?;
+            Some(tenant_authorization("Bearer", &token)?)
+        } else {
+            None
+        };
+        let (url, body, target_service_header) = if authorization.is_some() {
+            (
+                format!("{base}/callback/ws/v2/endpoint"),
+                serde_json::json!({}),
+                None,
+            )
+        } else {
+            self.legacy_bootstrap(base).await?
+        };
+        let url = crate::url_resolver::resolve(config.platform_url_resolver.as_ref(), &url)?;
+        let proof = binding
+            .map(|binding| discovery_proof(config, &binding, &url))
+            .transpose()
+            .map_err(ConnectionDisposition::Stop)?;
 
-        let url =
-            crate::url_resolver::resolve(self.client.config.platform_url_resolver.as_ref(), &url)?;
-        let mut req = self
-            .client
-            .config
-            .http_client
+        let http_client = if proof.is_some() {
+            &config.non_replaying_http_client
+        } else {
+            &config.http_client
+        };
+        let mut req = http_client
             .post(&url)
             .map_err(LarkError::from)?
             .header_str("locale", "zh")
@@ -1217,6 +1323,10 @@ impl<'a> WsGateway<'a> {
         } else {
             SensitiveResource::WsBootstrap
         };
+
+        if let Some(header) = proof {
+            req = req.header(http::HeaderName::from_static("dpop"), header);
+        }
 
         let response = req
             .json(&body)

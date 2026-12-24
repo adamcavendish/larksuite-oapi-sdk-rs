@@ -10,14 +10,20 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use common::{http_response, http_response_with_headers, mock_server_with_requests};
 use futures_util::{SinkExt as _, StreamExt as _};
-use larksuite_oapi_sdk_rs::ws::{TenantAccessTokenProvider, WsClient, proto};
-use larksuite_oapi_sdk_rs::{
-    ClientAssertionProvider, CodeError, CodeErrorInfo, EventDispatcher, LarkClient, LarkError,
-    TargetInfo, Token,
+use larksuite_oapi_sdk_rs::ws::{
+    TenantAccessTokenProvider, TenantDPoPBindingProvider, WsClient, proto,
 };
+use larksuite_oapi_sdk_rs::{
+    ClientAssertionProvider, CodeError, CodeErrorInfo, DPoPBinding, DPoPClock, DPoPError, DPoPKey,
+    EventDispatcher, LarkClient, LarkError, TargetInfo, Token,
+};
+use p256::ecdsa::{Signature, VerifyingKey, signature::Verifier as _};
 use prost::Message as _;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::timeout;
@@ -37,6 +43,28 @@ where
         &self,
     ) -> Pin<Box<dyn Future<Output = Result<String, LarkError>> + Send + '_>> {
         Box::pin((self.0)())
+    }
+}
+
+impl<F, Fut> TenantDPoPBindingProvider for Provider<F>
+where
+    F: Fn() -> Fut + Send + Sync,
+    Fut: Future<Output = Result<DPoPBinding, LarkError>> + Send + 'static,
+{
+    fn retrieve_binding(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<DPoPBinding, LarkError>> + Send + '_>> {
+        Box::pin((self.0)())
+    }
+}
+
+#[derive(Debug)]
+struct TestClock(Option<i64>);
+
+impl DPoPClock for TestClock {
+    fn now_unix_seconds(&self) -> Result<i64, DPoPError> {
+        self.0
+            .ok_or_else(|| DPoPError::Clock("clock-secret".into()))
     }
 }
 
@@ -269,6 +297,51 @@ async fn custom_connector_failure_hides_dial_details_and_keeps_one_attempt_seman
 
 #[tokio::test]
 async fn tenant_token_bootstrap_rotates_on_reconnect_and_keeps_headers_separate() {
+    check_reconnect(None).await;
+}
+
+#[tokio::test]
+async fn discovery_rotates_bound_tokens_and_keys_without_forwarding_proofs() {
+    check_reconnect(Some([DPoPKey::generate(), DPoPKey::generate()])).await;
+}
+
+fn check_discovery_proof(proof: &str, expected_key: &DPoPKey, addr: SocketAddr) -> String {
+    let (signed, signature) = proof.rsplit_once('.').unwrap();
+    let (header, payload) = signed.split_once('.').unwrap();
+    let decode =
+        |s: &str| serde_json::from_slice::<Value>(&URL_SAFE_NO_PAD.decode(s).unwrap()).unwrap();
+    let header = decode(header);
+    assert_eq!(header["typ"], "dpop+jwt");
+    assert_eq!(header["alg"], "ES256");
+    let jwk = &header["jwk"];
+    let thumbprint = URL_SAFE_NO_PAD.encode(Sha256::digest(serde_json::to_vec(jwk).unwrap()));
+    assert_eq!(thumbprint, expected_key.thumbprint());
+    let mut point = vec![4];
+    for coord in ["x", "y"] {
+        point.extend(
+            URL_SAFE_NO_PAD
+                .decode(jwk[coord].as_str().unwrap())
+                .unwrap(),
+        );
+    }
+    let key = VerifyingKey::from_sec1_bytes(&point).unwrap();
+    let signature = Signature::from_slice(&URL_SAFE_NO_PAD.decode(signature).unwrap()).unwrap();
+    key.verify(signed.as_bytes(), &signature).unwrap();
+
+    let claims = decode(payload);
+    assert_eq!(claims.as_object().unwrap().len(), 4);
+    assert_eq!(claims["htm"], "POST");
+    assert_eq!(
+        claims["htu"],
+        format!("http://{addr}/mapped/~/callback/ws/v2/endpoint")
+    );
+    assert_eq!(claims["iat"], 1_700_000_000);
+    let id = claims["jti"].as_str().unwrap();
+    assert!(!id.is_empty());
+    id.to_owned()
+}
+
+async fn check_reconnect(keys: Option<[DPoPKey; 2]>) {
     let ws_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let ws_addr = ws_listener.local_addr().unwrap();
     let (drop_first, first_closed) = oneshot::channel();
@@ -283,6 +356,7 @@ async fn tenant_token_bootstrap_rotates_on_reconnect_and_keeps_headers_separate(
             let ws = accept_hdr_async(socket, |req: &Request, response: Response| {
                 assert!(req.headers().get(http::header::AUTHORIZATION).is_none());
                 assert!(!req.headers().contains_key("x-bootstrap"));
+                assert!(!req.headers().contains_key("dpop"));
                 assert_eq!(req.headers()["x-handshake"], "handshake");
                 Ok(response)
             })
@@ -302,26 +376,40 @@ async fn tenant_token_bootstrap_rotates_on_reconnect_and_keeps_headers_separate(
     let client = LarkClient::builder("app-id", "")
         .base_url("https://bootstrap.example")
         .timeout(Duration::from_secs(2))
+        .dpop_clock(Arc::new(TestClock(Some(1_700_000_000))))
         .platform_url_resolver(Arc::new(move |url: &str| {
             assert_eq!(url, "https://bootstrap.example/callback/ws/v2/endpoint");
-            Ok(format!("http://{addr}/mapped/callback/ws/v2/endpoint"))
+            Ok(format!(
+                "http://{addr}/mapped/%7e/callback/ws/v2/endpoint?route=one"
+            ))
         }))
         .build()
         .unwrap();
     let calls = Arc::new(AtomicUsize::new(0));
     let provider_calls = Arc::clone(&calls);
     let (ready_tx, mut connected) = mpsc::unbounded_channel();
-    let ws = client
-        .ws_client(EventDispatcher::new("", ""))
-        .tenant_access_token_provider(Arc::new(Provider(move || {
+    let ws = client.ws_client(EventDispatcher::new("", ""));
+    let mut headers = HashMap::from([("X-Bootstrap".into(), "bootstrap".into())]);
+    let ws = if let Some(signing_keys) = keys.clone() {
+        ws.tenant_dpop_binding_provider(Arc::new(Provider(move || {
+            let index = provider_calls.fetch_add(1, Ordering::Relaxed);
+            let binding = DPoPBinding::new(
+                format!("Tenant-Token-{}", index + 1),
+                signing_keys[index].clone(),
+            )
+            .unwrap();
+            ready(Ok(binding))
+        })))
+    } else {
+        headers.insert("Authorization".into(), "caller-value".into());
+        headers.insert("AUTHORIZATION".into(), "other-caller-value".into());
+        ws.tenant_access_token_provider(Arc::new(Provider(move || {
             let call = provider_calls.fetch_add(1, Ordering::Relaxed) + 1;
             ready(Ok(format!("Tenant-Token-{call}")))
         })))
-        .headers(HashMap::from([
-            ("Authorization".into(), "caller-value".into()),
-            ("AUTHORIZATION".into(), "other-caller-value".into()),
-            ("X-Bootstrap".into(), "bootstrap".into()),
-        ]))
+    };
+    let ws = ws
+        .headers(headers)
         .connection_headers(HashMap::from([("X-Handshake".into(), "handshake".into())]))
         .on_ready(move || ready_tx.send(()).unwrap());
     let control = ws.control();
@@ -350,23 +438,36 @@ async fn tenant_token_bootstrap_rotates_on_reconnect_and_keeps_headers_separate(
     let requests = requests.lock().unwrap();
     assert_eq!(requests.len(), 2);
     assert_eq!(calls.load(Ordering::Relaxed), 2);
+    let mut previous_id = None;
     for (index, request) in requests.iter().enumerate() {
         let (headers, body) = request.split_once("\r\n\r\n").unwrap();
         assert_eq!(
             headers.lines().next().unwrap(),
-            "POST /mapped/callback/ws/v2/endpoint HTTP/1.1"
+            "POST /mapped/%7e/callback/ws/v2/endpoint?route=one HTTP/1.1"
         );
         assert_eq!(body, "{}");
-        let authorization: Vec<_> = headers
-            .lines()
-            .filter_map(|line| line.split_once(':'))
-            .filter(|(name, _)| name.eq_ignore_ascii_case("authorization"))
-            .map(|(_, value)| value.trim())
-            .collect();
+        let values = |key: &str| {
+            headers
+                .lines()
+                .filter_map(|line| line.split_once(':'))
+                .filter(|(name, _)| name.eq_ignore_ascii_case(key))
+                .map(|(_, value)| value.trim())
+                .collect::<Vec<_>>()
+        };
+        let scheme = if keys.is_some() { "DPoP" } else { "Bearer" };
         assert_eq!(
-            authorization,
-            [format!("Bearer Tenant-Token-{}", index + 1)]
+            values("authorization"),
+            [format!("{scheme} Tenant-Token-{}", index + 1)]
         );
+        let proofs = values("dpop");
+        if let Some(keys) = &keys {
+            assert_eq!(proofs.len(), 1);
+            let id = check_discovery_proof(proofs[0], &keys[index], addr);
+            assert_ne!(previous_id.as_ref(), Some(&id));
+            previous_id = Some(id);
+        } else {
+            assert!(proofs.is_empty());
+        }
         let headers = headers.to_ascii_lowercase();
         assert!(headers.lines().any(|line| line == "x-bootstrap: bootstrap"));
         assert!(!headers.contains("x-handshake:"));
@@ -622,22 +723,171 @@ async fn tenant_token_bootstrap_rejects_invalid_configuration_before_io() {
 }
 
 #[tokio::test]
+async fn bound_discovery_rejects_conflicting_credentials_before_lookup() {
+    let (addr, server, requests) = mock_server_with_requests(vec![http_response(200, "{}")]).await;
+    let provider = Arc::new(Provider(
+        || -> std::future::Ready<Result<DPoPBinding, LarkError>> {
+            panic!("invalid configuration must not request a binding");
+        },
+    ));
+    let new_ws = |client: LarkClient| {
+        client
+            .ws_client(EventDispatcher::new("", ""))
+            .tenant_dpop_binding_provider(provider.clone())
+    };
+    let builder = |app_id: &str| LarkClient::builder(app_id, "").base_url(format!("http://{addr}"));
+    let mut defaults = http::HeaderMap::new();
+    defaults.insert("DPoP", http::HeaderValue::from_static("manual-secret"));
+    for ws in [
+        new_ws(builder(" ").build().unwrap()),
+        new_ws(
+            builder("app")
+                .client_assertion_provider(Arc::new(UnusedAssertionProvider))
+                .build()
+                .unwrap(),
+        ),
+        new_ws(builder("app").default_headers(defaults).build().unwrap()),
+        new_ws(client(addr)).channel_tag("trusted"),
+        new_ws(client(addr)).domain(format!("http://{addr}/?secret")),
+        new_ws(client(addr)).domain(format!("http://{addr}/#secret")),
+        new_ws(client(addr))
+            .tenant_access_token_provider(Arc::new(Provider(|| ready(Ok("bearer".into()))))),
+        new_ws(client(addr)).headers(HashMap::from([(
+            "aUthorization".into(),
+            "manual-secret".into(),
+        )])),
+        new_ws(client(addr)).headers(HashMap::from([("dPoP".into(), "manual-secret".into())])),
+        new_ws(client(addr))
+            .connection_headers(HashMap::from([("DPOP".into(), "manual-secret".into())])),
+    ] {
+        let err = start_without_ready_or_retry(ws).await.unwrap_err();
+        assert!(matches!(err, LarkError::IllegalParam(_)));
+        assert!(!format!("{err:?}").contains("secret"));
+    }
+    assert!(requests.lock().unwrap().is_empty());
+    server.abort();
+}
+
+#[tokio::test]
+async fn invalid_binding_and_clock_stop_without_leaking_or_falling_back() {
+    let (addr, server, requests) = mock_server_with_requests(vec![http_response(200, "{}")]).await;
+    let client = LarkClient::builder("app", "secret")
+        .base_url(format!("http://{addr}"))
+        .dpop_clock(Arc::new(TestClock(None)))
+        .build()
+        .unwrap();
+    for token in ["DPoP prefixed-secret", "token-secret"] {
+        let ws = client
+            .ws_client(EventDispatcher::new("", ""))
+            .tenant_dpop_binding_provider(Arc::new(Provider(move || {
+                ready(Ok(DPoPBinding::new(token, DPoPKey::generate()).unwrap()))
+            })));
+        let err = start_without_ready_or_retry(ws).await.unwrap_err();
+        if token.contains(' ') {
+            assert!(matches!(err, LarkError::Token(_)));
+        } else {
+            assert!(matches!(err, LarkError::DPoPProof(DPoPError::Clock(_))));
+        }
+        assert!(!format!("{err:?} {err}").contains("secret"));
+    }
+    let (tx, mut errors) = mpsc::unbounded_channel();
+    client
+        .ws_client(EventDispatcher::new("", ""))
+        .tenant_dpop_binding_provider(Arc::new(Provider(|| {
+            ready(Err(LarkError::DPoPBinding("provider-secret".into())))
+        })))
+        .auto_reconnect(false)
+        .on_error(move |err| {
+            let _ = tx.send(format!("{err:?} {err}"));
+        })
+        .start()
+        .await
+        .unwrap();
+    assert!(!errors.try_recv().unwrap().contains("secret"));
+    assert!(requests.lock().unwrap().is_empty());
+    server.abort();
+}
+
+#[tokio::test]
+async fn malformed_proof_target_stops_before_sending_credentials() {
+    let (addr, server, requests) = mock_server_with_requests(vec![http_response(200, "{}")]).await;
+    let ws = client(addr)
+        .ws_client(EventDispatcher::new("", ""))
+        .domain(format!("http://{addr}/%zz-secret"))
+        .tenant_dpop_binding_provider(Arc::new(Provider(|| {
+            ready(Ok(
+                DPoPBinding::new("token-secret", DPoPKey::generate()).unwrap()
+            ))
+        })));
+    let err = start_without_ready_or_retry(ws).await.unwrap_err();
+    assert!(matches!(
+        err,
+        LarkError::DPoPProof(DPoPError::InvalidUrl(_))
+    ));
+    assert!(!format!("{err:?} {err}").contains("secret"));
+    assert!(requests.lock().unwrap().is_empty());
+    server.abort();
+}
+
+#[tokio::test]
+async fn signed_endpoint_request_does_not_follow_redirects() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        http_response_with_headers(307, "Location: /redirected\r\n", ""),
+        http_response(200, "{}"),
+    ])
+    .await;
+    let (tx, mut errors) = mpsc::unbounded_channel();
+    client(addr)
+        .ws_client(EventDispatcher::new("", ""))
+        .tenant_dpop_binding_provider(Arc::new(Provider(|| {
+            ready(Ok(DPoPBinding::new("bound", DPoPKey::generate()).unwrap()))
+        })))
+        .auto_reconnect(false)
+        .on_error(move |err| {
+            let _ = tx.send(err.to_string());
+        })
+        .start()
+        .await
+        .unwrap();
+    assert!(errors.try_recv().is_ok());
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].starts_with("POST /callback/ws/v2/endpoint HTTP/1.1"));
+    assert!(
+        requests[0]
+            .to_ascii_lowercase()
+            .contains("authorization: dpop bound\r\n")
+    );
+    assert!(!requests[0].contains("app-secret"));
+    server.abort();
+}
+
+#[tokio::test]
 async fn closing_websocket_cancels_pending_tenant_token_retrieval() {
+    check_pending_lookup(false).await;
+    check_pending_lookup(true).await;
+}
+
+async fn check_pending_lookup(bound: bool) {
     let (addr, server, requests) = mock_server_with_requests(vec![http_response(200, "{}")]).await;
     let (entered_tx, mut entered) = mpsc::unbounded_channel();
     let entered_tx = Mutex::new(Some(entered_tx));
-    let provider = Provider(move || {
-        let entered_tx = entered_tx.lock().unwrap().take().unwrap();
-        async move {
-            entered_tx.send(()).unwrap();
-            let result = pending::<Result<String, LarkError>>().await;
-            drop(entered_tx);
-            result
-        }
-    });
-    let ws = client(addr)
-        .ws_client(EventDispatcher::new("", ""))
-        .tenant_access_token_provider(Arc::new(provider));
+    async fn lookup<T>(entered: mpsc::UnboundedSender<()>) -> Result<T, LarkError> {
+        entered.send(()).unwrap();
+        let result = pending().await;
+        drop(entered);
+        result
+    }
+    let ws = client(addr).ws_client(EventDispatcher::new("", ""));
+    let ws = if bound {
+        ws.tenant_dpop_binding_provider(Arc::new(Provider(move || {
+            lookup(entered_tx.lock().unwrap().take().unwrap())
+        })))
+    } else {
+        ws.tenant_access_token_provider(Arc::new(Provider(move || {
+            lookup(entered_tx.lock().unwrap().take().unwrap())
+        })))
+    };
     let control = ws.control();
     let running = tokio::spawn(ws.start());
 

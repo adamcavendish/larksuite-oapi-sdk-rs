@@ -206,6 +206,60 @@ inspect `on_error` for runtime failures. The single attempt still returns
 See the Go SDK [tenant token contract](https://github.com/larksuite/oapi-sdk-go/pull/256)
 and [AppID requirement](https://github.com/larksuite/oapi-sdk-go/pull/258).
 
+### Discover the gateway with a DPoP-bound tenant token
+
+Use `tenant_dpop_binding_provider` when the platform issued the tenant token
+with `token_type=DPoP`. Keep the token paired with its original key. For
+example, a credential service can publish a new `DPoPBinding` on a Tokio
+watch channel whenever it refreshes the token. Publish `None` to withdraw
+the current binding.
+
+```rust,no_run
+use std::{future::Future, pin::Pin, sync::Arc};
+
+use larksuite_oapi_sdk_rs::ws::TenantDPoPBindingProvider;
+use larksuite_oapi_sdk_rs::{DPoPBinding, EventDispatcher, LarkClient, LarkError};
+use tokio::sync::watch;
+
+struct TenantBindings(watch::Receiver<Option<DPoPBinding>>);
+
+impl TenantDPoPBindingProvider for TenantBindings {
+    fn retrieve_binding(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<DPoPBinding, LarkError>> + Send + '_>> {
+        Box::pin(async {
+            self.0.borrow().clone().ok_or_else(|| {
+                LarkError::DPoPBinding("tenant binding unavailable".into())
+            })
+        })
+    }
+}
+
+async fn listen(
+    dispatcher: EventDispatcher,
+    bindings: watch::Receiver<Option<DPoPBinding>>,
+) -> Result<(), LarkError> {
+    LarkClient::builder("APP_ID", "").build()?
+        .ws_client(dispatcher)
+        .tenant_dpop_binding_provider(Arc::new(TenantBindings(bindings)))
+        .start()
+        .await
+}
+```
+
+Each discovery attempt reads one binding and signs the resolved HTTP
+destination with the client's DPoP clock. A reconnect gets a new proof even
+when the binding is unchanged. Updating the binding leaves an established
+connection open. Only the discovery POST carries `Authorization: DPoP …`
+and the `DPoP` proof. The client never forwards them to the gateway handshake,
+follows a signed redirect or falls back to AppSecret.
+
+Select only one tenant provider. Keep the domain free of queries and
+fragments. Leave `Authorization` and `DPoP` out of default, bootstrap and
+handshake headers. The same AppID, ClientAssertion and channel tag rules
+apply as for Bearer discovery. See [proof targets](dpop.md#proof-targets)
+and [failure handling](api-errors.md#websocket-tenant-token-failures).
+
 ## HTTP webhook authentication and credential rotation
 
 When `EventDispatcher` has a nonempty verification token and no encrypt key,

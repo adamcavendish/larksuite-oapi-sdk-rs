@@ -188,6 +188,13 @@ value stops the client with `LarkError::Token`. A terminal platform rejection
 stops it with `LarkError::Api`, preserving the numeric code and available
 diagnostic ID. The callback and return value omit the token and server text.
 
+For [DPoP discovery](events-and-channels.md#discover-the-gateway-with-a-dpop-bound-tenant-token),
+conflicting providers, manual credential headers or a domain with a query
+or fragment return `LarkError::IllegalParam` before credential lookup.
+Binding lookup errors follow the provider retry policy. A local clock or
+proof-target failure reports `LarkError::DPoPProof` and stops automatic
+reconnects before sending the request. The SDK omits clock error text.
+
 ## Source compatibility
 
 Exhaustive matches on `LarkError` need an arm for

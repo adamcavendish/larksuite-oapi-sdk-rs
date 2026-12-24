@@ -240,14 +240,7 @@ impl DPoPKey {
         iat: i64,
         access_token: Option<&str>,
     ) -> Result<String, DPoPError> {
-        let parsed = url::Url::parse(uri).map_err(|e| DPoPError::InvalidUrl(e.to_string()))?;
-        if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
-            return Err(DPoPError::InvalidUrl(uri.to_string()));
-        }
-        let mut htu_url = parsed;
-        htu_url.set_query(None);
-        htu_url.set_fragment(None);
-        let htu = htu_url.to_string();
+        let htu = proof_target(uri)?;
         let header = Header {
             typ: "dpop+jwt",
             alg: "ES256",
@@ -289,6 +282,45 @@ impl DPoPKey {
     }
 }
 
+// Lark signs the RFC 3986 target. Check the raw authority first because
+// the URL parser can repair a missing host by consuming a path segment.
+fn proof_target(uri: &str) -> Result<String, DPoPError> {
+    let invalid = || DPoPError::InvalidUrl("invalid HTTP(S) proof target".into());
+    let (scheme, rest) = uri.split_once("://").ok_or_else(invalid)?;
+    let target = rest.split(['?', '#']).next().unwrap_or_default();
+    let (authority, path) = target.split_once('/').unwrap_or((target, ""));
+    if !(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+        || authority.is_empty()
+        || authority.contains('@')
+        || target.contains(['\\', '\r', '\n', '\t'])
+    {
+        return Err(invalid());
+    }
+
+    // Decode only unreserved bytes. In particular, %2F must stay inside
+    // its segment and %252F must never be decoded twice.
+    let mut normalized = format!("{scheme}://{authority}/");
+    let mut parts = path.split('%');
+    normalized.push_str(parts.next().unwrap_or_default());
+    for part in parts {
+        let (hex, suffix) = part.split_at_checked(2).ok_or_else(invalid)?;
+        if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(invalid());
+        }
+        let byte = u8::from_str_radix(hex, 16).map_err(|_| invalid())?;
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            normalized.push(char::from(byte));
+        } else {
+            normalized.push('%');
+            normalized.push_str(&hex.to_ascii_uppercase());
+        }
+        normalized.push_str(suffix);
+    }
+    // Normalize host case, default ports and dot segments after decoding.
+    let url = url::Url::parse(&normalized).map_err(|_| invalid())?;
+    Ok(url.into())
+}
+
 /// An access token issued with `token_type=DPoP` and its corresponding key.
 /// Construct this only after validating the token endpoint response.
 #[derive(Clone)]
@@ -321,6 +353,13 @@ impl DPoPBinding {
 
     pub fn key_thumbprint(&self) -> String {
         self.key.thumbprint()
+    }
+
+    // Lark's WebSocket discovery proof carries only jti, htm, htu and iat.
+    // Keep the access-token hash on ordinary resource proofs.
+    #[cfg(feature = "ws")]
+    pub(crate) fn websocket_proof(&self, uri: &str, iat: i64) -> Result<String, DPoPError> {
+        self.key.proof("POST", uri, iat)
     }
 
     pub fn proof(&self, method: &str, uri: &str, iat: i64) -> Result<String, DPoPError> {
@@ -397,6 +436,55 @@ mod tests {
     fn offset_clock_rejects_negative_limit() {
         assert!(super::OffsetDPoPClock::new(-1).is_err());
     }
+    #[test]
+    fn proof_target_normalizes_only_the_signed_uri() {
+        for (uri, expected) in [
+            ("https://EXAMPLE.com:443", "https://example.com/"),
+            ("http://example.com:80/A//B/", "http://example.com/A//B/"),
+            (
+                "https://example.com:8443/A?x=1#f",
+                "https://example.com:8443/A",
+            ),
+            (
+                "https://example.com/a/%2e%2e/b/%2f/%3f/%23",
+                "https://example.com/b/%2F/%3F/%23",
+            ),
+            ("https://example.com/a/b/..", "https://example.com/a/"),
+            ("https://example.com/../../x", "https://example.com/x"),
+            (
+                "https://example.com/%41%7a%30%2d%2e%5f%7e",
+                "https://example.com/Az0-._~",
+            ),
+            ("https://[2001:DB8::1]:443/a", "https://[2001:db8::1]/a"),
+            (
+                "https://[2001:db8::1]:8443/a",
+                "https://[2001:db8::1]:8443/a",
+            ),
+            ("https://example.com/a%252Fb", "https://example.com/a%252Fb"),
+        ] {
+            assert_eq!(proof_target(uri).unwrap(), expected);
+        }
+        for uri in [
+            "",
+            "/relative",
+            "https:///missing-host",
+            "https://user:pass@example.com/a",
+            "ftp://example.com/a",
+            "https://example.com/%zz",
+            "https://example.com:bad/a",
+            "https://example.com/%",
+            "https://example.com/%+1",
+            "https://example.com/%a",
+            "https://example.com/%zz/..",
+            "https://@example.com/",
+        ] {
+            assert!(
+                matches!(proof_target(uri), Err(DPoPError::InvalidUrl(_))),
+                "{uri}"
+            );
+        }
+    }
+
     #[test]
     fn resource_proof_binds_token_and_preserves_non_default_port() {
         use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
