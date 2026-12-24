@@ -1,4 +1,4 @@
-//! Filters shared by Minutes and VC meeting searches.
+//! Filters shared by Minutes, Task and VC meeting searches.
 
 use serde::Serialize;
 use time::OffsetDateTime;
@@ -17,6 +17,14 @@ pub(super) struct TimeRange<'a> {
 
 impl TimeRange<'_> {
     pub(super) fn validate(&self, field: &str) -> Result<(), LarkError> {
+        self.validate_order(field, true)
+    }
+
+    pub(super) fn validate_strict(&self, field: &str) -> Result<(), LarkError> {
+        self.validate_order(field, false)
+    }
+
+    fn validate_order(&self, field: &str, allow_equal: bool) -> Result<(), LarkError> {
         let parse = |value: &str| {
             OffsetDateTime::parse(value, &Rfc3339).map_err(|_| {
                 LarkError::IllegalParam(format!("expected an RFC 3339 {field} with offset"))
@@ -25,11 +33,14 @@ impl TimeRange<'_> {
         let start = self.start_time.map(parse).transpose()?;
         let end = self.end_time.map(parse).transpose()?;
         if let (Some(start), Some(end)) = (start, end)
-            && start > end
+            && (start > end || (!allow_equal && start == end))
         {
-            return Err(LarkError::IllegalParam(
-                "start_time must not follow end_time".into(),
-            ));
+            let reason = if allow_equal {
+                "start_time must not follow end_time"
+            } else {
+                "start_time must precede end_time"
+            };
+            return Err(LarkError::IllegalParam(reason.into()));
         }
         Ok(())
     }

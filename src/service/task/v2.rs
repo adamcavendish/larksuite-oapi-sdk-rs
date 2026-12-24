@@ -7,7 +7,13 @@ use crate::req::{FormDataField, RequestOption};
 use crate::service::common::{PageQuery, RestRequest};
 
 mod agent;
+mod search;
 pub use agent::*;
+pub use search::{
+    ListRelatedTaskV2Query, ListRelatedTaskV2Resp, RelatedTaskPages, SearchTaskV2Query,
+    SearchTaskV2Resp, SearchTasklistV2Query, SearchTasklistV2Resp, TaskSearchData, TaskSearchItem,
+    TaskSearchMeta, TaskSearchPages, TasklistSearchPages,
+};
 
 // ── Domain types ──────────────────────────────────────────────────────────────
 

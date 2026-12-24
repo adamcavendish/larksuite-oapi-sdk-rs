@@ -61,6 +61,9 @@ mod guide_doctests {
     #[doc = include_str!("../docs/spark-sessions.md")]
     mod spark_sessions {}
 
+    #[doc = include_str!("../docs/task-search.md")]
+    mod task_search {}
+
     #[doc = include_str!("../docs/vc-bots.md")]
     mod vc_bots {}
 
