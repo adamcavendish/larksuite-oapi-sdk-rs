@@ -47,6 +47,7 @@ pub(crate) enum SensitiveResource {
     MinutesEdit(&'static str),
     WhiteboardExport,
     TaskAgent,
+    VcMeetingControl(&'static str),
     VcBotControl(&'static str),
     BaseSchema(&'static str),
     BaseRecords(&'static str),
@@ -317,6 +318,9 @@ fn base_schema_template(tail: &str) -> Option<&'static str> {
 }
 
 impl SensitiveResource {
+    pub(crate) const VC_SET_HOST: Self =
+        Self::VcMeetingControl("/open-apis/vc/v1/meetings/:meeting_id/set_host");
+
     /// Raw and compatibility calls can reach the same routes as typed resources.
     pub(super) fn for_request(config: &Config, req: &ApiReq) -> Option<Self> {
         let classify = |path: &str| Self::from_path(path, &req.http_method);
@@ -606,6 +610,22 @@ impl SensitiveResource {
                 .and_then(|(_, tail)| tail.strip_suffix(action))
                 .is_some_and(|id| !id.is_empty() && !id.contains('/'))
         };
+        let meetings = "/open-apis/vc/v1/meetings/";
+        if method == http::Method::PATCH {
+            if matches_id(meetings, "/invite") {
+                return Some(Self::VcMeetingControl(
+                    "/open-apis/vc/v1/meetings/:meeting_id/invite",
+                ));
+            }
+            if matches_id(meetings, "/set_host") {
+                return Some(Self::VC_SET_HOST);
+            }
+        }
+        if method == http::Method::POST && matches_id(meetings, "/kickout") {
+            return Some(Self::VcMeetingControl(
+                "/open-apis/vc/v1/meetings/:meeting_id/kickout",
+            ));
+        }
         if method == http::Method::POST
             && matches_id("/open-apis/wiki/v2/nodes/", "/move_wiki_to_docs")
         {
@@ -942,6 +962,7 @@ impl SensitiveResource {
             | Self::ImRead(template)
             | Self::ImFeed(template)
             | Self::VcRead(template)
+            | Self::VcMeetingControl(template)
             | Self::VcBotControl(template)
             | Self::OkrComment(template)
             | Self::BaseSchema(template)
@@ -990,6 +1011,7 @@ impl SensitiveResource {
             Self::WhiteboardExport => "Whiteboard export",
             Self::TaskAgent => "Task agent",
             Self::VcRead(_) => "VC meeting or note",
+            Self::VcMeetingControl(_) => "VC meeting control",
             Self::VcBotControl(_) => "VC bot meeting control",
             Self::BaseSchema(_) => "Base schema",
             Self::BaseRecords(_) => "Base records",
@@ -1056,6 +1078,7 @@ impl SensitiveResource {
                 | Self::SparkUserRoles
                 | Self::ImRead(_)
                 | Self::VcRead(_)
+                | Self::VcMeetingControl(_)
                 | Self::VcBotControl(_)
                 | Self::OkrComment(_)
                 | Self::DrivePermissionApply

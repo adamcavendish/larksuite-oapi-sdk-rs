@@ -1,6 +1,7 @@
 use larksuite_oapi_sdk_rs::service::go_compatibility::GoCompatibilityEndpoint;
 use larksuite_oapi_sdk_rs::service::vc::{
-    NoteTranscriptFormat, NoteTranscriptQuery, SearchMeetingsQuery,
+    InviteMeetingReqBody, KickoutMeetingReqBody, MeetingUser, NoteTranscriptFormat,
+    NoteTranscriptQuery, SearchMeetingsQuery, SetHostMeetingOutcome, SetHostMeetingReqBody,
 };
 use larksuite_oapi_sdk_rs::{AccessTokenType, ApiReq, LarkClient, LarkError, ReqBody};
 use serde_json::json;
@@ -746,5 +747,682 @@ async fn vc_read_diagnostics_protect_typed_raw_and_compatibility_requests() {
     drop(guard);
     let logs = String::from_utf8(LOGS.lock().unwrap().clone()).unwrap();
     assert!(!logs.contains("private-"));
+    server.abort();
+}
+
+fn participant(id: &str) -> MeetingUser {
+    MeetingUser {
+        id: Some(id.into()),
+        user_type: Some(1),
+    }
+}
+
+fn invitation() -> InviteMeetingReqBody {
+    InviteMeetingReqBody {
+        invitees: Some(vec![participant("a"), participant("b")]),
+    }
+}
+
+fn removal() -> KickoutMeetingReqBody {
+    KickoutMeetingReqBody {
+        kickout_users: Some(vec![participant("a"), participant("b")]),
+    }
+}
+
+fn host_change() -> SetHostMeetingReqBody {
+    SetHostMeetingReqBody {
+        host_user: Some(participant("b")),
+        old_host_user: Some(participant("a")),
+    }
+}
+
+#[tokio::test]
+async fn meeting_operations_keep_individual_results_in_server_order() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({"invite_results": [
+            {"id": "b", "user_type": 91, "status": 0},
+            {"id": "a", "status": 877}
+        ]})),
+        success(json!({"kickout_results": [
+            {"id": "b", "user_type": 8, "result": -1},
+            {"id": "a", "result": 0}
+        ]})),
+    ])
+    .await;
+    let client = client_for(addr);
+    let meeting = client.vc().meeting;
+    let invites = meeting
+        .invite_with_results("会/%", invitation(), Some("open_id"), &user())
+        .await
+        .unwrap();
+    assert!(invites.success());
+    let results = invites.data.unwrap().invite_results.unwrap();
+    assert_eq!(results.len(), 2);
+    assert_eq!(results[0].id.as_deref(), Some("b"));
+    assert_eq!(results[0].user_type, Some(91));
+    assert_eq!(results[0].status, Some(0));
+    assert_eq!(results[1].id.as_deref(), Some("a"));
+    assert_eq!(results[1].user_type, None);
+    assert_eq!(results[1].status, Some(877));
+
+    let kickout = meeting
+        .kickout_with_results("会/%", removal(), Some("union_id"), &tenant())
+        .await
+        .unwrap();
+    assert!(kickout.success());
+    let results = kickout.data.unwrap().kickout_results.unwrap();
+    assert_eq!(results.len(), 2);
+    assert_eq!(results[0].id.as_deref(), Some("b"));
+    assert_eq!(results[0].user_type, Some(8));
+    assert_eq!(results[0].result, Some(-1));
+    assert_eq!(results[1].id.as_deref(), Some("a"));
+    assert_eq!(results[1].result, Some(0));
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    check(
+        &requests[0],
+        "PATCH /open-apis/vc/v1/meetings/%E4%BC%9A%2F%25/invite?user_id_type=open_id",
+        "user",
+        Some(json!({"invitees":[{"id":"a","user_type":1},{"id":"b","user_type":1}]})),
+    );
+    check(
+        &requests[1],
+        "POST /open-apis/vc/v1/meetings/%E4%BC%9A%2F%25/kickout?user_id_type=union_id",
+        "tenant",
+        Some(json!({"kickout_users":[{"id":"a","user_type":1},{"id":"b","user_type":1}]})),
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn meeting_operations_distinguish_absent_empty_and_partial_results() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({})),
+        success(json!({"invite_results":[]})),
+        success(json!({"kickout_results":null})),
+        success(json!({"kickout_results":[]})),
+        success(json!({"invite_results":[{"id":"only"}]})),
+        success(json!({"kickout_results":[{"user_type":2}]})),
+        http_response(200, r#"{"code":0}"#),
+    ])
+    .await;
+    let client = client_for(addr);
+    let meeting = client.vc().meeting;
+    for present in [false, true] {
+        let data = meeting
+            .invite_with_results("m", invitation(), None, &user())
+            .await
+            .unwrap()
+            .data
+            .unwrap();
+        assert_eq!(
+            data.invite_results.map(|items| items.len()),
+            present.then_some(0)
+        );
+    }
+    for present in [false, true] {
+        let data = meeting
+            .kickout_with_results("m", removal(), None, &tenant())
+            .await
+            .unwrap()
+            .data
+            .unwrap();
+        assert_eq!(
+            data.kickout_results.map(|items| items.len()),
+            present.then_some(0)
+        );
+    }
+    let ten = InviteMeetingReqBody {
+        invitees: Some((0..10).map(|i| participant(&i.to_string())).collect()),
+    };
+    let data = meeting
+        .invite_with_results("m", ten, None, &user())
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    let items = data.invite_results.unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].status, None);
+    let data = meeting
+        .kickout_with_results("m", removal(), None, &tenant())
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    let items = data.kickout_results.unwrap();
+    assert_eq!(items.len(), 1);
+    assert!(items[0].id.is_none() && items[0].result.is_none());
+    let response = meeting
+        .invite_with_results("m", invitation(), None, &user())
+        .await
+        .unwrap();
+    assert!(response.data.is_none());
+    assert_eq!(requests.lock().unwrap().len(), 7);
+    server.abort();
+}
+
+#[tokio::test]
+async fn meeting_operations_surface_the_current_host_on_a_rejected_change() {
+    let rejected = http_response_with_headers(
+        200,
+        "Content-Type: application/json\r\nX-Tt-Logid: diagnostic-id\r\n",
+        r#"{"code":123456,"msg":"private-echo","error":{"message":"private-detail"},"data":{"host_user":{"id":"private-current","user_type":77}}}"#,
+    );
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({"host_user":{"id":"b","user_type":1}})),
+        rejected,
+        success(json!({})),
+        http_response(200, r#"{"code":0}"#),
+    ])
+    .await;
+    let client = client_for(addr);
+    let meeting = client.vc().meeting;
+    let updated = meeting
+        .set_host_with_result("会/%", host_change(), Some("user_id"), &tenant())
+        .await
+        .unwrap();
+    let SetHostMeetingOutcome::Updated(resp) = updated else {
+        panic!("expected accepted change")
+    };
+    assert!(resp.success());
+    let host = resp.data.unwrap().host_user.unwrap();
+    assert_eq!(host.id.as_deref(), Some("b"));
+    assert_eq!(host.user_type, Some(1));
+    let rejected = meeting
+        .set_host_with_result("m", host_change(), None, &user())
+        .await
+        .unwrap();
+    assert!(!format!("{rejected:?}").contains("private-"));
+    let SetHostMeetingOutcome::Rejected { error, host_user } = rejected else {
+        panic!("expected a rejection")
+    };
+    assert_eq!(host_user.id.as_deref(), Some("private-current"));
+    assert_eq!(host_user.user_type, Some(77));
+    assert!(!format!("{error:?} {error}").contains("private-"));
+    assert_eq!(error.code, 123456);
+    assert_eq!(
+        error.error.unwrap().log_id.as_deref(),
+        Some("diagnostic-id")
+    );
+    for has_data in [true, false] {
+        let outcome = meeting
+            .set_host_with_result("m", host_change(), None, &user())
+            .await
+            .unwrap();
+        let SetHostMeetingOutcome::Updated(response) = outcome else {
+            panic!("expected accepted change")
+        };
+        assert_eq!(response.data.is_some(), has_data);
+        assert!(response.data.and_then(|d| d.host_user).is_none());
+    }
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 4);
+    let body =
+        json!({"host_user":{"id":"b","user_type":1},"old_host_user":{"id":"a","user_type":1}});
+    check(
+        &requests[0],
+        "PATCH /open-apis/vc/v1/meetings/%E4%BC%9A%2F%25/set_host?user_id_type=user_id",
+        "tenant",
+        Some(body.clone()),
+    );
+    check(
+        &requests[1],
+        "PATCH /open-apis/vc/v1/meetings/m/set_host",
+        "user",
+        Some(body),
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn meeting_operations_keep_business_errors_when_the_host_is_unavailable() {
+    let invalid = [
+        json!(null),
+        json!("private-data"),
+        json!({}),
+        json!({"host_user":null}),
+        json!({"host_user":{"id":" "}}),
+        json!({"host_user":{"id":123}}),
+        json!({"host_user":{"id":"private-id","user_type":"private-type"}}),
+    ];
+    let mut responses: Vec<_> = invalid
+        .iter()
+        .map(|data| {
+            http_response(
+                200,
+                &json!({
+                    "code":123456,"msg":"private-echo","error":{"log_id":"safe-id"},"data":data
+                })
+                .to_string(),
+            )
+        })
+        .collect();
+    responses.push(http_response(
+        403,
+        r#"{"code":321,"msg":{},"error":{"log_id":"safe-id"},"data":{"host_user":{"id":"c"}}}"#,
+    ));
+    responses.push(success(json!({"host_user":"private-malformed"})));
+    responses.push(http_response(
+        403,
+        r#"{"code":0,"data":{"host_user":{"id":"private-id"}}}"#,
+    ));
+    let (addr, server, requests) = mock_server_with_requests(responses).await;
+    let client = client_for(addr);
+    let meeting = client.vc().meeting;
+    let option = user();
+    let change = || meeting.set_host_with_result("m", host_change(), None, &option);
+    for _ in &invalid {
+        let err = change().await.unwrap_err();
+        assert!(!format!("{err:?} {err}").contains("private-"));
+        let LarkError::Api(error) = err else {
+            panic!("expected a business error")
+        };
+        assert_eq!(error.code, 123456);
+        assert_eq!(error.error.unwrap().log_id.as_deref(), Some("safe-id"));
+    }
+    let SetHostMeetingOutcome::Rejected { host_user, error } = change().await.unwrap() else {
+        panic!("expected rejected change")
+    };
+    assert_eq!(error.code, 321);
+    assert_eq!(error.error.unwrap().log_id.as_deref(), Some("safe-id"));
+    assert_eq!(host_user.id.as_deref(), Some("c"));
+    for _ in 0..2 {
+        let error = change().await.unwrap_err();
+        assert!(matches!(error, LarkError::Http(_)));
+        assert!(!format!("{error:?} {error}").contains("private-"));
+    }
+    assert_eq!(requests.lock().unwrap().len(), invalid.len() + 3);
+    server.abort();
+}
+
+#[tokio::test]
+async fn meeting_operations_validate_users_and_credentials_before_io() {
+    let (addr, server, requests) = mock_server_with_requests(vec![success(json!({}))]).await;
+    let client = client_for(addr);
+    let meeting = client.vc().meeting;
+    let user = user();
+    let tenant = tenant();
+    for id in ["", " ", ".", ".."] {
+        assert!(matches!(
+            meeting
+                .invite_with_results(id, invitation(), None, &user)
+                .await,
+            Err(LarkError::IllegalParam(_))
+        ));
+        assert!(matches!(
+            meeting
+                .kickout_with_results(id, removal(), None, &tenant)
+                .await,
+            Err(LarkError::IllegalParam(_))
+        ));
+        assert!(matches!(
+            meeting
+                .set_host_with_result(id, host_change(), None, &tenant)
+                .await,
+            Err(LarkError::IllegalParam(_))
+        ));
+    }
+    let managed = LarkClient::builder("app", "secret")
+        .base_url(format!("http://{addr}"))
+        .build()
+        .unwrap();
+    let managed_meeting = managed.vc().meeting;
+    let automatic = RequestOption::default();
+    for users in [
+        None,
+        Some(vec![]),
+        Some(vec![participant("a"), participant(" ")]),
+        Some(vec![MeetingUser::default()]),
+    ] {
+        let invite = InviteMeetingReqBody {
+            invitees: users.clone(),
+        };
+        let kickout = KickoutMeetingReqBody {
+            kickout_users: users,
+        };
+        assert!(matches!(
+            meeting.invite_with_results("m", invite, None, &user).await,
+            Err(LarkError::IllegalParam(_))
+        ));
+        assert!(matches!(
+            managed_meeting
+                .kickout_with_results("m", kickout, None, &automatic)
+                .await,
+            Err(LarkError::IllegalParam(_))
+        ));
+    }
+    let too_many = InviteMeetingReqBody {
+        invitees: Some(vec![participant("a"); 11]),
+    };
+    assert!(matches!(
+        meeting
+            .invite_with_results("m", too_many, None, &user)
+            .await,
+        Err(LarkError::IllegalParam(_))
+    ));
+    for change in [
+        SetHostMeetingReqBody {
+            host_user: None,
+            ..host_change()
+        },
+        SetHostMeetingReqBody {
+            old_host_user: None,
+            ..host_change()
+        },
+        SetHostMeetingReqBody {
+            old_host_user: Some(participant("")),
+            ..host_change()
+        },
+    ] {
+        assert!(matches!(
+            managed_meeting
+                .set_host_with_result("m", change, None, &automatic)
+                .await,
+            Err(LarkError::IllegalParam(_))
+        ));
+    }
+    assert!(matches!(
+        meeting
+            .invite_with_results("m", invitation(), None, &tenant)
+            .await,
+        Err(LarkError::IllegalParam(_))
+    ));
+    assert!(matches!(
+        managed_meeting
+            .kickout_with_results("m", removal(), None, &user)
+            .await,
+        Err(LarkError::IllegalParam(_))
+    ));
+    let mut headers = http::HeaderMap::new();
+    headers.insert(
+        http::header::AUTHORIZATION,
+        "Bearer override".parse().unwrap(),
+    );
+    let override_client = LarkClient::builder("app", "secret")
+        .base_url(format!("http://{addr}"))
+        .default_headers(headers.clone())
+        .build()
+        .unwrap();
+    for (sdk, user_option, tenant_option) in [
+        (&client, RequestOption::default(), RequestOption::default()),
+        (
+            &client,
+            RequestOption {
+                user_access_token: Some(" ".into()),
+                ..Default::default()
+            },
+            RequestOption {
+                tenant_access_token: Some(" ".into()),
+                ..Default::default()
+            },
+        ),
+        (
+            &client,
+            RequestOption {
+                headers: Some(headers.clone()),
+                ..user.clone()
+            },
+            RequestOption {
+                headers: Some(headers),
+                ..tenant.clone()
+            },
+        ),
+        (
+            &client,
+            RequestOption {
+                file_download: true,
+                ..user.clone()
+            },
+            RequestOption {
+                file_download: true,
+                ..tenant.clone()
+            },
+        ),
+        (&override_client, user, tenant),
+    ] {
+        let meeting = sdk.vc().meeting;
+        for error in [
+            meeting
+                .invite_with_results("m", invitation(), None, &user_option)
+                .await
+                .unwrap_err(),
+            meeting
+                .kickout_with_results("m", removal(), None, &tenant_option)
+                .await
+                .unwrap_err(),
+            meeting
+                .set_host_with_result("m", host_change(), None, &tenant_option)
+                .await
+                .unwrap_err(),
+        ] {
+            assert!(matches!(error, LarkError::IllegalParam(_)));
+        }
+    }
+    assert!(requests.lock().unwrap().is_empty());
+    server.abort();
+}
+
+#[tokio::test]
+async fn meeting_operations_do_not_replay_writes_or_refresh_a_rejected_token() {
+    let redirect = http_response_with_headers(307, "Location: /unexpected\r\n", "");
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        http_response(504, ""),
+        redirect,
+        http_response(
+            200,
+            r#"{"code":0,"tenant_access_token":"managed","expire":7200}"#,
+        ),
+        http_response(200, r#"{"code":99991663,"msg":"expired"}"#),
+        success(json!({})),
+    ])
+    .await;
+    let client = LarkClient::builder("app", "secret")
+        .base_url(format!("http://{addr}"))
+        .max_retries(3)
+        .build()
+        .unwrap();
+    let meeting = client.vc().meeting;
+    assert!(matches!(
+        meeting
+            .invite_with_results("m", invitation(), None, &user())
+            .await,
+        Err(LarkError::ServerTimeout(_))
+    ));
+    assert!(matches!(
+        meeting
+            .set_host_with_result("m", host_change(), None, &tenant())
+            .await,
+        Err(LarkError::Http(_))
+    ));
+    let error = meeting
+        .kickout_with_results("m", removal(), None, &RequestOption::default())
+        .await
+        .unwrap_err();
+    assert!(matches!(error, LarkError::Api(error) if error.code == 99991663));
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 4);
+    assert!(requests[0].starts_with("PATCH /open-apis/vc/v1/meetings/m/invite "));
+    assert!(requests[1].starts_with("PATCH /open-apis/vc/v1/meetings/m/set_host "));
+    assert!(requests[2].starts_with("POST /open-apis/auth/v3/tenant_access_token/internal "));
+    check(
+        &requests[3],
+        "POST /open-apis/vc/v1/meetings/m/kickout",
+        "managed",
+        Some(json!({"kickout_users":[{"id":"a","user_type":1},{"id":"b","user_type":1}]})),
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn meeting_operations_keep_the_original_empty_response_methods() {
+    let response =
+        success(json!({"host_user":{"id":"c"},"invite_results":[],"kickout_results":[]}));
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        response.clone(),
+        response.clone(),
+        response,
+        http_response(
+            200,
+            r#"{"code":123,"msg":"rejected","data":{"host_user":{"id":"c"}}}"#,
+        ),
+    ])
+    .await;
+    let client = client_for(addr);
+    let meeting = client.vc().meeting;
+    let responses: [larksuite_oapi_sdk_rs::service::common::EmptyResp; 3] = [
+        meeting
+            .invite("m", invitation(), None, &user())
+            .await
+            .unwrap(),
+        meeting
+            .kickout("m", removal(), None, &tenant())
+            .await
+            .unwrap(),
+        meeting
+            .set_host("m", host_change(), None, &tenant())
+            .await
+            .unwrap(),
+    ];
+    for response in responses {
+        assert!(response.success());
+        let body: serde_json::Value = serde_json::from_slice(&response.api_resp.raw_body).unwrap();
+        assert_eq!(body["data"]["host_user"]["id"], "c");
+    }
+    let rejected = meeting.set_host("m", host_change(), None, &user()).await;
+    assert!(matches!(rejected, Err(LarkError::Api(e)) if e.code == 123));
+    assert_eq!(requests.lock().unwrap().len(), 4);
+    server.abort();
+}
+
+#[tokio::test]
+async fn meeting_operations_redact_typed_and_raw_diagnostics() {
+    use tracing_subscriber::fmt::MakeWriter;
+    static LOGS: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(Vec::new());
+    let guard = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(|| LOGS.make_writer())
+            .finish(),
+    );
+    let rejection = http_response_with_headers(
+        403,
+        "Content-Type: application/json\r\nX-Tt-Logid: safe-id\r\n",
+        r#"{"code":321,"msg":"private-echo","data":"private-data"}"#,
+    );
+    let mut responses = vec![rejection; 6];
+    responses.push(success(
+        json!({"invite_results":[{"id":"private-person","status":1}]}),
+    ));
+    responses.push(success(json!({"kickout_results":"private-malformed"})));
+    responses.push(http_response(
+        200,
+        r#"{"code":123,"msg":"private-echo","data":{"host_user":{"id":"private-current"}}}"#,
+    ));
+    responses.push(http_response(200, r#"{"code":123,"msg":"ordinary"}"#));
+    let (addr, server, requests) = mock_server_with_requests(responses).await;
+    let sdk = LarkClient::builder("app", "secret")
+        .base_url(format!("http://{addr}"))
+        .log_req_at_debug()
+        .build()
+        .unwrap();
+    let meeting = sdk.vc().meeting;
+    let invite = InviteMeetingReqBody {
+        invitees: Some(vec![participant("private-person")]),
+    };
+    let kick = KickoutMeetingReqBody {
+        kickout_users: Some(vec![participant("private-person")]),
+    };
+    let change = SetHostMeetingReqBody {
+        host_user: Some(participant("private-host")),
+        ..host_change()
+    };
+    let mut errors = vec![
+        meeting
+            .invite_with_results("private-meeting", invite.clone(), None, &user())
+            .await
+            .unwrap_err(),
+        meeting
+            .kickout_with_results("private-meeting", kick.clone(), None, &tenant())
+            .await
+            .unwrap_err(),
+        meeting
+            .set_host_with_result("private-meeting", change.clone(), None, &user())
+            .await
+            .unwrap_err(),
+    ];
+    for (method, action, token, option) in [
+        (http::Method::PATCH, "invite", AccessTokenType::User, user()),
+        (
+            http::Method::POST,
+            "kickout",
+            AccessTokenType::Tenant,
+            tenant(),
+        ),
+        (
+            http::Method::PATCH,
+            "set_host",
+            AccessTokenType::Tenant,
+            tenant(),
+        ),
+    ] {
+        let mut req = ApiReq::new(
+            method,
+            format!(
+                "/gateway/open-apis/vc/v1/./meetings/extra/%2e%2e/private-meeting/{action}/?x=private-query"
+            ),
+        );
+        req.body = Some(ReqBody::json(&json!({"id":"private-person"})).unwrap());
+        errors.push(
+            sdk.raw_request_typed_with_token::<serde_json::Value>(req, token, &option)
+                .await
+                .unwrap_err(),
+        );
+    }
+    for error in errors {
+        assert!(!format!("{error} {error:?}").contains("private-"));
+        let LarkError::Api(error) = error else {
+            panic!("expected platform error")
+        };
+        assert_eq!(error.code, 321);
+        assert_eq!(error.error.unwrap().log_id.as_deref(), Some("safe-id"));
+    }
+    let response = meeting
+        .invite_with_results("private-meeting", invite, None, &user())
+        .await
+        .unwrap();
+    assert!(!format!("{response:?}").contains("private-"));
+    assert_eq!(
+        response.data.unwrap().invite_results.unwrap()[0]
+            .id
+            .as_deref(),
+        Some("private-person")
+    );
+    let error = meeting
+        .kickout_with_results("private-meeting", kick, None, &tenant())
+        .await
+        .unwrap_err();
+    assert!(matches!(error, LarkError::Http(_)));
+    assert!(!format!("{error} {error:?}").contains("private-"));
+    let outcome = meeting
+        .set_host_with_result("private-meeting", change, None, &user())
+        .await
+        .unwrap();
+    assert!(matches!(outcome, SetHostMeetingOutcome::Rejected { .. }));
+    assert!(!format!("{outcome:?}").contains("private-"));
+    drop(guard);
+    let other = ApiReq::new(http::Method::GET, "/open-apis/vc/v1/meetings/m/invite");
+    let error = sdk
+        .raw_request_typed_with_token::<serde_json::Value>(other, AccessTokenType::User, &user())
+        .await
+        .unwrap_err();
+    assert!(matches!(error, LarkError::Api(e) if e.msg == "ordinary"));
+    assert_eq!(requests.lock().unwrap().len(), 10);
+    let logs = String::from_utf8(LOGS.lock().unwrap().clone()).unwrap();
+    assert!(!logs.contains("private-"));
+    for action in ["invite", "kickout", "set_host"] {
+        assert!(logs.contains(&format!("/open-apis/vc/v1/meetings/:meeting_id/{action}")));
+    }
     server.abort();
 }

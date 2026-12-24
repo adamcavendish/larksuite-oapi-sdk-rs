@@ -159,3 +159,104 @@ Both page readers follow continuations even on empty pages. A failed
 request leaves the cursor available for retry. A missing or repeated
 continuation when more pages are expected ends traversal with an error.
 Treat successful responses as private, including raw bytes and cursors.
+
+## Check participant and host changes
+
+Each method below sends the meeting change once, without retries or
+redirects. Use the meeting ID and the same `user_id_type` for everyone
+in the request. After a timeout, check the meeting state before deciding
+whether to send another change.
+
+| Method on `client.vc().meeting` | Identity | Result |
+| --- | --- | --- |
+| `invite_with_results` | User | `data.invite_results` with each invitee's `status` |
+| `kickout_with_results` | Tenant | `data.kickout_results` with each participant's `result` |
+| `set_host_with_result` | User or tenant | An explicit host change outcome |
+
+The existing `invite`, `kickout` and `set_host` methods keep their
+`EmptyResp` return types and configured retry behavior. Both sets of
+methods encode the meeting ID as one path segment and reject blank and
+dot-segment IDs. The new methods also check the body and credentials
+before sending. See [sensitive requests](api-errors.md#sensitive-requests)
+for how the SDK protects meeting and participant information.
+
+### Check individual results
+
+A successful response can include individual failures. Match by returned
+ID and user type. The service can omit an entry or the entire list, and an
+empty list does not confirm any individual result. Keep unknown status
+and result codes intact. The [ordinary invitation endpoint](https://github.com/larksuite/oapi-sdk-go/blob/e3861dc9810f9c7d766a1ec7d749caf8264c8fd1/service/vc/v1/model.go#L17718-L17735)
+accepts 1–10 people. [Bot invitations](vc-bots.md#inviting-participants-and-ending-a-meeting)
+use a separate endpoint and status codes.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+use larksuite_oapi_sdk_rs::service::vc::{InviteMeetingReqBody, MeetingUser};
+
+async fn invite_one(
+    client: &LarkClient,
+    meeting_id: &str,
+    open_id: &str,
+    user: &RequestOption,
+) -> Result<Option<i32>, LarkError> {
+    let body = InviteMeetingReqBody {
+        invitees: Some(vec![MeetingUser {
+            id: Some(open_id.into()),
+            user_type: Some(1),
+        }]),
+    };
+    let response = client.vc().meeting
+        .invite_with_results(meeting_id, body, Some("open_id"), user).await?;
+    let results = response.data.and_then(|data| data.invite_results);
+    Ok(results.into_iter().flatten()
+        .find(|item| item.id.as_deref() == Some(open_id) && item.user_type == Some(1))
+        .and_then(|item| item.status))
+}
+```
+
+For removals, pass a nonempty `KickoutMeetingReqBody.kickout_users` list
+and a tenant identity. Inspect each returned `result` in the same way.
+
+### Handle a rejected host change
+
+Pass the expected current host as `old_host_user` and the proposed host
+as `host_user`. The [platform checks the expected host](https://github.com/larksuite/oapi-sdk-go/blob/e3861dc9810f9c7d766a1ec7d749caf8264c8fd1/service/vc/v1/resource.go#L669-L695).
+Only `Updated` means the change succeeded. If the platform rejects the
+change and supplies a current host with a usable ID, the SDK returns
+`Ok(Rejected { .. })` so the caller can review the new state. A rejection
+alone does not prove that another caller changed the host.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::{CodeError, LarkClient, LarkError, RequestOption};
+use larksuite_oapi_sdk_rs::service::vc::{
+    MeetingUser, SetHostMeetingOutcome, SetHostMeetingReqBody,
+};
+
+async fn change_host(
+    client: &LarkClient,
+    meeting_id: &str,
+    current: MeetingUser,
+    proposed: MeetingUser,
+    option: &RequestOption,
+    review: impl FnOnce(&MeetingUser, &CodeError),
+) -> Result<bool, LarkError> {
+    let body = SetHostMeetingReqBody {
+        old_host_user: Some(current),
+        host_user: Some(proposed),
+    };
+    let outcome = client.vc().meeting
+        .set_host_with_result(meeting_id, body, Some("open_id"), option).await?;
+    match outcome {
+        SetHostMeetingOutcome::Updated(_) => Ok(true),
+        SetHostMeetingOutcome::Rejected { error, host_user } => {
+            review(&host_user, &error);
+            Ok(false)
+        }
+        _ => Ok(false),
+    }
+}
+```
+
+A business rejection without a usable host returns `Err(LarkError::Api(_))`.
+Both paths retain the numeric code and available diagnostic ID. The SDK
+never resubmits a change using the returned host.

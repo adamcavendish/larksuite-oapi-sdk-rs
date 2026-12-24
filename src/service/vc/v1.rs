@@ -11,11 +11,17 @@ use crate::service::common::{
 use crate::transport::SensitiveResource;
 
 mod bot_controls;
+mod meeting_operations;
 mod notes;
 mod search;
 mod subscriptions;
 mod transcript;
 pub use bot_controls::{BotInvite, BotInviteData, BotInviteResp, BotInviteResult};
+pub use meeting_operations::{
+    InviteMeetingResp, InviteMeetingRespData, KickoutMeetingResp, KickoutMeetingRespData,
+    MeetingInviteStatus, MeetingParticipantResult, SetHostMeetingOutcome, SetHostMeetingResp,
+    SetHostMeetingRespData,
+};
 pub use notes::{
     GetNoteResp, GetNoteRespData, MeetingRelatedArtifacts, Note, NoteArtifact, NoteReference,
     NoteResource, NoteSource,
@@ -2302,69 +2308,6 @@ impl<'a> ListMeetingByNoQuery<'a> {
 }
 
 impl<'a> MeetingResource<'a> {
-    pub async fn invite(
-        &self,
-        meeting_id: &str,
-        body: InviteMeetingReqBody,
-        user_id_type: Option<&str>,
-        option: &RequestOption,
-    ) -> Result<EmptyResp, LarkError> {
-        let path = format!("/open-apis/vc/v1/meetings/{meeting_id}/invite");
-        RestRequest::new(
-            self.config,
-            http::Method::PATCH,
-            path,
-            vec![AccessTokenType::User],
-            option,
-        )
-        .query("user_id_type", user_id_type)
-        .json_body(&body)?
-        .send_empty()
-        .await
-    }
-
-    pub async fn kickout(
-        &self,
-        meeting_id: &str,
-        body: KickoutMeetingReqBody,
-        user_id_type: Option<&str>,
-        option: &RequestOption,
-    ) -> Result<EmptyResp, LarkError> {
-        let path = format!("/open-apis/vc/v1/meetings/{meeting_id}/kickout");
-        RestRequest::new(
-            self.config,
-            http::Method::POST,
-            path,
-            vec![AccessTokenType::Tenant],
-            option,
-        )
-        .query("user_id_type", user_id_type)
-        .json_body(&body)?
-        .send_empty()
-        .await
-    }
-
-    pub async fn set_host(
-        &self,
-        meeting_id: &str,
-        body: SetHostMeetingReqBody,
-        user_id_type: Option<&str>,
-        option: &RequestOption,
-    ) -> Result<EmptyResp, LarkError> {
-        let path = format!("/open-apis/vc/v1/meetings/{meeting_id}/set_host");
-        RestRequest::new(
-            self.config,
-            http::Method::PATCH,
-            path,
-            vec![AccessTokenType::Tenant, AccessTokenType::User],
-            option,
-        )
-        .query("user_id_type", user_id_type)
-        .json_body(&body)?
-        .send_empty()
-        .await
-    }
-
     pub async fn end(
         &self,
         meeting_id: &str,
