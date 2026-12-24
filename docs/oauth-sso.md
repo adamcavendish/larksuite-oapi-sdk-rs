@@ -86,6 +86,18 @@ For CLI, terminal, or TV-style applications, request a device code and direct th
 `verification_uri_complete` (or `verification_uri` with `user_code`). The SDK polls at the
 server-provided interval and returns once the user approves, denies, or the code expires.
 
+Choose the token endpoint for your application before starting. The example below
+uses the existing Open API v2 token endpoint and accepts a `RequestOption`.
+For Accounts v3, use the [Bearer](#accounts-bearer-tokens) or
+[DPoP](#dpop-bound-device-authorization) methods throughout the flow.
+
+Start polling promptly. The SDK counts `expires_in` from the start of polling,
+including the first wait and time spent reading responses. A missing or zero
+interval now defaults to five seconds on all three paths. A positive interval
+is unchanged. Each `slow_down` adds five seconds to every subsequent wait.
+Bearer polling recognizes `authorization_pending` and Feishu code `20094`
+on its own. A denial ends polling even when its description mentions waiting.
+
 ```rust,no_run
 # async fn device_login(client: &larksuite_oapi_sdk_rs::LarkClient) -> Result<(), larksuite_oapi_sdk_rs::LarkError> {
 use larksuite_oapi_sdk_rs::RequestOption;
@@ -169,6 +181,44 @@ let token = client
 # Ok(())
 # }
 ```
+
+## Accounts Bearer tokens
+
+Use these methods when your application supports Accounts v3 with an app secret.
+They use the matching Feishu or Lark Accounts host, honor `oauth_base_url` and
+the trusted platform URL resolver, and ignore default credential headers.
+Device authorization uses Basic authentication at `/oauth/v1/device_authorization`.
+Both the device grant (form) and refresh (JSON) go to `/oauth/v3/token`
+without a proof key.
+
+```rust,no_run
+# async fn bearer_login(client: &larksuite_oapi_sdk_rs::LarkClient) -> Result<(), larksuite_oapi_sdk_rs::LarkError> {
+let oauth = client.authen().oauth;
+let device = oauth.request_device_authorization_bearer(Some("offline_access")).await?;
+println!("Open {}", device.verification_uri_complete);
+let issued = oauth.poll_device_token_bearer(&device).await?;
+
+// Later, when the access token expires, refresh once per credential.
+if let Some(refresh_token) = issued.data.refresh_token.as_deref() {
+    let refreshed = oauth.refresh_bearer(refresh_token).await?;
+    let current = refreshed.data.refresh_token.as_deref().unwrap_or(refresh_token);
+    // Store the new access token and current refresh token together.
+#   let _ = current;
+}
+# Ok(())
+# }
+```
+
+Both calls returning `BearerTokenResp` expose `data` and an optional
+`status_message`, such as a warning about reduced scopes. Check `data.scope`
+before relying on a grant. Missing, empty or non-string advisories leave
+the token usable. Keep the device code, token data and raw responses private.
+
+Open API v2 and Accounts v3 Bearer polling and refresh accept an omitted
+token type and reject DPoP tokens with `LarkError::DPoPBinding`. They
+never switch endpoints, follow redirects or replay a failed refresh.
+A timeout or interrupted response can leave rotation uncertain. Reconcile
+the stored credential or ask the user to authorize again before proceeding.
 
 ## DPoP-bound device authorization
 

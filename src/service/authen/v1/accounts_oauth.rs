@@ -13,12 +13,15 @@ use crate::dpop::{DPoPBinding, DPoPClock, DPoPKey, OffsetDPoPClock};
 use crate::error::LarkError;
 use crate::resp::{ApiResp, CodeError};
 
+mod bearer;
+pub use bearer::BearerTokenResp;
+
 const HEARTBEAT_PATH: &str = "/accounts/status/heartbeat";
 const CLOCK_SYNC_TIMEOUT: Duration = Duration::from_secs(5);
 const ACCOUNTS_BODY_LIMIT: usize = 1024 * 1024;
 const CLOCK_SKEW_CODE: i64 = 20153;
 const INVALID_DPOP_PROOF: &str = "invalid_dpop_proof";
-const DEFAULT_DEVICE_POLL_INTERVAL: u64 = 5;
+pub(super) const DEFAULT_DEVICE_POLL_INTERVAL: u64 = 5;
 
 /// A user token issued by Accounts and bound to the device poller's DPoP key.
 #[non_exhaustive]
@@ -67,12 +70,19 @@ impl AccessToken<'_> {
         &self,
         scope: Option<&str>,
     ) -> Result<DeviceAuthorization, LarkError> {
+        self.request_accounts_device(scope).await
+    }
+
+    async fn request_accounts_device(
+        &self,
+        scope: Option<&str>,
+    ) -> Result<DeviceAuthorization, LarkError> {
         let basic_auth = self.device_authorization_basic_auth()?;
         let mut fields = vec![("client_id", self.config.app_id.as_str())];
         if let Some(scope) = scope.filter(|scope| !scope.is_empty()) {
             fields.push(("scope", scope));
         }
-        let endpoint = self.accounts_dpop_url(DEVICE_AUTHORIZATION_URL_PATH)?;
+        let endpoint = self.accounts_url(DEVICE_AUTHORIZATION_URL_PATH)?;
         let response = self
             .accounts_post(
                 &endpoint,
@@ -83,7 +93,7 @@ impl AccessToken<'_> {
                 self.config.req_timeout,
             )
             .await?;
-        DeviceAuthorizationResponse::decode(&response, DEFAULT_DEVICE_POLL_INTERVAL)
+        DeviceAuthorizationResponse::decode(&response)
     }
 
     /// Poll Accounts for a DPoP-bound user token after requesting a device code.
@@ -98,34 +108,12 @@ impl AccessToken<'_> {
         key: &DPoPKey,
         clock: &OffsetDPoPClock,
     ) -> Result<DPoPDeviceTokenResp, LarkError> {
-        if device.device_code.trim().is_empty() {
-            return Err(LarkError::IllegalParam("device code is empty".into()));
-        }
-        let deadline = Instant::now()
-            .checked_add(Duration::from_secs(device.expires_in))
-            .ok_or_else(|| {
-                LarkError::IllegalParam("device authorization expiry is out of range".into())
-            })?;
-        let mut interval = Duration::from_secs(if device.interval == 0 {
-            DEFAULT_DEVICE_POLL_INTERVAL
-        } else {
-            device.interval
-        });
-        let grant = AccountsGrant::Device([
-            ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
-            ("device_code", &device.device_code),
-            ("client_id", &self.config.app_id),
-            ("client_secret", self.require_app_secret()?),
-        ]);
-        let endpoint = self.accounts_dpop_url(OAUTH_TOKEN_URL_PATH)?;
+        let mut poll = DevicePoll::new(device)?;
+        let grant = self.device_grant(device)?;
+        let endpoint = self.accounts_url(OAUTH_TOKEN_URL_PATH)?;
         let mut clock_recovery_used = false;
         loop {
-            tokio::time::sleep(interval.min(deadline.saturating_duration_since(Instant::now())))
-                .await;
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return Err(LarkError::Token("device authorization expired".into()));
-            }
+            let remaining = poll.wait().await?;
             let (response, mut token) = self
                 .send_dpop_grant(
                     &endpoint,
@@ -147,7 +135,7 @@ impl AccessToken<'_> {
                 match token.error.as_str() {
                     "authorization_pending" => continue,
                     "slow_down" => {
-                        interval = interval.saturating_add(Duration::from_secs(5));
+                        poll.slow_down();
                         continue;
                     }
                     _ => {}
@@ -175,17 +163,8 @@ impl AccessToken<'_> {
         key: &DPoPKey,
         clock: &OffsetDPoPClock,
     ) -> Result<DPoPRefreshResp, LarkError> {
-        if refresh_token.trim().is_empty() {
-            return Err(LarkError::IllegalParam("refresh token is empty".into()));
-        }
-        let grant = OAuthTokenRequestBody {
-            grant_type: "refresh_token".into(),
-            client_id: Some(self.config.app_id.clone()),
-            client_secret: Some(self.require_app_secret()?.into()),
-            refresh_token: Some(refresh_token.into()),
-            ..Default::default()
-        };
-        let endpoint = self.accounts_dpop_url(OAUTH_TOKEN_URL_PATH)?;
+        let grant = self.refresh_grant(refresh_token)?;
+        let endpoint = self.accounts_url(OAUTH_TOKEN_URL_PATH)?;
 
         let grant = AccountsGrant::Refresh(&grant);
         let send = || self.send_dpop_grant(&endpoint, grant, key, clock, self.config.req_timeout);
@@ -209,7 +188,7 @@ impl AccessToken<'_> {
     /// The POST carries no credentials and has a deadline of at most five
     /// seconds. The clock keeps its prior offset if calibration fails.
     pub async fn sync_dpop_clock(&self, clock: &OffsetDPoPClock) -> Result<(), LarkError> {
-        let endpoint = self.accounts_dpop_url(HEARTBEAT_PATH)?;
+        let endpoint = self.accounts_url(HEARTBEAT_PATH)?;
         let timeout = self.config.req_timeout.min(CLOCK_SYNC_TIMEOUT);
         let response = self
             .accounts_post(&endpoint, AccountsPost::Heartbeat, timeout)
@@ -236,7 +215,32 @@ impl AccessToken<'_> {
         Ok(())
     }
 
-    fn accounts_dpop_url(&self, path: &str) -> Result<String, LarkError> {
+    fn device_grant<'a>(
+        &'a self,
+        device: &'a DeviceAuthorization,
+    ) -> Result<AccountsGrant<'a>, LarkError> {
+        Ok(AccountsGrant::Device([
+            ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
+            ("device_code", &device.device_code),
+            ("client_id", &self.config.app_id),
+            ("client_secret", self.require_app_secret()?),
+        ]))
+    }
+
+    fn refresh_grant(&self, refresh_token: &str) -> Result<OAuthTokenRequestBody, LarkError> {
+        if refresh_token.trim().is_empty() {
+            return Err(LarkError::IllegalParam("refresh token is empty".into()));
+        }
+        Ok(OAuthTokenRequestBody {
+            grant_type: "refresh_token".into(),
+            client_id: Some(self.config.app_id.clone()),
+            client_secret: Some(self.require_app_secret()?.into()),
+            refresh_token: Some(refresh_token.into()),
+            ..Default::default()
+        })
+    }
+
+    fn accounts_url(&self, path: &str) -> Result<String, LarkError> {
         let base_url = crate::token::resolve_oauth_base_url(self.config);
         let base = url::Url::parse(&base_url)
             .ok()
@@ -263,7 +267,7 @@ impl AccessToken<'_> {
     ) -> Result<(ApiResp, AccountsTokenResponse), LarkError> {
         let proof = key.proof("POST", endpoint, clock.now_unix_seconds()?)?;
         let response = self
-            .accounts_post(endpoint, AccountsPost::SignedGrant(grant, &proof), timeout)
+            .accounts_post(endpoint, AccountsPost::Grant(grant, Some(&proof)), timeout)
             .await?;
         let status = response.status_code;
         if !matches!(status, 200 | 400 | 401 | 403) {
@@ -291,8 +295,11 @@ impl AccessToken<'_> {
             AccountsPost::DeviceAuthorization { basic_auth, fields } => request
                 .header_str("Authorization", basic_auth)?
                 .form(fields),
-            AccountsPost::SignedGrant(grant, proof) => {
-                let request = request.header_str("DPoP", proof)?;
+            AccountsPost::Grant(grant, proof) => {
+                let request = match proof {
+                    Some(proof) => request.header_str("DPoP", proof)?,
+                    None => request,
+                };
                 match grant {
                     AccountsGrant::Refresh(body) => request
                         .header(
@@ -334,12 +341,53 @@ impl AccessToken<'_> {
     }
 }
 
+struct DevicePoll {
+    deadline: Instant,
+    interval: Duration,
+}
+
+impl DevicePoll {
+    fn new(device: &DeviceAuthorization) -> Result<Self, LarkError> {
+        if device.device_code.trim().is_empty() {
+            return Err(LarkError::IllegalParam("device code is empty".into()));
+        }
+        let deadline = Instant::now()
+            .checked_add(Duration::from_secs(device.expires_in))
+            .ok_or_else(|| {
+                LarkError::IllegalParam("device authorization expiry is out of range".into())
+            })?;
+        let interval = Duration::from_secs(if device.interval == 0 {
+            DEFAULT_DEVICE_POLL_INTERVAL
+        } else {
+            device.interval
+        });
+        Ok(Self { deadline, interval })
+    }
+
+    async fn wait(&self) -> Result<Duration, LarkError> {
+        tokio::time::sleep(
+            self.interval
+                .min(self.deadline.saturating_duration_since(Instant::now())),
+        )
+        .await;
+        let remaining = self.deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(LarkError::Token("device authorization expired".into()));
+        }
+        Ok(remaining)
+    }
+
+    fn slow_down(&mut self) {
+        self.interval = self.interval.saturating_add(Duration::from_secs(5));
+    }
+}
+
 enum AccountsPost<'a> {
     DeviceAuthorization {
         basic_auth: &'a str,
         fields: &'a [(&'a str, &'a str)],
     },
-    SignedGrant(AccountsGrant<'a>, &'a str),
+    Grant(AccountsGrant<'a>, Option<&'a str>),
     Heartbeat,
 }
 
@@ -381,20 +429,7 @@ impl AccountsTokenResponse {
     }
 
     fn rejected(&self, status: u16, operation: &str) -> LarkError {
-        let error = match self.error.as_str() {
-            INVALID_DPOP_PROOF
-            | "invalid_grant"
-            | "invalid_client"
-            | "invalid_request"
-            | "unauthorized_client"
-            | "unsupported_grant_type"
-            | "invalid_scope"
-            | "authorization_pending"
-            | "slow_down"
-            | "access_denied"
-            | "expired_token" => &self.error,
-            _ => "OAuth rejection",
-        };
+        let error = oauth_reason(&self.error);
         CodeError {
             code: self.code,
             msg: format!("Accounts {operation} failed (HTTP {status}, {error})"),
@@ -431,6 +466,64 @@ impl AccountsTokenResponse {
             .filter(|token| !token.is_empty());
         Ok(binding)
     }
+}
+
+// OAuth descriptions and unrecognized error strings may echo credentials.
+fn oauth_reason(error: &str) -> &str {
+    match error {
+        INVALID_DPOP_PROOF
+        | "invalid_grant"
+        | "invalid_client"
+        | "invalid_request"
+        | "unauthorized_client"
+        | "unsupported_grant_type"
+        | "invalid_scope"
+        | "authorization_pending"
+        | "slow_down"
+        | "access_denied"
+        | "expired_token" => error,
+        _ => "OAuth rejection",
+    }
+}
+
+pub(super) fn grant_rejection(response: &ApiResp, operation: &str) -> LarkError {
+    // Read only diagnostics on failure. A malformed token field must not hide
+    // the platform code, and serde errors can contain rejected credentials.
+    #[derive(Default, Deserialize)]
+    struct Diagnostics {
+        code: Option<i64>,
+        log_id: Option<serde_json::Value>,
+        error: Option<serde_json::Value>,
+    }
+    let fields = serde_json::from_slice::<Diagnostics>(&response.raw_body).unwrap_or_default();
+    let error = fields.error.as_ref();
+    let reason = oauth_reason(error.and_then(|e| e.as_str()).unwrap_or_default());
+    let id = response.diagnostic_id().or_else(|| {
+        [fields.log_id.as_ref(), error.and_then(|e| e.get("log_id"))]
+            .into_iter()
+            .flatten()
+            .filter_map(|id| id.as_str())
+            .find(|id| !id.trim().is_empty())
+    });
+    CodeError {
+        code: fields.code.unwrap_or_default(),
+        msg: format!(
+            "{operation} failed (HTTP {}, {reason})",
+            response.status_code
+        ),
+        error: id.map(|id| crate::resp::CodeErrorInfo {
+            log_id: Some(id.to_owned()),
+            ..Default::default()
+        }),
+    }
+    .into()
+}
+
+pub(super) fn decode_grant<T: serde::de::DeserializeOwned>(
+    response: &ApiResp,
+    operation: &str,
+) -> Result<T, LarkError> {
+    serde_json::from_slice(&response.raw_body).map_err(|_| grant_rejection(response, operation))
 }
 
 fn deserialize_status_message<'de, D: serde::Deserializer<'de>>(

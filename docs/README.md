@@ -37,7 +37,7 @@ examples, features, and coverage.
   searches, batch reads, bot and folder lookups, personal flags, feed shortcuts,
   chat preferences, group rules, and membership changes.
 - [OAuth SSO](oauth-sso.md) covers Feishu and Lark browser authorization,
-  DPoP-bound device authorization and token refresh, and user identity lookup.
+  Bearer and DPoP device authorization, token refresh, and user identity lookup.
 - [Marketplace ClientAssertion authentication](marketplace-client-assertion.md)
   covers app-secret-free tenant-token exchange for marketplace applications.
 - [DPoP](dpop.md) covers opt-in proof modes for registration, OAuth, and

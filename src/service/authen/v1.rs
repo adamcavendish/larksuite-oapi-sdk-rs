@@ -3,17 +3,16 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
 use crate::constants::{
-    AccessTokenType, DEVICE_AUTHORIZATION_URL_PATH, ERR_CODE_DEVICE_AUTHORIZATION_PENDING,
-    FEISHU_BASE_URL, FEISHU_OAUTH_BASE_URL, LARK_BASE_URL, LARK_OAUTH_BASE_URL,
-    TOKEN_REVOCATION_URL_PATH, USER_OAUTH_TOKEN_URL_PATH,
+    AccessTokenType, DEVICE_AUTHORIZATION_URL_PATH, FEISHU_BASE_URL, FEISHU_OAUTH_BASE_URL,
+    LARK_BASE_URL, LARK_OAUTH_BASE_URL, TOKEN_REVOCATION_URL_PATH, USER_OAUTH_TOKEN_URL_PATH,
 };
 use crate::error::LarkError;
 use crate::req::{ApiReq, ReqBody, RequestOption};
 use crate::service::common::RestRequest;
 use crate::transport;
 
-mod dpop_oauth;
-pub use dpop_oauth::{DPoPDeviceTokenResp, DPoPRefreshResp};
+mod accounts_oauth;
+pub use accounts_oauth::{BearerTokenResp, DPoPDeviceTokenResp, DPoPRefreshResp};
 
 // ── Domain types ──
 
@@ -346,8 +345,8 @@ impl<'a> RefreshAccessTokenResource<'a> {
 
 // ── OAuth 2.0 access token client (authorization_code + refresh_token) ──
 //
-// This layer uses the authen v2 token endpoint for authorization-code and
-// refresh-token exchanges, plus Accounts-host device authorization and revocation.
+// Existing OAuth methods use the Open API v2 token endpoint. The explicit
+// Bearer and DPoP methods use the Accounts v3 token endpoint.
 
 /// Successful OAuth token response data.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -454,25 +453,10 @@ impl<'a> AccessToken<'a> {
             code_verifier: code_verifier.map(|s| s.to_string()),
             ..Default::default()
         };
-        self.do_oauth_request(&body, OAuthTokenRequestEncoding::Json, option)
-            .await
-    }
-
-    /// Refresh a user access token.
-    pub async fn refresh(
-        &self,
-        refresh_token: &str,
-        scope: Option<&str>,
-        option: &RequestOption,
-    ) -> Result<AccessTokenResp, LarkError> {
-        let body = OAuthTokenRequestBody {
-            grant_type: "refresh_token".to_string(),
-            refresh_token: Some(refresh_token.to_string()),
-            scope: scope.map(|s| s.to_string()),
-            ..Default::default()
-        };
-        self.do_oauth_request(&body, OAuthTokenRequestEncoding::Json, option)
-            .await
+        let response = self
+            .send_oauth_request(body, OAuthGrant::AuthorizationCode, option)
+            .await?;
+        Self::decode_code_exchange(response)
     }
 
     /// Starts an OAuth 2.0 device authorization flow.
@@ -510,7 +494,7 @@ impl<'a> AccessToken<'a> {
 
         let api_resp =
             transport::raw_send_absolute_url(self.config, &api_req, &request_option, None).await?;
-        DeviceAuthorizationResponse::decode(&api_resp, 1)
+        DeviceAuthorizationResponse::decode(&api_resp)
     }
 
     fn device_authorization_basic_auth(&self) -> Result<String, LarkError> {
@@ -518,50 +502,6 @@ impl<'a> AccessToken<'a> {
         let credentials = base64::engine::general_purpose::STANDARD
             .encode(format!("{}:{app_secret}", self.config.app_id));
         Ok(format!("Basic {credentials}"))
-    }
-
-    /// Polls until the device flow is approved, denied, or expires.
-    pub async fn poll_device_token(
-        &self,
-        device: &DeviceAuthorization,
-        option: &RequestOption,
-    ) -> Result<AccessTokenResp, LarkError> {
-        let deadline =
-            tokio::time::Instant::now() + std::time::Duration::from_secs(device.expires_in);
-        let mut interval = std::time::Duration::from_secs(device.interval.max(1));
-
-        loop {
-            tokio::time::sleep(interval).await;
-            if tokio::time::Instant::now() >= deadline {
-                return Err(LarkError::Token("device authorization expired".to_owned()));
-            }
-
-            let body = OAuthTokenRequestBody {
-                grant_type: "urn:ietf:params:oauth:grant-type:device_code".to_owned(),
-                device_code: Some(device.device_code.clone()),
-                ..Default::default()
-            };
-            match self
-                .do_oauth_request(&body, OAuthTokenRequestEncoding::UrlEncoded, option)
-                .await
-            {
-                Ok(token) => return Ok(token),
-                Err(error) => {
-                    if is_device_authorization_pending(&error) {
-                        continue;
-                    }
-                    let message = error.to_string();
-                    if message.contains("authorization_pending") {
-                        continue;
-                    }
-                    if message.contains("slow_down") {
-                        interval += std::time::Duration::from_secs(5);
-                        continue;
-                    }
-                    return Err(error);
-                }
-            }
-        }
     }
 
     /// Revokes an OAuth access or refresh token.
@@ -614,12 +554,12 @@ impl<'a> AccessToken<'a> {
         Err(oauth_response_error("revoke OAuth token", &response))
     }
 
-    async fn do_oauth_request(
+    async fn send_oauth_request(
         &self,
-        body: &OAuthTokenRequestBody,
-        encoding: OAuthTokenRequestEncoding,
+        mut body: OAuthTokenRequestBody,
+        grant: OAuthGrant,
         option: &RequestOption,
-    ) -> Result<AccessTokenResp, LarkError> {
+    ) -> Result<crate::resp::ApiResp, LarkError> {
         let request_url = format!(
             "{}{}",
             self.config.base_url.trim_end_matches('/'),
@@ -627,7 +567,6 @@ impl<'a> AccessToken<'a> {
         );
         let mut request_option = option.clone();
 
-        let mut body = body.clone();
         body.client_id = Some(self.config.app_id.clone());
         body.client_secret = Some(self.require_app_secret()?.to_owned());
 
@@ -636,11 +575,11 @@ impl<'a> AccessToken<'a> {
             .get_or_insert_with(http::HeaderMap::new);
         headers.insert(
             http::header::CONTENT_TYPE,
-            match encoding {
-                OAuthTokenRequestEncoding::Json => {
+            match grant {
+                OAuthGrant::AuthorizationCode | OAuthGrant::Refresh => {
                     http::HeaderValue::from_static("application/json; charset=utf-8")
                 }
-                OAuthTokenRequestEncoding::UrlEncoded => {
+                OAuthGrant::Device => {
                     http::HeaderValue::from_static("application/x-www-form-urlencoded")
                 }
             },
@@ -648,14 +587,22 @@ impl<'a> AccessToken<'a> {
 
         let mut api_req = ApiReq::new(http::Method::POST, &request_url);
         api_req.supported_access_token_types = vec![AccessTokenType::None];
-        api_req.body = Some(match encoding {
-            OAuthTokenRequestEncoding::Json => ReqBody::json(&body)?,
-            OAuthTokenRequestEncoding::UrlEncoded => ReqBody::UrlEncoded(body.urlencoded_fields()),
+        api_req.body = Some(match grant {
+            OAuthGrant::AuthorizationCode | OAuthGrant::Refresh => ReqBody::json(&body)?,
+            OAuthGrant::Device => ReqBody::UrlEncoded(body.urlencoded_fields()),
         });
 
-        let api_resp =
-            transport::raw_send_absolute_url(self.config, &api_req, &request_option, None).await?;
+        match grant {
+            OAuthGrant::AuthorizationCode => {
+                transport::raw_send_absolute_url(self.config, &api_req, &request_option, None).await
+            }
+            OAuthGrant::Device | OAuthGrant::Refresh => {
+                transport::send_oauth_grant_once(self.config, api_req, &request_option).await
+            }
+        }
+    }
 
+    fn decode_code_exchange(api_resp: crate::resp::ApiResp) -> Result<AccessTokenResp, LarkError> {
         let resp_body: OAuthTokenResponseBody =
             serde_json::from_slice(&api_resp.raw_body).unwrap_or_default();
 
@@ -714,9 +661,10 @@ impl<'a> AccessToken<'a> {
 }
 
 #[derive(Debug, Clone, Copy)]
-enum OAuthTokenRequestEncoding {
-    Json,
-    UrlEncoded,
+enum OAuthGrant {
+    AuthorizationCode,
+    Refresh,
+    Device,
 }
 
 #[derive(Debug, Clone, Default, serde::Serialize)]
@@ -828,21 +776,15 @@ struct DeviceAuthorizationResponse {
 }
 
 impl DeviceAuthorizationResponse {
-    fn decode(
-        api_resp: &crate::resp::ApiResp,
-        default_interval: u64,
-    ) -> Result<DeviceAuthorization, LarkError> {
-        let response: Self = serde_json::from_slice(&api_resp.raw_body)
-            .map_err(|err| LarkError::Token(err.to_string()))?;
+    fn decode(api_resp: &crate::resp::ApiResp) -> Result<DeviceAuthorization, LarkError> {
+        const OPERATION: &str = "Device authorization";
+        let response: Self = accounts_oauth::decode_grant(api_resp, OPERATION)?;
         if !(200..300).contains(&api_resp.status_code) || response.error.is_failure() {
-            return Err(oauth_response_error(
-                "request device authorization",
-                &response.error,
-            ));
+            return Err(accounts_oauth::grant_rejection(api_resp, OPERATION));
         }
-        if response.device_code.is_empty()
-            || response.user_code.is_empty()
-            || response.verification_uri.is_empty()
+        if response.device_code.trim().is_empty()
+            || response.user_code.trim().is_empty()
+            || response.verification_uri.trim().is_empty()
         {
             return Err(LarkError::Token(
                 "device authorization response is missing required fields".to_owned(),
@@ -865,7 +807,7 @@ impl DeviceAuthorizationResponse {
             verification_uri: response.verification_uri,
             expires_in: response.expires_in,
             interval: if response.interval == 0 {
-                default_interval
+                accounts_oauth::DEFAULT_DEVICE_POLL_INTERVAL
             } else {
                 response.interval
             },
@@ -887,13 +829,6 @@ fn oauth_response_error(operation: &str, response: &OAuthErrorResponse) -> LarkE
         msg: format!("{operation}: {}", response.message()),
         ..Default::default()
     }))
-}
-
-fn is_device_authorization_pending(error: &LarkError) -> bool {
-    matches!(
-        error,
-        LarkError::Api(error) if error.code == ERR_CODE_DEVICE_AUTHORIZATION_PENDING
-    )
 }
 
 pub struct UserInfoResource<'a> {
@@ -963,15 +898,5 @@ mod device_oauth_tests {
             oauth_accounts_base_url("https://oauth.example.test/"),
             "https://oauth.example.test"
         );
-    }
-
-    #[test]
-    fn treats_feishu_pending_api_code_as_a_retryable_device_flow_state() {
-        let error = LarkError::Api(Box::new(crate::resp::CodeError {
-            code: ERR_CODE_DEVICE_AUTHORIZATION_PENDING,
-            ..Default::default()
-        }));
-
-        assert!(is_device_authorization_pending(&error));
     }
 }
