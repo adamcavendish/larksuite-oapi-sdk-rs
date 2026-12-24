@@ -22,11 +22,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut resp = client
         .im()
         .message_resource
-        .get_stream_by_query(&query, &option)
+        .get_complete_stream_by_query(&query, &option)
         .await?;
-    resp.api_resp.check_status()?;
 
-    if let (Some(content_length), Some(max_bytes)) = (resp.content_length, max_bytes)
+    if let (Some(content_length), Some(max_bytes)) = (resp.content_length(), max_bytes)
         && content_length > max_bytes
     {
         return Err(
@@ -34,12 +33,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
 
-    let output_path = output_path(resp.file_name.as_deref());
-    let mut output = std::fs::File::create(&output_path)?;
+    let output_path = output_path(resp.file_name());
+    let (mut pending, mut output) = PendingOutput::create(&output_path)?;
     let mut hasher = Sha256::new();
     let mut written = 0u64;
 
-    while let Some(chunk) = resp.body.next_chunk().await? {
+    while let Some(chunk) = resp.next_chunk().await? {
         written += chunk.len() as u64;
         if let Some(max_bytes) = max_bytes
             && written > max_bytes
@@ -52,11 +51,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     output.flush()?;
+    drop(output);
+    std::fs::rename(&pending.path, &output_path)?;
+    pending.published = true;
     let sha256 = hex::encode(hasher.finalize());
 
-    println!("status: {}", resp.api_resp.status_code);
-    println!("file_name: {:?}", resp.file_name);
-    println!("content_length: {:?}", resp.content_length);
+    println!("file_name: {:?}", resp.file_name());
+    println!("content_length: {:?}", resp.content_length());
     println!("bytes_written: {written}");
     println!("sha256: {sha256}");
     println!("output_path: {}", output_path.display());
@@ -83,4 +84,32 @@ fn output_path(file_name: Option<&str>) -> PathBuf {
         .unwrap_or("lark-message-resource.bin");
 
     PathBuf::from(file_name)
+}
+
+// Stage beside the destination so a failed download leaves any existing file intact.
+struct PendingOutput {
+    path: PathBuf,
+    published: bool,
+}
+
+impl PendingOutput {
+    fn create(destination: &Path) -> std::io::Result<(Self, std::fs::File)> {
+        let path = destination.with_file_name(format!(".{}.part", uuid::Uuid::new_v4()));
+        let file = std::fs::File::create_new(&path)?;
+        Ok((
+            Self {
+                path,
+                published: false,
+            },
+            file,
+        ))
+    }
+}
+
+impl Drop for PendingOutput {
+    fn drop(&mut self) {
+        if !self.published {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
 }

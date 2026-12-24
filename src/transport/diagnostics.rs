@@ -757,6 +757,19 @@ impl SensitiveResource {
         }
         let (_, raw_route) = path.rsplit_once("/open-apis/")?;
         let route = raw_route.trim_end_matches('/');
+        if method == http::Method::GET
+            && let Some((message, key)) = route
+                .strip_prefix("im/v1/messages/")
+                .and_then(|tail| tail.split_once("/resources/"))
+            && !message.is_empty()
+            && !message.contains('/')
+            && !key.is_empty()
+            && !key.contains('/')
+        {
+            return Some(Self::ImRead(
+                "/open-apis/im/v1/messages/:message_id/resources/:file_key",
+            ));
+        }
         if method == http::Method::POST
             && let Some(operation) = route.strip_prefix("calendar/v4/freebusy/")
         {

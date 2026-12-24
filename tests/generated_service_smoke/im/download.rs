@@ -1,8 +1,11 @@
 use super::prelude::*;
 use std::time::Duration;
 
-use larksuite_oapi_sdk_rs::LarkClient;
 use larksuite_oapi_sdk_rs::service::common::{DownloadBody, DownloadStreamResp};
+use larksuite_oapi_sdk_rs::service::im::{
+    CompleteMessageResourceStream, MessageResourceDownloadFailure as Failure,
+};
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError};
 
 // ── IM ──
 
@@ -397,5 +400,440 @@ async fn im_download_ids_are_encoded_as_individual_raw_path_segments() {
             format!("GET /open-apis/im/v1/files/{encoded} HTTP/1.1"),
             format!("GET /open-apis/im/v1/images/{encoded} HTTP/1.1"),
         ]
+    );
+}
+
+fn file_query() -> GetMessageResourceDownloadQuery<'static> {
+    GetMessageResourceDownloadQuery::new("msg/1", "private-key", "file")
+}
+
+fn download_user() -> RequestOption {
+    RequestOption {
+        user_access_token: Some("download-user".into()),
+        ..Default::default()
+    }
+}
+
+fn part(range: &str, headers: &str, body: &str) -> String {
+    http_response_with_headers(
+        206,
+        &format!("Content-Range: bytes {range}\r\n{headers}"),
+        body,
+    )
+}
+
+async fn open_file<'a>(
+    client: &'a LarkClient,
+    option: &RequestOption,
+) -> Result<CompleteMessageResourceStream<'a>, LarkError> {
+    client
+        .im()
+        .message_resource
+        .get_complete_stream_by_query(&file_query(), option)
+        .await
+}
+
+async fn collect_file(
+    stream: &mut CompleteMessageResourceStream<'_>,
+) -> Result<Vec<u8>, LarkError> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = stream.next_chunk().await? {
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
+#[tokio::test]
+async fn complete_ranges_use_total_length_and_pull_only_on_demand() {
+    let (addr, _server, requests) = mock_server_with_requests(vec![
+        part(
+            "0-2/8",
+            "Content-Disposition: attachment; filename=first.bin\r\nETag: W/\"weak\"\r\n",
+            "abc",
+        ),
+        part("3-7/8", "", "defgh"),
+    ])
+    .await;
+    tokio::spawn(async move {
+        let client = client_for(addr);
+        let option = download_user();
+        let mut stream = open_file(&client, &option).await.unwrap();
+        assert_eq!(stream.content_length(), Some(8));
+        assert_eq!(stream.file_name(), Some("first.bin"));
+        assert_eq!(stream.next_chunk().await.unwrap().unwrap(), "abc");
+        tokio::task::yield_now().await;
+        assert_eq!(requests.lock().unwrap().len(), 1);
+        assert_eq!(collect_file(&mut stream).await.unwrap(), b"defgh");
+        assert!(stream.next_chunk().await.unwrap().is_none());
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[0].contains("range: bytes=0-33554431\r\n"));
+        assert!(requests[1].contains("range: bytes=3-7\r\n"));
+        for request in requests.iter() {
+            assert!(request.starts_with(
+                "GET /open-apis/im/v1/messages/msg%2F1/resources/private-key?type=file "
+            ));
+            assert!(request.contains("accept-encoding: identity\r\n"));
+            assert!(request.contains("authorization: Bearer download-user\r\n"));
+            assert!(!request.contains("if-range:"));
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn complete_resumes_a_truncated_range_with_the_original_validator() {
+    let (addr, _server, requests) = mock_server_with_requests(vec![
+        "HTTP/1.1 206 OK\r\nContent-Range: bytes 0-7/8\r\nETag: \"v1\"\r\nContent-Length: 8\r\n\r\nabc".into(),
+        part("3-7/8", "ETag: \"v1\"\r\n", "defgh"),
+    ]).await;
+    let client = client_for(addr);
+    let option = download_user();
+    let mut stream = open_file(&client, &option).await.unwrap();
+    assert_eq!(collect_file(&mut stream).await.unwrap(), b"abcdefgh");
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[1].contains("range: bytes=3-7\r\n"));
+    assert!(requests[1].contains("if-range: \"v1\"\r\n"));
+}
+
+#[tokio::test]
+async fn complete_accepts_full_json_attachments_and_falls_back_only_on_the_probe() {
+    let body = r#"{"code":99991663,"msg":"an attachment"}"#;
+    for (kind, status) in [("file", 200), ("file", 400), ("file", 416), ("image", 200)] {
+        let mut replies = Vec::new();
+        if status != 200 {
+            replies.push(http_response(status, "unsupported"));
+        }
+        replies.push(http_response(200, body));
+        let (addr, _server, requests) = mock_server_with_requests(replies).await;
+        let client = client_for(addr);
+        let option = RequestOption {
+            tenant_access_token: Some("tenant".into()),
+            ..Default::default()
+        };
+        let mut stream = client
+            .im()
+            .message_resource
+            .get_complete_stream_by_query(
+                &GetMessageResourceDownloadQuery::new("m", "k", kind),
+                &option,
+            )
+            .await
+            .unwrap();
+        assert_eq!(collect_file(&mut stream).await.unwrap(), body.as_bytes());
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), if status == 200 { 1 } else { 2 });
+        for (index, request) in requests.iter().enumerate() {
+            assert_eq!(
+                request.contains("range: bytes="),
+                kind == "file" && index == 0
+            );
+            assert!(request.contains("accept-encoding: identity"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn complete_rejects_unexpected_partial_and_inconsistent_responses_before_delivery() {
+    for (query, replies, expected) in [
+        (
+            message_resource_download_query(),
+            vec![part("0-2/8", "", "abc")],
+            Failure::UnexpectedStatus,
+        ),
+        (
+            file_query(),
+            vec![http_response(416, ""), part("0-2/8", "", "abc")],
+            Failure::UnexpectedStatus,
+        ),
+        (
+            file_query(),
+            vec![http_response(206, "abc")],
+            Failure::InvalidRange,
+        ),
+        (
+            file_query(),
+            vec![part("4-7/8", "", "efgh")],
+            Failure::InvalidRange,
+        ),
+        (
+            file_query(),
+            vec![part("0-7/8", "", "abc")],
+            Failure::LengthMismatch,
+        ),
+        (
+            file_query(),
+            vec![part("0-2/*", "", "abc")],
+            Failure::InvalidRange,
+        ),
+        (
+            file_query(),
+            vec![part("0-3/3", "", "abcd")],
+            Failure::InvalidRange,
+        ),
+        (
+            file_query(),
+            vec![part("0-33554432/33554433", "", "a")],
+            Failure::InvalidRange,
+        ),
+        (
+            file_query(),
+            vec![part("0-2/8", "Content-Encoding: gzip\r\n", "abc")],
+            Failure::UnsupportedEncoding,
+        ),
+    ] {
+        let count = replies.len();
+        let (addr, _server, requests) = mock_server_with_requests(replies).await;
+        let error = client_for(addr)
+            .im()
+            .message_resource
+            .get_complete_stream_by_query(&query, &download_user())
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(error.message_resource_download_failure(), Some(&expected));
+        assert_eq!(requests.lock().unwrap().len(), count);
+    }
+}
+
+#[tokio::test]
+async fn complete_validates_continuations_and_skips_the_prefix_of_a_full_response() {
+    let tag = "ETag: \"private-etag\"\r\n";
+    let changed = Failure::RepresentationChanged;
+    for (followup, expected) in [
+        (part("3-7/9", tag, "defgh"), Some(&changed)),
+        (part("3-7/8", "", "defgh"), Some(&changed)),
+        (
+            part("3-7/8", "ETag: \"changed\"\r\n", "defgh"),
+            Some(&changed),
+        ),
+        (part("2-7/8", tag, "cdefgh"), Some(&Failure::InvalidRange)),
+        (
+            http_response_with_headers(200, tag, "short"),
+            Some(&changed),
+        ),
+        (http_response(200, "abcdefgh"), Some(&changed)),
+        (http_response(416, ""), Some(&Failure::UnexpectedStatus)),
+        (http_response_with_headers(200, tag, "abcdefgh"), None),
+    ] {
+        let (addr, _server, requests) =
+            mock_server_with_requests(vec![part("0-2/8", tag, "abc"), followup]).await;
+        let client = client_for(addr);
+        let option = download_user();
+        let mut stream = open_file(&client, &option).await.unwrap();
+        assert_eq!(stream.next_chunk().await.unwrap().unwrap(), "abc");
+        let result = collect_file(&mut stream).await;
+        if let Some(reason) = expected {
+            let error = result.unwrap_err();
+            assert_eq!(error.message_resource_download_failure(), Some(reason));
+            assert!(!format!("{error:?} {error}").contains("private-"));
+        } else {
+            assert_eq!(result.unwrap(), b"defgh");
+        }
+        assert_eq!(requests.lock().unwrap().len(), 2);
+    }
+}
+
+#[tokio::test]
+async fn complete_refreshes_rejected_credentials_on_the_same_range() {
+    let (addr, _server, requests) = mock_server_with_requests(vec![
+        http_response(
+            200,
+            r#"{"code":0,"tenant_access_token":"old","expire":7200}"#,
+        ),
+        part("0-2/8", "", "abc"),
+        http_response(401, r#"{"code":99991663,"msg":"expired"}"#),
+        http_response(
+            200,
+            r#"{"code":0,"tenant_access_token":"new","expire":7200}"#,
+        ),
+        part("3-7/8", "", "defgh"),
+    ])
+    .await;
+    let client = LarkClient::builder("app", "secret")
+        .base_url(format!("http://{addr}"))
+        .build()
+        .unwrap();
+    let option = RequestOption::default();
+    let mut stream = open_file(&client, &option).await.unwrap();
+    assert_eq!(collect_file(&mut stream).await.unwrap(), b"abcdefgh");
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 5);
+    for (index, token) in [(2, "old"), (4, "new")] {
+        assert!(requests[index].contains("range: bytes=3-7\r\n"));
+        assert!(requests[index].contains(&format!("authorization: Bearer {token}\r\n")));
+    }
+}
+
+#[tokio::test]
+async fn complete_does_not_follow_redirects() {
+    let (addr, _server, requests) = mock_server_with_requests(vec![
+        http_response_with_headers(302, "Location: /private-redirect\r\n", ""),
+        http_response(200, "unexpected"),
+    ])
+    .await;
+    let err = open_file(&client_for(addr), &download_user())
+        .await
+        .err()
+        .unwrap();
+    assert!(
+        matches!(err, LarkError::Http(aioduct::Error::Status(status)) if status.as_u16() == 302)
+    );
+    assert_eq!(requests.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn complete_stream_rejects_invalid_options_before_io() {
+    let (addr, _server, requests) = mock_server_with_requests(vec![http_response(200, "")]).await;
+    let client = client_for(addr);
+    for name in [
+        "range",
+        "if-range",
+        "accept-encoding",
+        "authorization",
+        "dpop",
+    ] {
+        let mut headers = http::HeaderMap::new();
+        headers.insert(name, http::HeaderValue::from_static("private-value"));
+        let configured = LarkClient::builder("app", "secret")
+            .base_url(format!("http://{addr}"))
+            .default_headers(headers.clone())
+            .build()
+            .unwrap();
+        let option = RequestOption {
+            headers: Some(headers),
+            ..download_user()
+        };
+        assert!(matches!(
+            open_file(&client, &option).await,
+            Err(LarkError::IllegalParam(_))
+        ));
+        assert!(matches!(
+            open_file(&configured, &download_user()).await,
+            Err(LarkError::IllegalParam(_))
+        ));
+    }
+    for query in [
+        GetMessageResourceDownloadQuery::new("..", "k", "file"),
+        GetMessageResourceDownloadQuery::new("m", " ", "file"),
+        GetMessageResourceDownloadQuery::new("m", "k", "audio"),
+    ] {
+        assert!(matches!(
+            client
+                .im()
+                .message_resource
+                .get_complete_stream_by_query(&query, &download_user())
+                .await,
+            Err(LarkError::IllegalParam(_))
+        ));
+    }
+    assert!(matches!(
+        open_file(&client, &RequestOption::default()).await,
+        Err(LarkError::IllegalParam(_))
+    ));
+    assert!(requests.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn complete_yields_before_eof_and_rejects_excess_chunked_bytes() {
+    let (addr, _server, requests, release) = mock_server_with_gated_chunked_body(
+        206,
+        "Content-Range: bytes 0-2/3\r\n",
+        "abc",
+        vec!["excess"],
+    )
+    .await;
+    let client = client_for(addr);
+    let option = download_user();
+    let mut stream = open_file(&client, &option).await.unwrap();
+    let first = tokio::time::timeout(Duration::from_secs(2), stream.next_chunk())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(first, "abc");
+    release.send(()).unwrap();
+    assert!(matches!(
+        stream.next_chunk().await,
+        Err(LarkError::MessageResourceDownload {
+            reason: Failure::LengthMismatch,
+            ..
+        })
+    ));
+    assert_eq!(requests.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn complete_stops_on_drop_or_exhausted_body_retries() {
+    let empty = "HTTP/1.1 206 OK\r\nContent-Range: bytes 0-2/3\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n";
+    for cancel in [true, false] {
+        let (addr, _server, requests) = mock_server_with_requests(vec![empty.into()]).await;
+        let client = client_for(addr);
+        let option = download_user();
+        let mut stream = open_file(&client, &option).await.unwrap();
+        if cancel {
+            tokio::time::pause();
+            assert!(
+                tokio::time::timeout(Duration::from_millis(30), stream.next_chunk())
+                    .await
+                    .is_err()
+            );
+            drop(stream);
+            tokio::time::advance(Duration::from_secs(1)).await;
+            tokio::task::yield_now().await;
+            tokio::time::resume();
+            assert_eq!(requests.lock().unwrap().len(), 1);
+        } else {
+            assert!(matches!(
+                stream.next_chunk().await,
+                Err(LarkError::MessageResourceDownload {
+                    reason: Failure::Interrupted,
+                    ..
+                })
+            ));
+            assert_eq!(requests.lock().unwrap().len(), 2);
+        }
+    }
+}
+
+#[tokio::test]
+async fn complete_limits_the_number_of_undersized_parts() {
+    let replies = (0..65)
+        .map(|i| part(&format!("{i}-{i}/65"), "", "x"))
+        .collect();
+    let (addr, _server, requests) = mock_server_with_requests(replies).await;
+    let client = client_for(addr);
+    let option = download_user();
+    let mut stream = open_file(&client, &option).await.unwrap();
+    assert!(matches!(
+        collect_file(&mut stream).await,
+        Err(LarkError::MessageResourceDownload {
+            reason: Failure::ResponseLimit,
+            ..
+        })
+    ));
+    assert_eq!(requests.lock().unwrap().len(), 64);
+}
+
+#[tokio::test]
+async fn complete_stops_reading_oversized_error_bodies() {
+    let (addr, _server, _, _release) = mock_server_with_gated_chunked_body(
+        403,
+        "Content-Type: application/json\r\nX-Request-Id: diagnostic-id\r\n",
+        &"x".repeat(65536),
+        vec!["private-tail"],
+    )
+    .await;
+    let client = client_for(addr);
+    let option = download_user();
+    let error = tokio::time::timeout(Duration::from_secs(2), open_file(&client, &option))
+        .await
+        .unwrap()
+        .err()
+        .unwrap();
+    assert!(
+        matches!(error, LarkError::MessageResourceDownload {reason: Failure::UnexpectedStatus, status: 403, log_id: Some(id)} if id == "diagnostic-id")
     );
 }

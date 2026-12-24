@@ -15,9 +15,10 @@ use larksuite_oapi_sdk_rs::req::{ReqBody, RequestOption};
 use larksuite_oapi_sdk_rs::service::common::PageQuery;
 use larksuite_oapi_sdk_rs::service::go_compatibility::GoCompatibilityEndpoint;
 use larksuite_oapi_sdk_rs::service::im::v1::{
-    BatchMessageReactionsQuery, BatchQueryChatReqBody, CreateMessageReqBody, ListMessageQuery,
-    MessageReactionQuery, MessageType, MgetMessageQuery, PatchMessageReqBody, ReplyMessageReqBody,
-    SearchMessageQuery, UpdateMessageReqBody,
+    BatchMessageReactionsQuery, BatchQueryChatReqBody, CreateMessageReqBody,
+    GetMessageResourceDownloadQuery, ListMessageQuery, MessageReactionQuery, MessageType,
+    MgetMessageQuery, PatchMessageReqBody, ReplyMessageReqBody, SearchMessageQuery,
+    UpdateMessageReqBody,
 };
 use larksuite_oapi_sdk_rs::service::im::v2::{
     ChatSearchMode, ChatSearchSorter, ChatSearchType, SearchChatV2Query,
@@ -1210,5 +1211,71 @@ async fn chat_search_retries_failed_page_and_stops_on_missing_or_cyclic_continua
             Some(json!({"query":"release"})),
         );
     }
+    server.abort();
+}
+
+#[tokio::test]
+async fn attachment_diagnostics_redact_paths_validators_and_error_bodies() {
+    static LOGS: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+    let _guard = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(|| LOGS.make_writer())
+            .finish(),
+    );
+    let rejected = http_response_with_headers(
+        403,
+        "Content-Type: application/json\r\nX-Request-Id: safe-id\r\n",
+        r#"{"code":9499,"msg":"private-echo"}"#,
+    );
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        http_response_with_headers(
+            206,
+            "Content-Range: bytes 0-0/2\r\nETag: \"private-tag\"\r\n",
+            "a",
+        ),
+        rejected.clone(),
+        rejected,
+    ])
+    .await;
+    let client = LarkClient::builder("app", "secret")
+        .base_url(format!("http://{addr}"))
+        .log_req_at_debug()
+        .build()
+        .unwrap();
+    let query = GetMessageResourceDownloadQuery::new("private-msg", "private-key", "file");
+    let mut stream = client
+        .im()
+        .message_resource
+        .get_complete_stream_by_query(&query, &batch_user())
+        .await
+        .unwrap();
+    assert_eq!(stream.next_chunk().await.unwrap().unwrap(), "a");
+    let err = stream.next_chunk().await.unwrap_err();
+    assert!(!format!("{err:?} {err}").contains("private-"));
+    let LarkError::Api(error) = err else {
+        panic!("expected platform rejection")
+    };
+    assert_eq!(error.code, 9499);
+    assert_eq!(error.error.unwrap().log_id.as_deref(), Some("safe-id"));
+    let raw = client
+        .raw_request_with_token(
+            ApiReq::new(
+                http::Method::GET,
+                "/prefix/open-apis/im/v1/messages/./private-msg/resources/private-key?type=file",
+            ),
+            AccessTokenType::User,
+            &batch_user(),
+        )
+        .await
+        .unwrap();
+    assert!(String::from_utf8_lossy(&raw.raw_body).contains("private-echo"));
+    assert_eq!(requests.lock().unwrap().len(), 3);
+    let captured = LOGS.lock().unwrap();
+    let logs = String::from_utf8_lossy(&captured);
+    assert_eq!(logs.matches("lark.request method=").count(), 3);
+    assert!(logs.contains("/messages/:message_id/resources/:file_key"));
+    assert!(!logs.contains("private-"));
     server.abort();
 }

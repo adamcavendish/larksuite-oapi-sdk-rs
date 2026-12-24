@@ -44,6 +44,17 @@ pub enum LarkError {
     #[error("token error: {0}")]
     Token(String),
 
+    /// A message attachment could not be delivered as one complete file.
+    #[error("IM resource download failed ({reason}, HTTP {status}, log ID {log_id:?})")]
+    MessageResourceDownload {
+        /// Failure classification without the resource key, validator or response body.
+        reason: crate::service::im::MessageResourceDownloadFailure,
+        /// Status of the response that failed validation or delivery.
+        status: u16,
+        /// Platform diagnostic identifier, when available.
+        log_id: Option<String>,
+    },
+
     /// The supplied Minutes view statistics have an invalid response shape.
     #[error("invalid Minutes viewing statistics")]
     InvalidMinuteStatistics,
@@ -99,6 +110,18 @@ pub enum LarkError {
         challenge_url: Option<String>,
         hint: Option<String>,
     },
+}
+
+impl LarkError {
+    /// Classify an IM attachment protocol or delivery failure.
+    pub fn message_resource_download_failure(
+        &self,
+    ) -> Option<&crate::service::im::MessageResourceDownloadFailure> {
+        match self {
+            Self::MessageResourceDownload { reason, .. } => Some(reason),
+            _ => None,
+        }
+    }
 }
 
 impl From<crate::resp::CodeError> for LarkError {

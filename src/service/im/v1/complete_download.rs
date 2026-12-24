@@ -1,0 +1,395 @@
+//! Sequential downloads of immutable IM attachments.
+
+use std::time::Duration;
+
+use bytes::Bytes;
+use http::header::{
+    ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_RANGE, ETAG, HeaderMap, HeaderValue, IF_RANGE, RANGE,
+};
+use serde::de::IgnoredAny;
+
+use self::MessageResourceDownloadFailure as Failure;
+use super::{GetMessageResourceDownloadQuery, MessageResourceDownload};
+use crate::config::Config;
+use crate::error::LarkError;
+use crate::req::RequestOption;
+use crate::resp::ApiResp;
+use crate::service::common::{DownloadStreamResp, validate_path_id, validate_user_or_tenant};
+use crate::transport::SensitiveResource;
+
+const PART_SIZE: u64 = 32 * 1024 * 1024;
+const ERROR_LIMIT: usize = 64 * 1024;
+const RESOURCE: SensitiveResource =
+    SensitiveResource::ImRead("/open-apis/im/v1/messages/:message_id/resources/:file_key");
+
+/// Why a complete message resource stream could not deliver the original attachment.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum MessageResourceDownloadFailure {
+    /// The response was neither a requested range nor an acceptable full response.
+    #[error("unexpected HTTP status")]
+    UnexpectedStatus,
+    /// Only identity encoding preserves the byte offsets used for continuation.
+    #[error("unsupported content encoding")]
+    UnsupportedEncoding,
+    /// The server did not describe a contiguous, bounded range with a known total.
+    #[error("invalid content range")]
+    InvalidRange,
+    /// The attachment size or a previously observed strong ETag changed or disappeared.
+    #[error("attachment changed")]
+    RepresentationChanged,
+    /// The body size contradicts the declared framing.
+    #[error("inconsistent byte count")]
+    LengthMismatch,
+    /// The response ended prematurely and recovery was unavailable or exhausted.
+    #[error("interrupted response")]
+    Interrupted,
+    /// Too many responses were needed for the advertised size.
+    #[error("too many partial responses")]
+    ResponseLimit,
+}
+
+fn failure(response: &ApiResp, reason: Failure) -> LarkError {
+    LarkError::MessageResourceDownload {
+        reason,
+        status: response.status_code,
+        log_id: response.diagnostic_id().map(str::to_owned),
+    }
+}
+
+fn decimal(value: &str) -> Option<u64> {
+    if !value.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    value.parse().ok()
+}
+
+fn content_range(headers: &HeaderMap) -> Option<(u64, u64, u64)> {
+    let mut values = headers.get_all(CONTENT_RANGE).iter();
+    let (unit, range) = values.next()?.to_str().ok()?.trim().split_once(' ')?;
+    if values.next().is_some() || !unit.eq_ignore_ascii_case("bytes") {
+        return None;
+    }
+    let (range, total) = range.split_once('/')?;
+    let (start, end) = range.split_once('-')?;
+    let (start, end, total) = (decimal(start)?, decimal(end)?, decimal(total)?);
+    (start <= end && end < total).then_some((start, end, total))
+}
+
+fn strong_etag(headers: &HeaderMap) -> Option<&HeaderValue> {
+    let mut values = headers.get_all(ETAG).iter();
+    let value = values.next()?;
+    let [b'"', tag @ .., b'"'] = value.as_bytes() else {
+        return None;
+    };
+    (values.next().is_none() && tag.iter().all(|&b| b > 0x20 && b != b'"' && b != 0x7f))
+        .then_some(value)
+}
+
+struct Part {
+    response: DownloadStreamResp,
+    // A full response to a continuation starts at zero. Discard its prefix
+    // as chunks arrive, without buffering bytes already handed to the caller.
+    position: u64,
+    end_exclusive: Option<u64>,
+}
+
+/// A pull-based, validated IM attachment download. Read to successful EOF
+/// before publishing the file. Drop the stream to cancel outstanding work.
+pub struct CompleteMessageResourceStream<'a> {
+    config: &'a Config,
+    query: GetMessageResourceDownloadQuery<'a>,
+    option: RequestOption,
+    file_name: Option<String>,
+    total: Option<u64>,
+    validator: Option<HeaderValue>,
+    delivered: u64,
+    part: Option<Part>,
+    responses_left: u64,
+    retries: u32,
+    wait_left: Duration,
+    finished: bool,
+}
+
+impl<'a> MessageResourceDownload<'a> {
+    /// Download a complete message attachment with a user or tenant token.
+    ///
+    /// Requires message read access (e.g. `im:message:readonly`). Files use
+    /// sequential 32 MiB ranges. Images use one full response. Read through
+    /// [`CompleteMessageResourceStream::next_chunk`] until it returns `Ok(None)`.
+    /// A ranged body interrupted in transit can resume at the delivered offset.
+    /// The SDK owns Range, If-Range and Accept-Encoding and rejects redirects.
+    /// Use [`Self::get_stream_by_query`] for raw response headers or custom ranges.
+    pub async fn get_complete_stream_by_query(
+        &self,
+        query: &GetMessageResourceDownloadQuery<'a>,
+        option: &RequestOption,
+    ) -> Result<CompleteMessageResourceStream<'a>, LarkError> {
+        validate_path_id("message_id", query.message_id)?;
+        validate_path_id("file_key", query.file_key)?;
+        validate_user_or_tenant(self.config, option)?;
+        let ranged = match query.resource_type {
+            "file" => true,
+            "image" => false,
+            _ => return Err(LarkError::IllegalParam("expected file or image".into())),
+        };
+        for headers in [Some(self.config.default_headers()), option.headers.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            if headers.contains_key(RANGE)
+                || headers.contains_key(IF_RANGE)
+                || headers.contains_key(ACCEPT_ENCODING)
+                || headers.contains_key("dpop")
+            {
+                return Err(LarkError::IllegalParam(
+                    "complete downloads manage Range, If-Range, Accept-Encoding and DPoP".into(),
+                ));
+            }
+        }
+
+        let mut stream = CompleteMessageResourceStream {
+            config: self.config,
+            query: *query,
+            option: option.clone(),
+            file_name: None,
+            total: None,
+            validator: None,
+            delivered: 0,
+            part: None,
+            responses_left: 0,
+            retries: 0,
+            wait_left: Duration::from_secs(3),
+            finished: false,
+        };
+        let mut first = stream.fetch(ranged).await?;
+        if ranged && matches!(first.api_resp.status_code, 400 | 416) {
+            drop(first);
+            first = stream.fetch(false).await?;
+            stream.accept(first, false)?;
+        } else {
+            stream.accept(first, ranged)?;
+        }
+        Ok(stream)
+    }
+}
+
+impl CompleteMessageResourceStream<'_> {
+    /// The filename suggested by the first usable response. Treat it as untrusted.
+    pub fn file_name(&self) -> Option<&str> {
+        self.file_name.as_deref()
+    }
+
+    /// Size in bytes of the entire attachment, if known.
+    pub fn content_length(&self) -> Option<u64> {
+        self.total
+    }
+
+    fn range_end(&self) -> u64 {
+        self.delivered
+            .saturating_add(PART_SIZE - 1)
+            .min(self.total.unwrap_or(u64::MAX).saturating_sub(1))
+    }
+
+    async fn fetch(&mut self, ranged: bool) -> Result<DownloadStreamResp, LarkError> {
+        let end = self.range_end();
+        let headers = self.option.headers.get_or_insert_with(HeaderMap::new);
+        headers.insert(ACCEPT_ENCODING, HeaderValue::from_static("identity"));
+        if ranged {
+            let range = format!("bytes={}-{end}", self.delivered);
+            headers.insert(
+                RANGE,
+                HeaderValue::from_str(&range)
+                    .map_err(|_| LarkError::IllegalParam("invalid byte range".into()))?,
+            );
+            if let Some(etag) = &self.validator {
+                headers.insert(IF_RANGE, etag.clone());
+            }
+        } else {
+            headers.remove(RANGE);
+        }
+        // A fresh request retains normal credential refresh and signing. Only
+        // this layer can recover after bytes have reached the caller.
+        MessageResourceDownload {
+            config: self.config,
+        }
+        .request(&self.query, &self.option)
+        .sensitive(RESOURCE)
+        .retry_same_request()
+        .download_stream_with_error_limit(Some(ERROR_LIMIT))
+        .await
+    }
+
+    fn accept(&mut self, mut response: DownloadStreamResp, ranged: bool) -> Result<(), LarkError> {
+        let meta = &response.api_resp;
+        let invalid = |reason| failure(meta, reason);
+        let (position, end_exclusive, total) = match meta.status_code {
+            206 if ranged => {
+                let (start, end, total) =
+                    content_range(&meta.header).ok_or_else(|| invalid(Failure::InvalidRange))?;
+                if start != self.delivered || end > self.range_end() {
+                    return Err(invalid(Failure::InvalidRange));
+                }
+                (start, Some(end + 1), Some(total))
+            }
+            200 if !meta.header.contains_key(CONTENT_RANGE) => {
+                let total = response.content_length.or(self.total);
+                (0, total, total)
+            }
+            _ => {
+                if let Err(err @ LarkError::Api(_)) = meta.decode_json::<IgnoredAny>() {
+                    return Err(RESOURCE.redact_error(meta, err));
+                }
+                return Err(invalid(Failure::UnexpectedStatus));
+            }
+        };
+        if meta
+            .header
+            .get_all(CONTENT_ENCODING)
+            .iter()
+            .any(|v| !v.as_bytes().eq_ignore_ascii_case(b"identity"))
+        {
+            return Err(invalid(Failure::UnsupportedEncoding));
+        }
+        if self.total.is_some() && self.total != total {
+            return Err(invalid(Failure::RepresentationChanged));
+        }
+        if let (Some(length), Some(end)) = (response.content_length, end_exclusive)
+            && length != end - position
+        {
+            return Err(invalid(Failure::LengthMismatch));
+        }
+        let etag = strong_etag(&meta.header);
+        if self.validator.is_some() && self.validator.as_ref() != etag {
+            return Err(invalid(Failure::RepresentationChanged));
+        }
+        if self.validator.is_none() {
+            self.validator = etag.cloned();
+        }
+        if self.total.is_none() {
+            self.file_name = response.file_name.take();
+            self.total = total;
+            // Bound amplification even if the server returns one byte at a time.
+            self.responses_left = total
+                .unwrap_or(0)
+                .div_ceil(PART_SIZE)
+                .saturating_mul(4)
+                .max(64);
+        }
+        self.responses_left -= 1;
+        self.part = Some(Part {
+            response,
+            position,
+            end_exclusive,
+        });
+        Ok(())
+    }
+
+    /// Return the next bytes in order, or `None` at verified EOF. Errors
+    /// terminate the stream. Discard any partial output on failure.
+    pub async fn next_chunk(&mut self) -> Result<Option<Bytes>, LarkError> {
+        if self.finished {
+            return Ok(None);
+        }
+        let result = self.read_chunk().await;
+        if !matches!(result, Ok(Some(_))) {
+            self.finished = true;
+            self.part = None;
+        }
+        result
+    }
+
+    async fn read_chunk(&mut self) -> Result<Option<Bytes>, LarkError> {
+        loop {
+            let Some(part) = &mut self.part else {
+                let response = self.fetch(true).await?;
+                self.accept(response, true)?;
+                continue;
+            };
+            let read = part.response.body.next_chunk().await;
+            let meta = &part.response.api_resp;
+            let retry_delay = match read {
+                Ok(Some(chunk)) if !chunk.is_empty() => {
+                    let start = part.position;
+                    part.position = start
+                        .checked_add(chunk.len() as u64)
+                        .filter(|&end| part.end_exclusive.is_none_or(|limit| end <= limit))
+                        .ok_or_else(|| failure(meta, Failure::LengthMismatch))?;
+                    if part.position <= self.delivered {
+                        continue;
+                    }
+                    let skip = (self.delivered - start) as usize;
+                    self.delivered = part.position;
+                    return Ok(Some(chunk.slice(skip..)));
+                }
+                Ok(None) if part.end_exclusive.is_none_or(|end| end == part.position) => {
+                    if self.total.is_none_or(|total| total == self.delivered) {
+                        return Ok(None);
+                    }
+                    self.retries = 0;
+                    None
+                }
+                Err(LarkError::Http(aioduct::Error::Hyper(ref error)))
+                    if error.is_parse() || error.is_user() || error.is_canceled() =>
+                {
+                    return Err(failure(meta, Failure::Interrupted));
+                }
+                _ => {
+                    if meta.status_code != 206
+                        || self.total == Some(self.delivered)
+                        || self.retries >= 3
+                        || self.retries + 1 >= self.config.max_retries()
+                    {
+                        return Err(failure(meta, Failure::Interrupted));
+                    }
+                    let delay = Duration::from_millis(300 << self.retries);
+                    self.wait_left = self
+                        .wait_left
+                        .checked_sub(delay)
+                        .ok_or_else(|| failure(meta, Failure::Interrupted))?;
+                    self.retries += 1;
+                    Some(delay)
+                }
+            };
+            if self.responses_left == 0 {
+                return Err(failure(meta, Failure::ResponseLimit));
+            }
+            self.part = None;
+            if let Some(delay) = retry_delay {
+                tokio::time::sleep(delay).await;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Failure, LarkError};
+
+    #[test]
+    fn download_errors_preserve_distinct_reasons() {
+        let reasons = [
+            Failure::UnexpectedStatus,
+            Failure::UnsupportedEncoding,
+            Failure::InvalidRange,
+            Failure::RepresentationChanged,
+            Failure::LengthMismatch,
+            Failure::Interrupted,
+            Failure::ResponseLimit,
+        ];
+        for (index, reason) in reasons.iter().enumerate() {
+            let error = LarkError::MessageResourceDownload {
+                reason: reason.clone(),
+                status: 206,
+                log_id: None,
+            };
+            assert_eq!(error.message_resource_download_failure(), Some(reason));
+            assert!(!reasons[..index].contains(reason));
+        }
+        assert!(
+            LarkError::MaxRetries
+                .message_resource_download_failure()
+                .is_none()
+        );
+    }
+}
