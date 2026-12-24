@@ -48,6 +48,7 @@ pub(crate) enum SensitiveResource {
     MinutesEdit(&'static str),
     WhiteboardExport,
     TaskAgent,
+    TaskRead(&'static str),
     VcMeetingControl(&'static str),
     VcBotControl(&'static str),
     BaseSchema(&'static str),
@@ -851,6 +852,17 @@ impl SensitiveResource {
             "vc/v1/bots/end" if method == http::Method::POST => {
                 return Some(Self::VcBotControl("/open-apis/vc/v1/bots/end"));
             }
+            "task/v2/tasks/search" if method == http::Method::POST => {
+                return Some(Self::TaskRead("/open-apis/task/v2/tasks/search"));
+            }
+            "task/v2/tasklists/search" if method == http::Method::POST => {
+                return Some(Self::TaskRead("/open-apis/task/v2/tasklists/search"));
+            }
+            "task/v2/task_v2/list_related_task" if method == http::Method::GET => {
+                return Some(Self::TaskRead(
+                    "/open-apis/task/v2/task_v2/list_related_task",
+                ));
+            }
             "task/v2/agent/register_agent"
             | "task/v2/agent/update_agent_profile"
             | "task/v2/agent_task_step_info/append_task_steps"
@@ -996,6 +1008,7 @@ impl SensitiveResource {
             | Self::MinutesRead(template)
             | Self::MinutesEdit(template)
             | Self::ImRead(template)
+            | Self::TaskRead(template)
             | Self::ImFeed(template)
             | Self::VcRead(template)
             | Self::VcMeetingControl(template)
@@ -1047,6 +1060,7 @@ impl SensitiveResource {
             Self::MinutesEdit(_) => "Minutes edit",
             Self::WhiteboardExport => "Whiteboard export",
             Self::TaskAgent => "Task agent",
+            Self::TaskRead(_) => "Task read",
             Self::VcRead(_) => "VC meeting or note",
             Self::VcMeetingControl(_) => "VC meeting control",
             Self::VcBotControl(_) => "VC bot meeting control",
@@ -1114,6 +1128,7 @@ impl SensitiveResource {
                 | Self::SparkRoleRemove
                 | Self::SparkUserRoles
                 | Self::ImRead(_)
+                | Self::TaskRead(_)
                 | Self::VcRead(_)
                 | Self::VcMeetingControl(_)
                 | Self::VcBotControl(_)

@@ -129,6 +129,7 @@ and [writes](spark-apps.md#set-or-delete-environment-variables),
 [Spark runtime metrics](spark-apps.md#query-runtime-metrics),
 [Spark app analytics](spark-apps.md#query-app-analytics),
 [Spark source map lookups](spark-apps.md#resolve-javascript-stack-traces),
+[Task and task list searches and related tasks](task-search.md),
 Task agent writes, [Base v3 schema reads](base-v3-schema.md),
 [Base documents, sidebar blocks, roles and advanced permissions](base-v3-management.md),
 [attachments and shared records and forms](base-v3-management.md#record-attachments),
@@ -137,7 +138,8 @@ Task agent writes, [Base v3 schema reads](base-v3-schema.md),
 [Base v3 record](base-v3-records.md) methods `batch_get`, `list_history`,
 `create`, `update`, `batch_create`, `batch_update` and `batch_delete`. SDK logs use
 path templates for the Calendar, Contact, IM, OKR, Profile, Drive, Wiki, Mindnote, Minutes,
-Board, VC, Spark and Base routes listed here to protect path IDs, names and document tokens.
+Board, VC, Spark and Base routes listed here and for Task searches and related
+task reads to protect path IDs, names and document tokens.
 These protections also apply to raw requests, including paths with literal
 or percent-encoded dot segments.
 

@@ -131,6 +131,8 @@ examples, features, and coverage.
   graphics with user or tenant credentials.
 - [Mindnote nodes](mindnote-nodes.md) covers listing nodes, creating children
   and editing selected fields in an existing Mindnote.
+- [Task search](task-search.md) covers task and task list searches, per-page
+  notices and related tasks in update order.
 - [Task agents](task-agents.md) covers registration, profile updates and
   appending task execution records with tenant credentials.
 - [Docs AI document content](docs-ai.md) covers modern Docx content fetches,
