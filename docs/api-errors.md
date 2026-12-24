@@ -62,6 +62,7 @@ Drive quota details, file title updates, new comments, Mindnote node reads and e
 [title, summary and to-do edits](drive-files.md#editing-minutes),
 [whiteboard exports](whiteboard-export.md),
 [VC meeting searches, details, notes and transcripts](vc-meetings.md),
+[VC invitations, participant removals and host changes](vc-meetings.md#check-participant-and-host-changes),
 [VC bot invitations and meeting termination](vc-bots.md#inviting-participants-and-ending-a-meeting),
 [Spark role reads](spark-apps.md#read-application-roles)
 and [role and membership changes](spark-apps.md#manage-roles-and-membership),
@@ -94,6 +95,12 @@ typed request returns a business error, use its numeric
 code and available diagnostic ID. The SDK replaces server messages that
 could echo private data. Treat successful responses and raw bytes as private
 when adding application logs.
+
+For [host changes](vc-meetings.md#handle-a-rejected-host-change), check the
+outcome even when the call returns `Ok`. A `SetHostMeetingOutcome::Rejected`
+contains the sanitized business error and the current host supplied by the
+platform. Treat the host identity as private. The existing `set_host` method
+continues to report business rejections through `LarkError::Api`.
 
 ## HTTP webhook panics
 

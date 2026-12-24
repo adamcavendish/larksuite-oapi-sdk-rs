@@ -91,6 +91,8 @@ examples, features, and coverage.
   results.
 - [Meeting search, notes and transcripts](vc-meetings.md) covers finding
   meetings, checking document availability and reading unified transcripts.
+- [Participant and host changes](vc-meetings.md#check-participant-and-host-changes)
+  covers individual invitation and removal results and rejected host changes.
 - [VC meeting bots](vc-bots.md) covers event queries, joining and leaving meetings,
   messages, countdowns, active meetings, invitations and ending a meeting as host.
 - [Unified KMS](unified-kms.md) covers tenant-scoped autonomous-key lifecycle,
