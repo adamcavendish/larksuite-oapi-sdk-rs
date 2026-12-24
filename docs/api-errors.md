@@ -95,6 +95,8 @@ Contact user searches, [IM message lists and batch reads](im-chat-and-feed-group
 [VC exports, ACS photos and CoreHR file downloads](file-downloads.md),
 [Drive file history and downloads](drive-files.md#file-history-and-version-downloads),
 [Drive root folder lookups, Wiki moves to Drive and Wiki task reads](drive-files.md#moving-from-wiki-to-drive),
+[Wiki space and node deletions](drive-files.md#deleting-wiki-nodes-and-spaces),
+[Drive document moves into Wiki](drive-files.md#moving-drive-documents-into-wiki),
 [media preview results and downloads](drive-media-preview.md),
 [version restores and deletions](drive-files.md#restoring-and-deleting-file-versions),
 [Drive access requests](drive-files.md#requesting-access),

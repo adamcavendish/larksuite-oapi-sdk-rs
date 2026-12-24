@@ -51,6 +51,99 @@ use the configured read retries and never poll automatically. The generic
 all Wiki task reads, including raw requests. Keep task IDs and returned
 document links out of application logs.
 
+## Deleting Wiki nodes and spaces
+
+**Deletion is irreversible.** Check the target space, the node and its children
+before submitting. Use a user or tenant token. A node lookup needs
+`wiki:node:retrieve`, node deletion needs `wiki:node:create`, and space deletion
+needs `wiki:space:write_only`. Task reads need `wiki:space:read` and the identity
+that submitted the change.
+
+Use `DeleteChildren::Promote` to move direct children to the deleted node's
+parent or `DeleteChildren::Cascade` to remove the entire subtree. Neither is
+selected automatically. `DeleteNodeQuery::new` takes a known space ID and Wiki
+node token. To check the space and type against a lookup first, use
+`DeleteNodeQuery::from_node` as shown below.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::service::wiki::{DeleteChildren, DeleteNodeQuery, WikiTaskState};
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+
+# async fn remove(client: &LarkClient, space_id: &str, token: &str, option: &RequestOption) -> Result<Option<String>, LarkError> {
+let wiki = client.wiki_v2();
+let node = wiki.space.node_by_token(token, option).await?.data
+    .and_then(|data| data.node)
+    .ok_or_else(|| LarkError::IllegalParam("No Wiki node to delete".into()))?;
+let query = DeleteNodeQuery::from_node(space_id, &node, "wiki", DeleteChildren::Promote)?;
+let receipt = wiki.node.delete_with_options(&query, option).await?;
+let task_id = receipt.task_id().map(str::to_owned);
+# Ok(task_id)
+# }
+
+# async fn check(client: &LarkClient, task_id: &str, option: &RequestOption) -> Result<Option<WikiTaskState>, LarkError> {
+let snapshot = client.wiki_v2().task.get_delete_node(task_id, option).await?;
+let state = snapshot.data.map(|data| data.task.simple_task_result.state());
+# Ok(state)
+# }
+```
+
+The `wiki` type targets the node itself, including a shortcut. A document type
+such as `docx` requires a matching original node and uses its `obj_token`.
+A shortcut cannot be used to delete its source document. The existing
+`node.delete` still sends a bodyless request and returns `EmptyResp`.
+
+For an entire space, call `wiki.space.delete(space_id, option)` separately.
+Both new deletion methods return a receipt. If `receipt.task_id()` is absent,
+the deletion completed synchronously. Otherwise save the ID and use
+`task.get_delete_node` or `task.get_delete_space` later. Space results are in
+`data.task.delete_space_result`. Both result types expose the original
+`status`, optional `status_msg` and a `state()` helper. Check for
+`WikiTaskState::Succeeded` before assuming the deletion finished.
+
+## Moving Drive documents into Wiki
+
+A document moved to Wiki inherits permissions from its new parent. Use
+`wiki:node:move` and a user or tenant identity with access to the source and
+destination. An absent or empty parent token selects the space root. Set
+`apply` to true only if you want to request approval when an immediate move
+is unavailable.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::service::wiki::{MoveDocsToWikiReqBody, WikiMoveOutcome};
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+
+# async fn submit(client: &LarkClient, space_id: &str, doc_token: &str, option: &RequestOption) -> Result<(), LarkError> {
+let body = MoveDocsToWikiReqBody {
+    obj_type: Some("docx".into()),
+    obj_token: Some(doc_token.into()),
+    apply: Some(false),
+    ..Default::default()
+};
+let receipt = client.wiki_v2().node.move_docs_to_wiki(space_id, &body, option).await?;
+match receipt.data.as_ref().and_then(|data| data.outcome()) {
+    Some(WikiMoveOutcome::Completed(token)) => { /* Use the destination Wiki token. */ }
+    Some(WikiMoveOutcome::ApprovalRequested) => { /* Wait for approval. */ }
+    Some(WikiMoveOutcome::Queued(id)) => { /* Save the task ID for a later read. */ }
+    _ => { /* Leave the outcome unresolved. */ }
+}
+# Ok(())
+# }
+```
+
+Read a queued move with `wiki.task.get_move_docs_to_wiki(task_id, option)`
+using the submitting identity and `wiki:space:read`. Inspect every item in
+`data.task.move_result` for the destination node, numeric status and message.
+The task's `state()` reports success only for a nonempty list of zeros. Any
+negative status means failure. An empty list or unfamiliar positive status
+leaves the outcome unknown. Task reads use normal read retries and never
+start a polling loop.
+
+**Retry change.** All typed Wiki space and node deletions and
+`move_docs_to_wiki` now submit once, including the legacy methods. They
+do not follow redirects or repeat the write after a timeout or token
+rejection. If a response is lost, check the actual source and destination
+before deciding whether to submit again. Keep task IDs and tokens private.
+
 ## File history and version downloads
 
 Use a user or tenant token with `drive:file:download` and access to the uploaded

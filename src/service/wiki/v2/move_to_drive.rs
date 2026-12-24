@@ -135,24 +135,6 @@ impl TaskResource<'_> {
         task_id: &str,
         option: &RequestOption,
     ) -> Result<GetMoveToDriveTaskResp, LarkError> {
-        validate_user_or_tenant_json(self.config, option)?;
-        validate_path_id("task_id", task_id)?;
-        let response = RestRequest::new(
-            self.config,
-            http::Method::GET,
-            "/open-apis/wiki/v2/tasks/:task_id",
-            vec![AccessTokenType::Tenant, AccessTokenType::User],
-            option,
-        )
-        .path_param("task_id", task_id)
-        .query("task_type", "move_wiki_to_docs")
-        .send_response::<MoveToDriveTaskData, GetMoveToDriveTaskResp>()
-        .await?;
-        if response.data.is_none() {
-            return Err(response
-                .api_resp
-                .invalid_sensitive_response("Wiki task", "missing move result"));
-        }
-        Ok(response)
+        self.read_task(task_id, "move_wiki_to_docs", option).await
     }
 }
