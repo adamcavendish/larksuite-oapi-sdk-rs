@@ -2,7 +2,8 @@
 
 DPoP (Demonstrating Proof of Possession) is opt-in. The SDK can generate
 P-256/ES256 proofs for app-registration polling, client-assertion OAuth token
-requests, DPoP-bound user-token refresh, and resource requests.
+requests, DPoP-bound user-token refresh, resource requests and WebSocket
+endpoint discovery.
 
 ## Configure a client
 
@@ -62,6 +63,22 @@ Use a separate clock for each trusted Accounts destination. The OAuth base
 override and platform URL resolver determine which service supplies the time.
 See [DPoP-bound user token refresh](oauth-sso.md#dpop-bound-user-token-refresh)
 for the refresh method and its error handling.
+
+## Proof targets
+
+The SDK derives `htu` from the effective HTTP(S) destination after gateway
+routing. It removes the query, fragment, default port and dot segments,
+decodes unreserved path bytes and uppercases remaining percent escapes.
+For example, `/a/%7e/%2f?cursor=1` signs as `/a/~/%2F`. This changes only the
+proof target. Encoded slashes stay within their original path segment.
+Missing authorities, user information and malformed path escapes are
+invalid proof inputs.
+
+[WebSocket discovery](events-and-channels.md#discover-the-gateway-with-a-dpop-bound-tenant-token)
+uses the token and key from its own binding provider, independently of the
+OAuth issuance mode. Its local proof contains `jti`, `htm`, `htu` and `iat`,
+matching the [Lark CLI signing profile](https://github.com/larksuite/cli/blob/abc17b7d7b1aa1b49b8b34e0e02271300000a66b/internal/dpop/dpop.go#L278-L298).
+Ordinary resource proofs continue to include the access token hash (`ath`).
 
 ## App registration
 
