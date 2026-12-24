@@ -49,11 +49,13 @@ impl RequestPolicy {
 enum SendMode {
     Resource(RequestPolicy),
     ResolvedAbsolute,
+    OAuthGrantOnce,
 }
 
 impl SendMode {
     fn restrict_http_replay(self) -> bool {
-        matches!(self, Self::Resource(policy) if policy.replay != ReplayPolicy::Standard)
+        self == Self::OAuthGrantOnce
+            || matches!(self, Self::Resource(policy) if policy.replay != ReplayPolicy::Standard)
     }
 
     fn without_replay(self) -> bool {
@@ -63,7 +65,7 @@ impl SendMode {
     fn sensitive(self) -> Option<SensitiveResource> {
         match self {
             Self::Resource(policy) => policy.sensitive,
-            Self::ResolvedAbsolute => None,
+            Self::ResolvedAbsolute | Self::OAuthGrantOnce => None,
         }
     }
 }
@@ -599,6 +601,18 @@ pub(crate) async fn raw_send_absolute_url(
     raw_send_resolved_absolute_url(config, &resolved, option, bearer_token).await
 }
 
+// Device and refresh grants can consume a credential. Keep the caller's
+// request options, but never replay a POST or log bodies after URL rewriting.
+pub(crate) async fn send_oauth_grant_once(
+    config: &Config,
+    mut req: ApiReq,
+    option: &RequestOption,
+) -> Result<ApiResp, LarkError> {
+    req.api_path =
+        crate::url_resolver::resolve(config.platform_url_resolver.as_ref(), &req.api_path)?;
+    raw_send_inner(config, &req, option, None, SendMode::OAuthGrantOnce).await
+}
+
 // URL has already been resolved before constructing an OAuth DPoP proof.
 pub(crate) async fn raw_send_resolved_absolute_url(
     config: &Config,
@@ -653,7 +667,9 @@ impl HttpDiagnostics {
             url.set_path(template);
         }
         Self {
-            omit_bodies: resource.is_some() || is_sensitive_token_path(url.path()),
+            omit_bodies: mode == SendMode::OAuthGrantOnce
+                || resource.is_some()
+                || is_sensitive_token_path(url.path()),
             url: url.into(),
         }
     }
@@ -809,7 +825,7 @@ async fn send_http_response(
     bearer_token: Option<&str>,
     mode: SendMode,
 ) -> Result<(HttpDiagnostics, aioduct::Response), LarkError> {
-    let full_url = if mode == SendMode::ResolvedAbsolute {
+    let full_url = if matches!(mode, SendMode::ResolvedAbsolute | SendMode::OAuthGrantOnce) {
         api_req.api_path.clone()
     } else {
         let full_url = build_url(config, api_req);

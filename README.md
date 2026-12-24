@@ -214,8 +214,8 @@ and [the event example](examples/event_handler.rs).
   verification workflow for Card JSON and card callbacks.
 - [Events, WebSockets, and channels](docs/events-and-channels.md): webhook
   dispatch, long connections, trusted user channels, replies, and updates.
-- [OAuth SSO](docs/oauth-sso.md): Feishu and Lark browser login, PKCE, DPoP-bound
-  device authorization and token refresh, and application-owned sessions.
+- [OAuth SSO](docs/oauth-sso.md): Feishu and Lark browser login, PKCE, Bearer and
+  DPoP device authorization, token refresh, and application-owned sessions.
 - [Marketplace ClientAssertion](docs/marketplace-client-assertion.md):
   app-secret-free tenant-token exchange with caller-owned signing.
 - [DPoP](docs/dpop.md): opt-in proof modes, token bindings, key stores,

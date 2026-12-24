@@ -239,7 +239,7 @@ async fn device_poll_paces_clock_recovery_and_corrects_the_clock_at_most_once() 
 }
 
 #[tokio::test]
-async fn device_authorization_defaults_missing_interval_to_five_seconds_for_dpop() {
+async fn device_authorization_defaults_missing_interval_to_five_seconds() {
     let mut explicit = serde_json::to_value(device()).unwrap();
     explicit["expires_in"] = json!(3);
     let mut missing = explicit.clone();
@@ -281,7 +281,7 @@ async fn device_authorization_defaults_missing_interval_to_five_seconds_for_dpop
         .request_device_authorization(None, &RequestOption::default())
         .await
         .unwrap();
-    assert_eq!(legacy.interval, 1);
+    assert_eq!(legacy.interval, 5);
     assert_eq!(requests.lock().unwrap().len(), 4);
     server.abort();
 }
@@ -737,4 +737,351 @@ async fn accounts_refresh_uses_a_fresh_connection_and_does_not_replay_after_eof(
         .await
         .unwrap()
         .unwrap();
+}
+
+#[tokio::test]
+async fn bearer_device_and_refresh_use_the_same_accounts_route_without_a_proof() {
+    for (brand, oauth_override, accounts) in [
+        ("https://open.feishu.cn", None, "https://accounts.feishu.cn"),
+        (
+            "https://open.larksuite.com",
+            None,
+            "https://accounts.larksuite.com",
+        ),
+        (
+            "https://open.larksuite.com",
+            Some("https://auth.example/apps/"),
+            "https://auth.example/apps",
+        ),
+    ] {
+        let (addr, server, requests) = mock_server_with_requests(vec![
+            http_response(200, &serde_json::to_string(&device()).unwrap()),
+            http_response(400, r#"{"error":"authorization_pending","error_description":"Waiting for approval"}"#),
+            http_response(200, r#"{"token_type":"Bearer","access_token":"first-uat","refresh_token":"first-refresh","status_message":"Reduced scopes"}"#),
+            http_response(200, r#"{"access_token":"rotated","refresh_token":"next-refresh","status_message":"Check permissions"}"#),
+            http_response(200, r#"{"access_token":"latest","refresh_token":"","status_message":{}}"#),
+        ]).await;
+        let mut builder = LarkClient::builder("app", "secret")
+            .base_url(brand)
+            .default_headers(ambient_headers())
+            .platform_url_resolver(Arc::new(move |logical: &str| {
+                let path = logical.strip_prefix(accounts).unwrap();
+                Ok(format!("http://{addr}/gateway{path}"))
+            }));
+        if let Some(base) = oauth_override {
+            builder = builder.oauth_base_url(base);
+        }
+        let client = builder.build().unwrap();
+        let oauth = client.authen().oauth;
+        let device = oauth
+            .request_device_authorization_bearer(Some("offline_access"))
+            .await
+            .unwrap();
+        let issued = oauth.poll_device_token_bearer(&device).await.unwrap();
+        assert_eq!(issued.data.access_token.as_deref(), Some("first-uat"));
+        assert_eq!(issued.status_message.as_deref(), Some("Reduced scopes"));
+        let debug = format!("{issued:?}");
+        for value in ["first-uat", "first-refresh", "Reduced scopes"] {
+            assert!(!debug.contains(value));
+        }
+        let refreshed = oauth
+            .refresh_bearer(issued.data.refresh_token.as_deref().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            refreshed.status_message.as_deref(),
+            Some("Check permissions")
+        );
+        assert_eq!(refreshed.data.access_token.as_deref(), Some("rotated"));
+        assert!(refreshed.data.token_type.is_none());
+        let latest = oauth
+            .refresh_bearer(refreshed.data.refresh_token.as_deref().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(latest.data.access_token.as_deref(), Some("latest"));
+        assert!(latest.data.refresh_token.is_none());
+        assert!(latest.status_message.is_none());
+
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 5);
+        for request in requests.iter() {
+            assert!(header(request, "dpop").is_none());
+            assert!(!request.contains("caller-credential"));
+        }
+        assert!(requests[0].starts_with("POST /gateway/oauth/v1/device_authorization "));
+        assert_eq!(
+            header(&requests[0], "authorization"),
+            Some("Basic YXBwOnNlY3JldA==")
+        );
+        assert!(requests[0].contains("scope=offline_access"));
+        for request in &requests[1..] {
+            assert!(request.starts_with("POST /gateway/oauth/v3/token "));
+            assert!(header(request, "authorization").is_none());
+        }
+        for request in &requests[1..3] {
+            assert_eq!(
+                header(request, "content-type"),
+                Some("application/x-www-form-urlencoded")
+            );
+            let body = request.split_once("\r\n\r\n").unwrap().1;
+            let form: std::collections::BTreeMap<_, _> =
+                url::form_urlencoded::parse(body.as_bytes()).collect();
+            assert_eq!(form.len(), 4);
+            assert_eq!(
+                form["grant_type"],
+                "urn:ietf:params:oauth:grant-type:device_code"
+            );
+            assert_eq!(form["client_id"], "app");
+            assert_eq!(form["client_secret"], "secret");
+            assert_eq!(form["device_code"], device.device_code);
+        }
+        for (request, token) in requests[3..].iter().zip(["first-refresh", "next-refresh"]) {
+            assert!(
+                header(request, "content-type")
+                    .unwrap()
+                    .starts_with("application/json")
+            );
+            let body: Value =
+                serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+            assert_eq!(
+                body,
+                json!({"client_id":"app", "client_secret":"secret", "grant_type":"refresh_token", "refresh_token":token})
+            );
+        }
+        server.abort();
+    }
+}
+
+fn both_endpoints(addr: std::net::SocketAddr) -> LarkClient {
+    LarkClient::builder("app", "secret")
+        .base_url(format!("http://{addr}"))
+        .oauth_base_url(format!("http://{addr}"))
+        .build()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn open_api_poll_uses_structured_errors_and_keeps_the_longer_interval() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        http_response(
+            400,
+            r#"{"error":"authorization_pending","error_description":"Waiting"}"#,
+        ),
+        http_response(
+            400,
+            r#"{"error":"slow_down","error_description":"Please wait longer"}"#,
+        ),
+        http_response(200, r#"{"code":20094}"#),
+        http_response(200, r#"{"access_token":"approved"}"#),
+    ])
+    .await;
+    let option = RequestOption {
+        request_id: Some("poll-id".into()),
+        ..Default::default()
+    };
+    let start = tokio::time::Instant::now();
+    let response = both_endpoints(addr)
+        .authen()
+        .oauth
+        .poll_device_token(&device(), &option)
+        .await
+        .unwrap();
+    // Two one-second waits and two six-second waits after slow_down.
+    assert!(start.elapsed() >= Duration::from_secs(14));
+    assert_eq!(
+        response.data.unwrap().access_token.as_deref(),
+        Some("approved")
+    );
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 4);
+    for request in requests.iter() {
+        assert!(request.starts_with("POST /open-apis/authen/v2/oauth/token "));
+        assert_eq!(header(request, "oapi-sdk-request-id"), Some("poll-id"));
+        assert_eq!(
+            header(request, "content-type"),
+            Some("application/x-www-form-urlencoded")
+        );
+        assert!(request.contains("device_code=device+%2B%26%C3%A9"));
+    }
+    server.abort();
+}
+
+#[tokio::test]
+async fn bearer_poll_stops_at_a_denial_or_an_ambiguous_response() {
+    for (status, body) in [
+        (
+            400,
+            r#"{"error":"access_denied","code":20094,"error_description":"authorization_pending leaked"}"#,
+        ),
+        (
+            400,
+            r#"{"error":"expired_token","error_description":"slow_down leaked"}"#,
+        ),
+        (401, r#"{"error":"authorization_pending"}"#),
+        (400, r#"{"code":21001,"error":"authorization_pending"}"#),
+        (200, r#"{"error":"slow_down","refresh_token":"leaked"}"#),
+        (200, r#"{"code":20094,"access_token":"leaked"}"#),
+        (
+            200,
+            r#"{"error":"leaked","error_description":"authorization_pending"}"#,
+        ),
+        (200, r#"{"access_token":"  "}"#),
+    ] {
+        let (addr, server, requests) = mock_server_with_requests(vec![
+            http_response(status, body),
+            http_response(200, r#"{"access_token":"unexpected"}"#),
+        ])
+        .await;
+        let error = both_endpoints(addr)
+            .authen()
+            .oauth
+            .poll_device_token(&device(), &RequestOption::default())
+            .await
+            .err()
+            .unwrap();
+        assert!(matches!(error, LarkError::Api(_)));
+        assert!(!format!("{error:?}").contains("leaked"));
+        assert_eq!(requests.lock().unwrap().len(), 1);
+        server.abort();
+    }
+}
+
+#[tokio::test]
+async fn both_bearer_endpoints_reject_unbound_dpop_tokens() {
+    let token = r#"{"access_token":"leaked","refresh_token":"leaked","token_type":"dPoP"}"#;
+    let (addr, server, requests) =
+        mock_server_with_requests(vec![http_response(200, token); 4]).await;
+    let client = both_endpoints(addr);
+    let oauth = client.authen().oauth;
+    let option = RequestOption::default();
+    for error in [
+        oauth
+            .poll_device_token(&device(), &option)
+            .await
+            .err()
+            .unwrap(),
+        oauth.refresh("old", None, &option).await.err().unwrap(),
+        oauth.poll_device_token_bearer(&device()).await.unwrap_err(),
+        oauth.refresh_bearer("old").await.unwrap_err(),
+    ] {
+        assert!(matches!(error, LarkError::DPoPBinding(_)));
+        assert!(!format!("{error:?}").contains("leaked"));
+    }
+    assert_eq!(requests.lock().unwrap().len(), 4);
+    server.abort();
+}
+
+#[tokio::test]
+async fn bearer_refresh_never_replays_or_switches_endpoints() {
+    for failure in [
+        http_response_with_headers(307, "Location: /redirect\r\n", ""),
+        http_response(504, ""),
+        "HTTP/1.1 200 OK\r\nContent-Length: 500\r\n\r\n{".into(),
+        http_response_with_headers(400, &format!("Date: {SERVER_DATE}\r\n"), REJECTED_PROOF),
+    ] {
+        for accounts in [false, true] {
+            let (addr, server, requests) = mock_server_with_requests(vec![
+                failure.clone(),
+                http_response(200, r#"{"access_token":"unexpected"}"#),
+            ])
+            .await;
+            let client = both_endpoints(addr);
+            let oauth = client.authen().oauth;
+            if accounts {
+                assert!(oauth.refresh_bearer("old").await.is_err());
+            } else {
+                assert!(
+                    oauth
+                        .refresh("old", None, &RequestOption::default())
+                        .await
+                        .is_err()
+                );
+            }
+            assert_eq!(requests.lock().unwrap().len(), 1);
+            server.abort();
+        }
+    }
+}
+
+#[tokio::test]
+async fn bearer_errors_preserve_codes_and_request_ids_without_server_text() {
+    let rejected = http_response_with_headers(
+        400,
+        "X-Tt-Logid: log-1\r\n",
+        r#"{"code":123,"error":"invalid_client","error_description":"leaked"}"#,
+    );
+    let malformed = http_response_with_headers(
+        200,
+        "X-Request-Id: log-1\r\n",
+        r#"{"code":123,"expires_in":"leaked"}"#,
+    );
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        rejected,
+        malformed,
+        http_response(
+            400,
+            r#"{"code":123,"error":{"log_id":"log-1","message":"leaked"}}"#,
+        ),
+    ])
+    .await;
+    let client = both_endpoints(addr);
+    let oauth = client.authen().oauth;
+    for error in [
+        oauth
+            .request_device_authorization_bearer(None)
+            .await
+            .unwrap_err(),
+        oauth.refresh_bearer("old").await.unwrap_err(),
+        oauth
+            .refresh("old", None, &RequestOption::default())
+            .await
+            .err()
+            .unwrap(),
+    ] {
+        assert!(!format!("{error:?} {error}").contains("leaked"));
+        let LarkError::Api(error) = error else {
+            panic!("expected OAuth rejection")
+        };
+        assert_eq!(error.code, 123);
+        assert_eq!(error.error.unwrap().log_id.as_deref(), Some("log-1"));
+    }
+    assert_eq!(requests.lock().unwrap().len(), 3);
+    server.abort();
+}
+
+#[tokio::test]
+async fn bearer_poll_bounds_wait_and_body_by_device_expiry() {
+    for accounts in [false, true] {
+        let (addr, server, requests, release) =
+            common::mock_server_with_gated_body(200, "", "{", vec!["}"]).await;
+        let client = both_endpoints(addr);
+        let oauth = client.authen().oauth;
+        let mut device = device();
+        device.expires_in = 2;
+        for interval in [0, 1] {
+            device.interval = interval;
+            let error = tokio::time::timeout(Duration::from_secs(4), async {
+                if accounts {
+                    oauth.poll_device_token_bearer(&device).await.unwrap_err()
+                } else {
+                    oauth
+                        .poll_device_token(&device, &RequestOption::default())
+                        .await
+                        .err()
+                        .unwrap()
+                }
+            })
+            .await
+            .expect("device expiry must bound the full request");
+            if interval == 0 {
+                assert!(matches!(error, LarkError::Token(_)));
+                assert!(requests.lock().unwrap().is_empty());
+            } else {
+                assert!(matches!(error, LarkError::ClientTimeout(_)));
+                assert_eq!(requests.lock().unwrap().len(), 1);
+            }
+        }
+        drop(release);
+        server.abort();
+    }
 }

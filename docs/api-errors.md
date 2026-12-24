@@ -67,6 +67,16 @@ credentials. A switch to Lark triggers one immediate poll. All waits, requests
 and response reads share the original deadline. Local expiry has no HTTP
 status, platform code or log ID.
 
+## User device login and Bearer refresh
+
+[Device authorization and Bearer grants](oauth-sso.md#device-authorization-flow)
+use structured OAuth fields to decide when to continue polling. For an OAuth
+rejection, `LarkError::Api` keeps the numeric code and available diagnostic
+ID. Its message contains the HTTP status and a recognized OAuth error name
+or a generic reason. Descriptions and unrecognized names can contain credentials
+and are omitted. A DPoP token returned to a Bearer caller produces
+`LarkError::DPoPBinding`. Treat a lost refresh response as a possible rotation.
+
 ## Sensitive requests
 
 HTTP debug logs omit request and response bodies for user approval submissions,
