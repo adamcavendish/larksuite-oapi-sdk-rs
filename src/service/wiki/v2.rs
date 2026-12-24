@@ -4,10 +4,20 @@ use crate::config::Config;
 use crate::constants::AccessTokenType;
 use crate::error::LarkError;
 use crate::req::RequestOption;
-use crate::service::common::{EmptyResp, RestRequest};
+use crate::service::common::{
+    EmptyResp, RestRequest, validate_path_id, validate_user_or_tenant_json,
+};
 
+mod deletion;
 mod move_to_drive;
+mod tasks;
+pub use deletion::{DeleteChildren, DeleteNodeQuery, WikiDeleteData, WikiDeleteResp};
 pub use move_to_drive::*;
+pub use tasks::{
+    DeleteNodeTask, DeleteResult, DeleteSpaceTask, GetDeleteNodeTaskResp, GetDeleteSpaceTaskResp,
+    GetMoveDocsToWikiTaskResp, MoveDocsToWikiResult, MoveDocsToWikiTask, WikiTaskData,
+    WikiTaskState,
+};
 
 // ── Domain types ──
 
@@ -255,7 +265,40 @@ pub struct MoveDocsToWikiData {
     pub applied: Option<bool>,
 }
 
-impl_resp!(MoveDocsToWikiResp, MoveDocsToWikiData);
+/// The immediate result of submitting a document to Wiki.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum WikiMoveOutcome<'a> {
+    /// The document is in Wiki at this node token.
+    Completed(&'a str),
+    /// A move request was submitted for approval.
+    ApprovalRequested,
+    /// Read this task ID using [TaskResource::get_move_docs_to_wiki].
+    Queued(&'a str),
+}
+
+impl MoveDocsToWikiData {
+    /// Distinguish a completed move from an approval request or queued work.
+    /// An unrecognized acknowledgement has no known outcome.
+    pub fn outcome(&self) -> Option<WikiMoveOutcome<'_>> {
+        if let Some(token) = self
+            .wiki_token
+            .as_deref()
+            .filter(|token| !token.trim().is_empty())
+        {
+            Some(WikiMoveOutcome::Completed(token))
+        } else if self.applied == Some(true) {
+            Some(WikiMoveOutcome::ApprovalRequested)
+        } else {
+            self.task_id
+                .as_deref()
+                .filter(|id| validate_path_id("task_id", id).is_ok())
+                .map(WikiMoveOutcome::Queued)
+        }
+    }
+}
+
+impl_resp!(MoveDocsToWikiResp, MoveDocsToWikiData, redacted);
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -413,24 +456,6 @@ impl<'a> NodeResource<'a> {
         .await
     }
 
-    pub async fn delete(
-        &self,
-        space_id: &str,
-        node_token: &str,
-        option: &RequestOption,
-    ) -> Result<EmptyResp, LarkError> {
-        let path = format!("/open-apis/wiki/v2/spaces/{space_id}/nodes/{node_token}");
-        RestRequest::new(
-            self.config,
-            http::Method::DELETE,
-            path,
-            vec![AccessTokenType::Tenant, AccessTokenType::User],
-            option,
-        )
-        .send_empty()
-        .await
-    }
-
     pub async fn move_node(
         &self,
         space_id: &str,
@@ -514,23 +539,55 @@ impl<'a> NodeResource<'a> {
         .await
     }
 
+    /// Move a Drive document into Wiki with a user or tenant token and
+    /// `wiki:node:move`. The document inherits the destination's permissions.
+    /// Submits once without polling. Inspect [MoveDocsToWikiData::outcome].
     pub async fn move_docs_to_wiki(
         &self,
         space_id: &str,
         body: &MoveDocsToWikiReqBody,
         option: &RequestOption,
     ) -> Result<MoveDocsToWikiResp, LarkError> {
-        let path = format!("/open-apis/wiki/v2/spaces/{space_id}/nodes/move_docs_to_wiki");
-        RestRequest::new(
+        validate_user_or_tenant_json(self.config, option)?;
+        validate_path_id("space_id", space_id)?;
+        validate_path_id("obj_token", body.obj_token.as_deref().unwrap_or_default())?;
+        if body
+            .obj_type
+            .as_deref()
+            .is_none_or(|kind| kind.trim().is_empty())
+        {
+            return Err(LarkError::IllegalParam("missing document type".into()));
+        }
+        if let Some(parent) = body
+            .parent_wiki_token
+            .as_deref()
+            .filter(|id| !id.is_empty())
+        {
+            validate_path_id("parent_wiki_token", parent)?;
+        }
+        let response = RestRequest::new(
             self.config,
             http::Method::POST,
-            path,
+            "/open-apis/wiki/v2/spaces/:space_id/nodes/move_docs_to_wiki",
             vec![AccessTokenType::Tenant, AccessTokenType::User],
             option,
         )
+        .path_param("space_id", space_id)
         .json_body(body)?
+        .without_replay()
         .send_response::<MoveDocsToWikiData, MoveDocsToWikiResp>()
-        .await
+        .await?;
+        if response
+            .data
+            .as_ref()
+            .and_then(MoveDocsToWikiData::outcome)
+            .is_none()
+        {
+            return Err(response
+                .api_resp
+                .invalid_sensitive_response("Wiki move", "missing move outcome"));
+        }
+        Ok(response)
     }
 }
 
@@ -708,27 +765,6 @@ impl<'a> SpaceSettingResource<'a> {
 
 pub struct TaskResource<'a> {
     config: &'a Config,
-}
-
-impl<'a> TaskResource<'a> {
-    pub async fn get(
-        &self,
-        task_id: &str,
-        task_type: &str,
-        option: &RequestOption,
-    ) -> Result<GetTaskResp, LarkError> {
-        let path = format!("/open-apis/wiki/v2/tasks/{task_id}");
-        RestRequest::new(
-            self.config,
-            http::Method::GET,
-            path,
-            vec![AccessTokenType::Tenant, AccessTokenType::User],
-            option,
-        )
-        .query("task_type", task_type)
-        .send_response::<TaskData, GetTaskResp>()
-        .await
-    }
 }
 
 // ── Version struct ──

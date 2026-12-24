@@ -1472,3 +1472,142 @@ async fn recurring_instances_stop_on_limits_and_reject_stalled_or_missing_cursor
     assert_eq!(requests.lock().unwrap().len(), 3);
     server.abort();
 }
+
+#[tokio::test]
+async fn wiki_delete_tasks_use_distinct_result_keys_and_preserve_unknown_statuses() {
+    use larksuite_oapi_sdk_rs::service::wiki::WikiTaskState;
+
+    let (addr,server,requests)=mock_server_with_requests(vec![
+        success(json!({"task":{"simple_task_result":{"status":"failed"}}})),
+        success(json!({"task":{"task_id":"echo","delete_space_result":{"status":"processing","status_msg":"queued"}}})),
+        success(json!({"task":{"simple_task_result":{"status":" SUCCESS "}}})),
+        success(json!({"task":{"simple_task_result":{"status":"failure"}}})),
+        success(json!({"task":{"simple_task_result":{"status":"paused"}}})),
+        success(json!({"task":{"simple_task_result":{"status":"success"}}})),
+        success(json!({"task":{"delete_space_result":{"status":"success"}}})),
+        success(json!({"task":{"simple_task_result":{}}})),
+        http_response(200,r#"{"code":0}"#),
+        success(json!({"task":{"custom":true}})),
+    ]).await;
+    let client = client_for(addr);
+    let tasks = client.wiki_v2().task;
+    let option = user();
+    let read = || tasks.get_delete_node("job/%文", &option);
+    let failed = read().await.unwrap();
+    assert!(failed.success());
+    let task = failed.data.unwrap().task;
+    assert!(task.task_id.is_none());
+    assert_eq!(task.simple_task_result.state(), WikiTaskState::Failed);
+    let space = tasks
+        .get_delete_space("space/job", &tenant())
+        .await
+        .unwrap()
+        .data
+        .unwrap()
+        .task;
+    assert_eq!(space.task_id.as_deref(), Some("echo"));
+    assert_eq!(space.delete_space_result.state(), WikiTaskState::Processing);
+    assert_eq!(
+        space.delete_space_result.status_msg.as_deref(),
+        Some("queued")
+    );
+    for (raw, state) in [
+        (" SUCCESS ", WikiTaskState::Succeeded),
+        ("failure", WikiTaskState::Failed),
+        ("paused", WikiTaskState::Unknown),
+    ] {
+        let result = read().await.unwrap().data.unwrap().task.simple_task_result;
+        assert_eq!(result.status, raw);
+        assert_eq!(result.state(), state);
+    }
+    assert!(tasks.get_delete_space("job", &option).await.is_err());
+    for _ in 0..3 {
+        assert!(read().await.is_err());
+    }
+    let generic = tasks
+        .get("job/%文", "custom", &option)
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    assert_eq!(generic.task.unwrap()["custom"], true);
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 10);
+    check(
+        &requests[0],
+        "GET /open-apis/wiki/v2/tasks/job%2F%25%E6%96%87?task_type=delete_node",
+        "user",
+        None,
+    );
+    check(
+        &requests[1],
+        "GET /open-apis/wiki/v2/tasks/space%2Fjob?task_type=delete_space",
+        "tenant",
+        None,
+    );
+    check(
+        &requests[9],
+        "GET /open-apis/wiki/v2/tasks/job%2F%25%E6%96%87?task_type=custom",
+        "user",
+        None,
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn wiki_move_tasks_keep_all_results_and_require_explicit_success() {
+    use larksuite_oapi_sdk_rs::service::wiki::WikiTaskState;
+
+    let (addr,server,requests)=mock_server_with_requests(vec![
+        http_response(504,""),
+        success(json!({"task":{"task_id":"echo","move_result":[{"status":0,"node":{"node_token":"first"}},{"status":-1,"status_msg":"denied"},{"status":1}]}})),
+        success(json!({"task":{"move_result":[{"status":0},{"status":0}]}})),
+        success(json!({"task":{"move_result":[{"status":0},{"status":1}]}})),
+        success(json!({"task":{"move_result":[{"status":11}]}})),
+        success(json!({"task":{"move_result":[]}})),
+        success(json!({"task":{"move_result":[{"node":{"node_token":"no-status"}}]}})),
+        success(json!({"task":{"move_wiki_to_docs_result":{"status":0}}})),
+    ]).await;
+    let client = client_for(addr);
+    let tasks = client.wiki_v2().task;
+    let option = tenant();
+    let read = || tasks.get_move_docs_to_wiki("job/part", &option);
+    let mixed = read().await.unwrap().data.unwrap().task;
+    assert_eq!(mixed.state(), WikiTaskState::Failed);
+    assert_eq!(mixed.task_id.as_deref(), Some("echo"));
+    assert_eq!(mixed.move_result.len(), 3);
+    assert_eq!(
+        mixed.move_result[0]
+            .node
+            .as_ref()
+            .unwrap()
+            .node_token
+            .as_deref(),
+        Some("first")
+    );
+    assert_eq!(mixed.move_result[1].status_msg.as_deref(), Some("denied"));
+    assert_eq!(mixed.move_result[2].status, 1);
+    for state in [
+        WikiTaskState::Succeeded,
+        WikiTaskState::Processing,
+        WikiTaskState::Unknown,
+        WikiTaskState::Unknown,
+    ] {
+        let task = read().await.unwrap().data.unwrap().task;
+        assert_eq!(task.state(), state);
+        assert!(task.task_id.is_none());
+    }
+    assert!(read().await.is_err());
+    assert!(read().await.is_err());
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 8);
+    for request in requests.iter() {
+        check(
+            request,
+            "GET /open-apis/wiki/v2/tasks/job%2Fpart?task_type=move",
+            "tenant",
+            None,
+        );
+    }
+    server.abort();
+}

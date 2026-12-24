@@ -1121,3 +1121,113 @@ async fn attendee_routes_hide_invitee_data_and_echoes_in_typed_and_raw_diagnosti
     assert!(!logs.contains("private-"));
     server.abort();
 }
+
+#[tokio::test]
+async fn wiki_delete_and_move_diagnostics_mask_ids_bodies_and_echoed_messages() {
+    use larksuite_oapi_sdk_rs::service::wiki::{
+        DeleteChildren, DeleteNodeQuery, MoveDocsToWikiReqBody,
+    };
+    static LOGS: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+    let guard = capture_logs(&LOGS);
+    let failed = http_response_with_headers(
+        403,
+        "Content-Type: application/json\r\nX-Tt-Logid: safe-id\r\n",
+        r#"{"code":131011,"msg":"private-echo","data":"private-payload"}"#,
+    );
+    let mut replies = vec![failed; 6];
+    replies.push(success(json!({"task_id":"private-result"})));
+    replies.push(success(json!({"task_id":{"bad":"private-value"}})));
+    replies.push(http_response(200, r#"{"code":17,"msg":"neighbor"}"#));
+    let (addr, server, requests) = mock_server_with_requests(replies).await;
+    let client = LarkClient::builder("app", "secret")
+        .base_url(format!("http://{addr}"))
+        .log_req_at_debug()
+        .build()
+        .unwrap();
+    let option = user();
+    let wiki = client.wiki_v2();
+    let query = DeleteNodeQuery::new("private-space", "private-node", DeleteChildren::Promote);
+    let body = MoveDocsToWikiReqBody {
+        obj_type: Some("docx".into()),
+        obj_token: Some("private-document".into()),
+        ..Default::default()
+    };
+    let check_error = |err: LarkError| {
+        assert!(!format!("{err} {err:?}").contains("private-"));
+        let LarkError::Api(err) = err else {
+            panic!("missing platform error")
+        };
+        assert_eq!(err.code, 131011);
+        assert_eq!(err.error.unwrap().log_id.as_deref(), Some("safe-id"));
+    };
+    check_error(
+        wiki.node
+            .delete_with_options(&query, &option)
+            .await
+            .unwrap_err(),
+    );
+    check_error(
+        wiki.space
+            .delete("private-space", &option)
+            .await
+            .unwrap_err(),
+    );
+    check_error(
+        wiki.node
+            .move_docs_to_wiki("private-space", &body, &option)
+            .await
+            .unwrap_err(),
+    );
+    for (method, path) in [
+        (http::Method::DELETE, "./private-space"),
+        (
+            http::Method::DELETE,
+            "private-space/nodes/private-old/%2e%2e/private-node",
+        ),
+        (
+            http::Method::POST,
+            "private-space/nodes/./move_docs_to_wiki",
+        ),
+    ] {
+        let mut req = ApiReq::new(
+            method,
+            format!("/gateway/open-apis/wiki/v2/spaces/{path}/?id=private-query"),
+        );
+        req.body = Some(ReqBody::json(&json!({"value":"private-body"})).unwrap());
+        check_error(
+            client
+                .raw_request_typed_with_token::<Value>(req, AccessTokenType::User, &option)
+                .await
+                .unwrap_err(),
+        );
+    }
+    let queued = wiki
+        .node
+        .delete_with_options(&query, &option)
+        .await
+        .unwrap();
+    assert_eq!(queued.task_id(), Some("private-result"));
+    let err = wiki
+        .space
+        .delete("private-space", &option)
+        .await
+        .unwrap_err();
+    assert!(!format!("{err:?} {err}").contains("private-"));
+    drop(guard);
+    let neighbor = ApiReq::new(
+        http::Method::DELETE,
+        "/open-apis/wiki/v2/spaces/id/nodes/token/detail",
+    );
+    let err = client
+        .raw_request_typed_with_token::<Value>(neighbor, AccessTokenType::User, &option)
+        .await
+        .unwrap_err();
+    assert!(matches!(err,LarkError::Api(e) if e.msg=="neighbor"));
+    assert_eq!(requests.lock().unwrap().len(), 9);
+    let captured = LOGS.lock().unwrap();
+    let logs = String::from_utf8_lossy(&captured);
+    assert!(logs.contains("/wiki/v2/spaces/:space_id/nodes/:node_token"));
+    assert!(logs.contains("/wiki/v2/spaces/:space_id/nodes/move_docs_to_wiki"));
+    assert!(!logs.contains("private-"));
+    server.abort();
+}

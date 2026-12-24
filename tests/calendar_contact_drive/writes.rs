@@ -6,7 +6,9 @@ use larksuite_oapi_sdk_rs::service::calendar::{
     Instance, PatchEventQuery, PatchEventReqBody, ReplyEventReqBody, RsvpStatus,
 };
 use larksuite_oapi_sdk_rs::service::drive::CommentCreationTime;
-use larksuite_oapi_sdk_rs::service::wiki::DriveDestination;
+use larksuite_oapi_sdk_rs::service::wiki::{
+    DeleteChildren, DeleteNodeQuery, DriveDestination, MoveDocsToWikiReqBody, Node, WikiMoveOutcome,
+};
 
 #[tokio::test]
 async fn drive_writes_separate_title_query_from_comment_body_and_preserve_timestamps() {
@@ -176,6 +178,7 @@ async fn drive_writes_do_not_retry_redirect_or_refresh_a_rejected_credential() {
         .await;
         let client = client_for(addr);
         let drive = client.drive();
+        let wiki = client.wiki_v2();
         let option = RequestOption::default();
         for error in [
             drive
@@ -224,6 +227,19 @@ async fn drive_writes_do_not_retry_redirect_or_refresh_a_rejected_credential() {
                 .move_to_drive("node", DriveDestination::Root, &option)
                 .await
                 .unwrap_err(),
+            wiki.node.delete("space", "old", &option).await.unwrap_err(),
+            wiki.node
+                .delete_with_options(
+                    &DeleteNodeQuery::new("space", "node", DeleteChildren::Promote),
+                    &option,
+                )
+                .await
+                .unwrap_err(),
+            wiki.space.delete("space", &option).await.unwrap_err(),
+            wiki.node
+                .move_docs_to_wiki("space", &move_body(), &option)
+                .await
+                .unwrap_err(),
         ] {
             assert!(!format!("{error:?}").contains("private-echo"));
             match status {
@@ -242,7 +258,7 @@ async fn drive_writes_do_not_retry_redirect_or_refresh_a_rejected_credential() {
             }
         }
         let requests = requests.lock().unwrap();
-        assert_eq!(requests.len(), 8);
+        assert_eq!(requests.len(), 12);
         assert!(requests[0].starts_with("POST /open-apis/auth/v3/tenant_access_token/internal "));
         assert!(requests[1].starts_with("PATCH /open-apis/drive/v1/files/doc?type=docx "));
         assert!(requests[2].starts_with("POST /open-apis/drive/v1/files/doc/new_comments "));
@@ -275,6 +291,30 @@ async fn drive_writes_do_not_retry_redirect_or_refresh_a_rejected_credential() {
             "POST /open-apis/wiki/v2/nodes/node/move_wiki_to_docs",
             "managed",
             Some(json!({})),
+        );
+        check(
+            &requests[8],
+            "DELETE /open-apis/wiki/v2/spaces/space/nodes/old",
+            "managed",
+            None,
+        );
+        check(
+            &requests[9],
+            "DELETE /open-apis/wiki/v2/spaces/space/nodes/node",
+            "managed",
+            Some(json!({"obj_type":"wiki","include_children":false})),
+        );
+        check(
+            &requests[10],
+            "DELETE /open-apis/wiki/v2/spaces/space",
+            "managed",
+            None,
+        );
+        check(
+            &requests[11],
+            "POST /open-apis/wiki/v2/spaces/space/nodes/move_docs_to_wiki",
+            "managed",
+            Some(json!({"obj_type":"docx","obj_token":"obj","apply":false})),
         );
         server.abort();
     }
@@ -678,6 +718,29 @@ async fn wiki_move_validation_never_falls_back_to_root_or_looks_up_a_token() {
     ] {
         for err in [
             sdk.drive().meta.root_folder(&option).await.unwrap_err(),
+            sdk.wiki_v2()
+                .space
+                .delete("space", &option)
+                .await
+                .unwrap_err(),
+            sdk.wiki_v2()
+                .node
+                .delete_with_options(
+                    &DeleteNodeQuery::new("space", "node", DeleteChildren::Promote),
+                    &option,
+                )
+                .await
+                .unwrap_err(),
+            sdk.wiki_v2()
+                .node
+                .move_docs_to_wiki("space", &move_body(), &option)
+                .await
+                .unwrap_err(),
+            sdk.wiki_v2()
+                .task
+                .get_delete_node("task", &option)
+                .await
+                .unwrap_err(),
             sdk.wiki_v2()
                 .node
                 .move_to_drive("node", DriveDestination::Root, &option)
@@ -1586,5 +1649,245 @@ async fn calendar_deletes_and_replies_never_replay_or_follow_redirects() {
         }
     }
     assert_eq!(requests.lock().unwrap().len(), 6);
+    server.abort();
+}
+
+fn move_body() -> MoveDocsToWikiReqBody {
+    MoveDocsToWikiReqBody {
+        obj_type: Some("docx".into()),
+        obj_token: Some("obj".into()),
+        apply: Some(false),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn wiki_deletions_preserve_the_selected_target_and_never_poll() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({"node":{"space_id":"sp/文","node_type":"shortcut","node_token":"link/%","obj_token":"source","obj_type":"docx"}})),
+        success(json!({"task_id":"job/part"})),
+        success(json!({"task_id":""})),
+        success(json!({})),
+        success(json!({"task_id":"remove"})),
+        http_response(200,r#"{"code":0}"#),
+        success(json!({"task_id":"  "})),
+    ]).await;
+    let client = client_for(addr);
+    let wiki = client.wiki_v2();
+    let option = user();
+    let mut node = wiki
+        .space
+        .node_by_token("link", &option)
+        .await
+        .unwrap()
+        .data
+        .unwrap()
+        .node
+        .unwrap();
+    let children = DeleteChildren::Promote;
+    assert!(DeleteNodeQuery::from_node("sp/文", &node, "docx", children).is_err());
+    assert!(DeleteNodeQuery::from_node("other", &node, "wiki", children).is_err());
+    let query = DeleteNodeQuery::from_node("sp/文", &node, "wiki", children).unwrap();
+    let deletion = wiki
+        .node
+        .delete_with_options(&query, &option)
+        .await
+        .unwrap();
+    assert_eq!(deletion.task_id(), Some("job/part"));
+    assert!(!format!("{deletion:?}").contains("job/part"));
+    node.node_type = Some("origin".into());
+    assert!(DeleteNodeQuery::from_node("sp/文", &node, "sheet", children).is_err());
+    let document =
+        DeleteNodeQuery::from_node("sp/文", &node, "docx", DeleteChildren::Cascade).unwrap();
+    let deletion = wiki
+        .node
+        .delete_with_options(&document, &tenant())
+        .await
+        .unwrap();
+    assert!(deletion.task_id().is_none());
+    let legacy = wiki.node.delete("sp/文", "node/%", &option).await.unwrap();
+    assert!(legacy.success());
+    assert_eq!(
+        wiki.space
+            .delete("sp/文", &tenant())
+            .await
+            .unwrap()
+            .task_id(),
+        Some("remove")
+    );
+    assert!(
+        wiki.space
+            .delete("empty", &option)
+            .await
+            .unwrap()
+            .task_id()
+            .is_none()
+    );
+    assert!(wiki.space.delete("invalid", &option).await.is_err());
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 7);
+    check(
+        &requests[0],
+        "GET /open-apis/wiki/v2/spaces/node_by_token?token=link",
+        "user",
+        None,
+    );
+    check(
+        &requests[1],
+        "DELETE /open-apis/wiki/v2/spaces/sp%2F%E6%96%87/nodes/link%2F%25",
+        "user",
+        Some(json!({"obj_type":"wiki","include_children":false})),
+    );
+    check(
+        &requests[2],
+        "DELETE /open-apis/wiki/v2/spaces/sp%2F%E6%96%87/nodes/source",
+        "tenant",
+        Some(json!({"obj_type":"docx","include_children":true})),
+    );
+    check(
+        &requests[3],
+        "DELETE /open-apis/wiki/v2/spaces/sp%2F%E6%96%87/nodes/node%2F%25",
+        "user",
+        None,
+    );
+    check(
+        &requests[4],
+        "DELETE /open-apis/wiki/v2/spaces/sp%2F%E6%96%87",
+        "tenant",
+        None,
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn wiki_invalid_targets_and_task_ids_stop_before_token_lookup() {
+    let (addr, server, requests) = mock_server_with_requests(vec![success(json!({}))]).await;
+    let client = client_for(addr);
+    let wiki = client.wiki_v2();
+    let option = RequestOption::default();
+    for id in ["", " ", ".", ".."] {
+        let query = DeleteNodeQuery::new("space", id, DeleteChildren::Cascade);
+        for err in [
+            wiki.node
+                .delete_with_options(&query, &option)
+                .await
+                .unwrap_err(),
+            wiki.space.delete(id, &option).await.unwrap_err(),
+            wiki.node.delete(id, "node", &option).await.unwrap_err(),
+            wiki.node
+                .move_docs_to_wiki(id, &move_body(), &option)
+                .await
+                .unwrap_err(),
+            wiki.task.get(id, "move", &option).await.unwrap_err(),
+            wiki.task.get_delete_space(id, &option).await.unwrap_err(),
+            wiki.task
+                .get_move_docs_to_wiki(id, &option)
+                .await
+                .unwrap_err(),
+        ] {
+            assert!(matches!(err, LarkError::IllegalParam(_)));
+        }
+    }
+    let mut node = Node::default();
+    node.space_id = Some("space".into());
+    assert!(DeleteNodeQuery::from_node("space", &node, "wiki", DeleteChildren::Promote).is_err());
+    for body in [
+        MoveDocsToWikiReqBody {
+            obj_type: None,
+            ..move_body()
+        },
+        MoveDocsToWikiReqBody {
+            obj_token: None,
+            ..move_body()
+        },
+        MoveDocsToWikiReqBody {
+            parent_wiki_token: Some(" ".into()),
+            ..move_body()
+        },
+    ] {
+        assert!(matches!(
+            wiki.node.move_docs_to_wiki("space", &body, &option).await,
+            Err(LarkError::IllegalParam(_))
+        ));
+    }
+    assert!(matches!(
+        wiki.task.get("task", " ", &option).await,
+        Err(LarkError::IllegalParam(_))
+    ));
+    assert!(requests.lock().unwrap().is_empty());
+    server.abort();
+}
+
+#[tokio::test]
+async fn wiki_document_move_distinguishes_completion_approval_and_queued_work() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({"wiki_token":"done","applied":false})),
+        success(json!({"applied":true,"task_id":""})),
+        success(json!({"task_id":"job/part"})),
+        success(json!({"applied":false,"wiki_token":"","task_id":""})),
+        http_response(200, r#"{"code":0}"#),
+    ])
+    .await;
+    let client = client_for(addr);
+    let nodes = client.wiki_v2().node;
+    let mut body = move_body();
+    body.parent_wiki_token = Some("folder".into());
+    let done = nodes
+        .move_docs_to_wiki("space/%", &body, &user())
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    assert!(matches!(
+        done.outcome(),
+        Some(WikiMoveOutcome::Completed("done"))
+    ));
+    body.apply = Some(true);
+    let approval = nodes
+        .move_docs_to_wiki("space", &body, &tenant())
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    assert!(matches!(
+        approval.outcome(),
+        Some(WikiMoveOutcome::ApprovalRequested)
+    ));
+    let queued = nodes
+        .move_docs_to_wiki("space", &move_body(), &user())
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    assert!(matches!(
+        queued.outcome(),
+        Some(WikiMoveOutcome::Queued("job/part"))
+    ));
+    for _ in 0..2 {
+        assert!(
+            nodes
+                .move_docs_to_wiki("space", &body, &user())
+                .await
+                .is_err()
+        );
+    }
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 5);
+    check(
+        &requests[0],
+        "POST /open-apis/wiki/v2/spaces/space%2F%25/nodes/move_docs_to_wiki",
+        "user",
+        Some(
+            json!({"obj_type":"docx","obj_token":"obj","parent_wiki_token":"folder","apply":false}),
+        ),
+    );
+    check(
+        &requests[1],
+        "POST /open-apis/wiki/v2/spaces/space/nodes/move_docs_to_wiki",
+        "tenant",
+        Some(
+            json!({"obj_type":"docx","obj_token":"obj","parent_wiki_token":"folder","apply":true}),
+        ),
+    );
     server.abort();
 }

@@ -101,6 +101,9 @@ examples, features, and coverage.
   artifacts and downloading the selected file version.
 - [Drive token lookup](drive-token-lookup.md) covers underlying object metadata
   resolution without implicit download or export.
+- [Wiki deletion](drive-files.md#deleting-wiki-nodes-and-spaces) and
+  [moving documents into Wiki](drive-files.md#moving-drive-documents-into-wiki)
+  cover explicit deletion targets, subtree handling and task results.
 - [Moving from Wiki to Drive](drive-files.md#moving-from-wiki-to-drive) covers
   root folder lookup, destination selection and asynchronous move results.
 - [File downloads](file-downloads.md) covers VC exports, ACS photos and
