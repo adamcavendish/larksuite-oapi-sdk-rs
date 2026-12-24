@@ -72,6 +72,21 @@ pub enum LarkError {
     #[error("registration error: {0}")]
     Registration(String),
 
+    /// Registration was rejected, expired or returned an inconsistent response.
+    #[error(
+        "app registration failed ({reason:?}, HTTP {status:?}, code {code:?}, log ID {log_id:?})"
+    )]
+    RegistrationFailed {
+        /// Classification independent of platform message text.
+        reason: crate::registration::RegistrationFailure,
+        /// HTTP status, absent when the local registration deadline expires.
+        status: Option<u16>,
+        /// Nonzero platform code, when supplied.
+        code: Option<i64>,
+        /// Platform diagnostic ID, when supplied.
+        log_id: Option<String>,
+    },
+
     /// LarkClient assertion (JWT bearer) error.
     #[error("client assertion error: {0}")]
     ClientAssertion(String),

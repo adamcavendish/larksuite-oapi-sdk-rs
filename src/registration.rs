@@ -5,10 +5,14 @@
 //! having the user scan a QR code.
 
 use std::io::Write as _;
+use std::time::Duration;
 
 use base64::Engine as _;
+use http::StatusCode;
 use serde::{Deserialize, Serialize};
+use tokio::time::{Instant, sleep, timeout_at};
 
+use crate::constants::ERR_CODE_DEVICE_AUTHORIZATION_PENDING;
 use crate::dpop::DPoPKey;
 use crate::error::LarkError;
 
@@ -148,14 +152,41 @@ impl std::fmt::Display for RegisterAppError {
 
 impl std::error::Error for RegisterAppError {}
 
+/// Reason for [LarkError::RegistrationFailed]. No server text or credentials are retained.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RegistrationFailure {
+    /// The user or platform explicitly denied authorization.
+    Denied,
+    /// The server expired the device grant or the local polling deadline elapsed.
+    Expired,
+    /// The HTTP, platform or OAuth response did not authorize this operation.
+    Rejected,
+    /// The server returned malformed or unusable registration data.
+    InvalidResponse,
+    /// The credentials identify a different platform from the issuing endpoint.
+    BrandMismatch,
+}
+
 #[derive(Deserialize)]
 struct BeginResponse {
     device_code: String,
     verification_uri_complete: String,
     #[serde(default)]
     interval: u64,
-    #[serde(default)]
-    expire_in: u64,
+    expire_in: Option<i64>,
+    expires_in: Option<i64>,
+}
+
+impl BeginResponse {
+    fn lifetime(&self) -> u64 {
+        [self.expire_in, self.expires_in]
+            .into_iter()
+            .flatten()
+            .find(|&n| n > 0)
+            .and_then(|n| u64::try_from(n).ok())
+            .unwrap_or(DEFAULT_EXPIRE_IN_SECS)
+    }
 }
 
 #[derive(Deserialize)]
@@ -166,10 +197,6 @@ struct PollResponse {
     client_secret: String,
     #[serde(default)]
     user_info: Option<PollUserInfo>,
-    #[serde(default)]
-    error: String,
-    #[serde(default)]
-    error_description: String,
 }
 
 #[derive(Deserialize)]
@@ -188,11 +215,105 @@ fn normalize_interval(interval: u64) -> u64 {
     }
 }
 
-fn normalize_expire_in(expire_in: u64) -> u64 {
-    if expire_in == 0 {
-        DEFAULT_EXPIRE_IN_SECS
-    } else {
-        expire_in
+// Decode the envelope before the credentials. Invalid success fields must
+// never obscure a rejection or cause its message to appear in diagnostics.
+#[derive(Deserialize)]
+struct Envelope {
+    #[serde(default)]
+    code: i64,
+    error: Option<serde_json::Value>,
+    log_id: Option<serde_json::Value>,
+}
+
+struct RegistrationReply {
+    status: StatusCode,
+    code: Option<i64>,
+    log_id: Option<String>,
+    body: bytes::Bytes,
+}
+
+enum PollDisposition {
+    Ready,
+    Pending,
+    SlowDown,
+}
+
+impl RegistrationReply {
+    fn failure(&self, reason: RegistrationFailure) -> LarkError {
+        LarkError::RegistrationFailed {
+            reason,
+            status: Some(self.status.as_u16()),
+            code: self.code,
+            log_id: self.log_id.clone(),
+        }
+    }
+
+    fn decode<T: serde::de::DeserializeOwned>(&self) -> Result<T, LarkError> {
+        serde_json::from_slice(&self.body)
+            .map_err(|_| self.failure(RegistrationFailure::InvalidResponse))
+    }
+
+    fn check(&mut self, polling: bool) -> Result<PollDisposition, LarkError> {
+        // Serde also accepts positional arrays for structs. Accounts requires an object.
+        let malformed = || {
+            self.failure(if self.status.is_success() {
+                RegistrationFailure::InvalidResponse
+            } else {
+                RegistrationFailure::Rejected
+            })
+        };
+        if !self.body.trim_ascii_start().starts_with(b"{") {
+            return Err(malformed());
+        }
+        let envelope: Envelope = serde_json::from_slice(&self.body).map_err(|_| malformed())?;
+        let error = envelope.error.as_ref();
+        self.code = (envelope.code != 0).then_some(envelope.code);
+        if self.log_id.is_none() {
+            self.log_id = [
+                envelope.log_id.as_ref(),
+                error.and_then(|e| e.get("log_id")),
+            ]
+            .into_iter()
+            .flatten()
+            .filter_map(|id| id.as_str())
+            .find(|id| !id.trim().is_empty())
+            .map(str::to_owned);
+        }
+        let oauth = match error {
+            None => "",
+            Some(serde_json::Value::String(value)) => value.as_str(),
+            Some(_) => return Err(self.failure(RegistrationFailure::Rejected)),
+        };
+        // Accounts can report pending and slow_down as HTTP 400 with code
+        // 20094. Never allow either hint to override an unrelated denial.
+        if polling
+            && (self.status.is_success() || self.status == StatusCode::BAD_REQUEST)
+            && matches!(
+                self.code,
+                None | Some(ERR_CODE_DEVICE_AUTHORIZATION_PENDING)
+            )
+        {
+            match oauth {
+                "authorization_pending" => return Ok(PollDisposition::Pending),
+                "slow_down" => return Ok(PollDisposition::SlowDown),
+                _ => {}
+            }
+        }
+        match oauth {
+            "" if self.status.is_success() && self.code.is_none() => Ok(PollDisposition::Ready),
+            "access_denied" => Err(self.failure(RegistrationFailure::Denied)),
+            "expired_token" | "invalid_grant" => Err(self.failure(RegistrationFailure::Expired)),
+            _ => Err(self.failure(RegistrationFailure::Rejected)),
+        }
+    }
+}
+
+fn registration_expired() -> LarkError {
+    LarkError::RegistrationFailed {
+        reason: RegistrationFailure::Expired,
+        status: None,
+        code: None,
+        log_id: None,
     }
 }
 
@@ -304,13 +425,13 @@ fn build_qr_code_url(raw_url: &str, opts: &Options) -> Result<String, LarkError>
     Ok(parsed.to_string())
 }
 
-async fn do_registration_request_with_dpop<T: for<'de> Deserialize<'de>>(
+async fn do_registration_request_with_dpop(
     client: &aioduct::TokioClient,
     domain: &str,
     form: &[(&str, &str)],
     dpop: Option<&DPoPKey>,
     resolver: Option<&std::sync::Arc<dyn crate::PlatformUrlResolver>>,
-) -> Result<T, LarkError> {
+) -> Result<RegistrationReply, LarkError> {
     let url = crate::url_resolver::resolve(resolver, &build_endpoint_url(domain))?;
     let body: String = url::form_urlencoded::Serializer::new(String::new())
         .extend_pairs(form)
@@ -345,17 +466,23 @@ async fn do_registration_request_with_dpop<T: for<'de> Deserialize<'de>>(
             "registration redirect refused".into(),
         ));
     }
-    let raw_body = resp
+    let status = resp.status();
+    let log_id = crate::resp::diagnostic_header_id(resp.headers()).map(str::to_owned);
+    let body = resp
         .bytes()
         .await
-        .map_err(|e| LarkError::Registration(format!("read response body failed: {e}")))?;
-    if raw_body.iter().all(|b| b.is_ascii_whitespace()) {
-        return Err(LarkError::Registration(
-            "register app error: invalid_response: empty response body".into(),
-        ));
-    }
-    serde_json::from_slice(&raw_body)
-        .map_err(|e| LarkError::Registration(format!("registration: decode response failed: {e}")))
+        .map_err(|_| LarkError::RegistrationFailed {
+            reason: RegistrationFailure::InvalidResponse,
+            status: Some(status.as_u16()),
+            code: None,
+            log_id: log_id.clone(),
+        })?;
+    Ok(RegistrationReply {
+        status,
+        code: None,
+        log_id,
+        body,
+    })
 }
 
 fn chrono_like_now() -> i64 {
@@ -365,10 +492,16 @@ fn chrono_like_now() -> i64 {
         .unwrap_or_default()
 }
 
+/// Begin app registration and poll for a client ID and secret.
+///
+/// The QR callback receives the lifetime in seconds. One deadline covers
+/// all polls, including waits and a possible switch to Lark. Terminal
+/// replies return [LarkError::RegistrationFailed] without further polling.
 pub async fn register_app(opts: Options) -> Result<RegisterAppResult, LarkError> {
     register_app_with_dpop(opts, None).await
 }
 
+/// Run [register_app] with an optional DPoP key for each poll.
 pub async fn register_app_with_dpop(
     opts: Options,
     dpop_key: Option<DPoPKey>,
@@ -412,7 +545,7 @@ pub async fn register_app_with_url_resolver(
             .build()?
     };
 
-    let begin: BeginResponse = do_registration_request_with_dpop(
+    let mut reply = do_registration_request_with_dpop(
         &client,
         &domain,
         &[
@@ -426,55 +559,65 @@ pub async fn register_app_with_url_resolver(
     )
     .await?;
 
-    if begin.device_code.is_empty() {
-        return Err(LarkError::Registration(
-            "register app error: invalid_response: device_code is empty".into(),
-        ));
-    }
-    if begin.verification_uri_complete.is_empty() {
-        return Err(LarkError::Registration(
-            "register app error: invalid_response: verification_uri_complete is empty".into(),
-        ));
+    reply.check(false)?;
+    let begin: BeginResponse = reply.decode()?;
+    if begin.device_code.trim().is_empty() || begin.verification_uri_complete.trim().is_empty() {
+        return Err(reply.failure(RegistrationFailure::InvalidResponse));
     }
 
+    let expire_in = begin.lifetime();
+    let deadline = Instant::now()
+        .checked_add(Duration::from_secs(expire_in))
+        .ok_or_else(|| reply.failure(RegistrationFailure::InvalidResponse))?;
+    drop(reply);
     let qr_url = build_qr_code_url(&begin.verification_uri_complete, &opts)?;
-    let expire_in = normalize_expire_in(begin.expire_in);
     (opts.on_qr_code)(&QRCodeInfo {
         url: qr_url,
         expire_in,
     });
 
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(expire_in);
-    let mut current_domain = domain;
+    let poll_form = [
+        ("action", "poll"),
+        ("device_code", begin.device_code.as_str()),
+    ];
+    let mut current_domain = domain.as_str();
     let mut interval = normalize_interval(begin.interval);
     let mut switched_domain = false;
     let mut wait_before_poll = false;
 
     loop {
         if wait_before_poll {
-            if tokio::time::Instant::now() >= deadline {
-                return Err(LarkError::Registration(
-                    "register app error: expired_token: registration expired".into(),
-                ));
-            }
-            tokio::time::sleep(std::time::Duration::from_secs(interval)).await;
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            sleep(Duration::from_secs(interval).min(remaining)).await;
+        }
+        if Instant::now() >= deadline {
+            return Err(registration_expired());
         }
         wait_before_poll = true;
 
-        let resp: PollResponse = do_registration_request_with_dpop(
+        let request = do_registration_request_with_dpop(
             &client,
-            &current_domain,
-            &[("action", "poll"), ("device_code", &begin.device_code)],
+            current_domain,
+            &poll_form,
             dpop_key.as_ref(),
             resolver.as_ref(),
-        )
-        .await?;
+        );
+        let mut reply = timeout_at(deadline, request)
+            .await
+            .map_err(|_| registration_expired())??;
+        if Instant::now() >= deadline {
+            return Err(registration_expired());
+        }
+        let disposition = reply.check(true)?;
+        let resp: PollResponse = reply.decode()?;
 
-        if let Some(ref ui) = resp.user_info
-            && ui.tenant_brand == "lark"
-            && !switched_domain
-        {
-            current_domain = lark_domain.clone();
+        let brand = resp
+            .user_info
+            .as_ref()
+            .map(|ui| ui.tenant_brand.trim())
+            .unwrap_or_default();
+        if !switched_domain && brand.eq_ignore_ascii_case("lark") {
+            current_domain = &lark_domain;
             switched_domain = true;
             if let Some(ref cb) = opts.on_status_change {
                 cb(&StatusChangeInfo {
@@ -486,48 +629,35 @@ pub async fn register_app_with_url_resolver(
             continue;
         }
 
-        if !resp.client_id.is_empty() && !resp.client_secret.is_empty() {
-            return Ok(RegisterAppResult {
-                client_id: resp.client_id,
-                client_secret: resp.client_secret,
-                user_info: resp.user_info.map(|ui| UserInfo {
-                    open_id: ui.open_id,
-                    tenant_brand: ui.tenant_brand,
-                }),
+        let status = match disposition {
+            PollDisposition::Pending => STATUS_POLLING,
+            PollDisposition::SlowDown => {
+                interval = interval.saturating_add(5);
+                STATUS_SLOW_DOWN
+            }
+            PollDisposition::Ready => {
+                if resp.client_id.trim().is_empty() || resp.client_secret.trim().is_empty() {
+                    continue;
+                }
+                let expected = if switched_domain { "lark" } else { "feishu" };
+                if !brand.is_empty() && !brand.eq_ignore_ascii_case(expected) {
+                    return Err(reply.failure(RegistrationFailure::BrandMismatch));
+                }
+                return Ok(RegisterAppResult {
+                    client_id: resp.client_id,
+                    client_secret: resp.client_secret,
+                    user_info: resp.user_info.map(|ui| UserInfo {
+                        open_id: ui.open_id,
+                        tenant_brand: ui.tenant_brand,
+                    }),
+                });
+            }
+        };
+        if let Some(ref cb) = opts.on_status_change {
+            cb(&StatusChangeInfo {
+                status: status.into(),
+                interval,
             });
-        }
-
-        match resp.error.as_str() {
-            "authorization_pending" => {
-                if let Some(ref cb) = opts.on_status_change {
-                    cb(&StatusChangeInfo {
-                        status: STATUS_POLLING.into(),
-                        interval,
-                    });
-                }
-            }
-            "" => {}
-            "slow_down" => {
-                interval += 5;
-                if let Some(ref cb) = opts.on_status_change {
-                    cb(&StatusChangeInfo {
-                        status: STATUS_SLOW_DOWN.into(),
-                        interval,
-                    });
-                }
-            }
-            "access_denied" | "expired_token" => {
-                return Err(LarkError::Registration(format!(
-                    "register app error: {}: {}",
-                    resp.error, resp.error_description
-                )));
-            }
-            _ => {
-                return Err(LarkError::Registration(format!(
-                    "register app error: {}: {}",
-                    resp.error, resp.error_description
-                )));
-            }
         }
     }
 }
@@ -536,6 +666,15 @@ pub async fn register_app_with_url_resolver(
 mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn registration_failure_preserves_distinct_reasons() {
+        fn check_value<T: Clone + Eq + std::fmt::Debug>(original: T, other: T) {
+            assert_eq!(original.clone(), original);
+            assert_ne!(original, other);
+        }
+        check_value(RegistrationFailure::Denied, RegistrationFailure::Expired);
+    }
 
     async fn mock_server_with_requests(
         responses: Vec<String>,

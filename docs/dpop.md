@@ -84,6 +84,10 @@ URL resolver, registration resolves each platform request before any polling
 proof is generated and rejects redirects so a proof or device-code form is not
 replayed to another endpoint.
 
+All three entry points use the same [registration checks and deadline](api-errors.md#app-registration).
+A pending response may trigger a switch to Lark. The next poll uses a fresh
+proof for the resolved URL and the remaining time on the original device code.
+
 Registration and resource requests carrying a DPoP proof use the no-redirect
 client when a trusted URL resolver is configured. Accounts user refresh and
 heartbeat always reject redirects. Keep resolver destinations under
