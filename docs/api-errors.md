@@ -28,6 +28,45 @@ body is empty or non-JSON. On a successful HTTP response with no business error,
 invalid response data normally returns `LarkError::Json`. Sensitive requests
 use the error handling described below.
 
+## App registration
+
+The [app registration example](../examples/app_registration.rs) waits for a
+client ID and secret. A rejected begin response never reaches the QR callback.
+During polling, the SDK checks for rejection before switching platforms or
+returning credentials. A successful response must have a 2xx HTTP status, an
+absent or zero platform code, no OAuth error and both credentials. A final
+tenant brand, when present, must agree with the issuing platform.
+
+Match `LarkError::RegistrationFailed` to inspect `reason`, the HTTP `status`,
+the nonzero platform `code` and the available `log_id`. Server messages and
+response bodies are omitted. The SDK still uses `LarkError::Registration`
+for local setup and request failures. Callers that exhaustively match
+`LarkError` need an arm for the new variant.
+
+```rust
+use larksuite_oapi_sdk_rs::{LarkError, registration::RegistrationFailure};
+
+fn registration_advice(error: &LarkError) -> &'static str {
+    match error {
+        LarkError::RegistrationFailed { reason: RegistrationFailure::Denied, .. } =>
+            "Registration was denied. Stop polling.",
+        LarkError::RegistrationFailed { reason: RegistrationFailure::Expired, .. } =>
+            "Start a new registration to get a fresh verification link.",
+        LarkError::RegistrationFailed { reason: RegistrationFailure::BrandMismatch, .. } =>
+            "Check the issuing platform before registering again.",
+        _ => "Check the available diagnostics before trying again.",
+    }
+}
+```
+
+The QR callback receives the first positive lifetime in seconds from
+`expire_in` or the legacy `expires_in`, defaulting to 600 seconds.
+The first poll is immediate. An `authorization_pending` reply keeps polling,
+and `slow_down` adds five seconds to the interval. Neither can supply final
+credentials. A switch to Lark triggers one immediate poll. All waits, requests
+and response reads share the original deadline. Local expiry has no HTTP
+status, platform code or log ID.
+
 ## Sensitive requests
 
 HTTP debug logs omit request and response bodies for user approval submissions,

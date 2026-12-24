@@ -1,9 +1,15 @@
 mod common;
 
 use base64::Engine;
-use common::{http_response, http_response_with_headers, mock_server_with_requests};
+use common::{
+    http_response, http_response_with_headers, mock_server_with_gated_body,
+    mock_server_with_requests,
+};
 use larksuite_oapi_sdk_rs::cache::LocalCache;
 use larksuite_oapi_sdk_rs::dpop::{DPoPBinding, DPoPKey, DPoPMode};
+use larksuite_oapi_sdk_rs::registration::{
+    Options, RegistrationFailure, register_app, register_app_with_url_resolver,
+};
 use larksuite_oapi_sdk_rs::token::{ClientAssertionProvider, Token, TokenManager};
 use larksuite_oapi_sdk_rs::{AccessTokenType, ApiReq, LarkClient, LarkError, RequestOption};
 use std::sync::{Arc, Mutex};
@@ -265,7 +271,6 @@ async fn redirects_strip_credentials_and_dpop_proofs_are_not_replayed() {
 
 #[tokio::test]
 async fn registration_resolves_begin_poll_and_brand_switch_without_rewriting_qr_link() {
-    use larksuite_oapi_sdk_rs::registration::{Options, register_app_with_url_resolver};
     let (addr, server, requests) = mock_server_with_requests(vec![
         http_response(200, r#"{"device_code":"device","verification_uri_complete":"https://verify.example/scan?code=keep","interval":1,"expire_in":60}"#),
         http_response(200, r#"{"user_info":{"open_id":"user","tenant_brand":"lark"}}"#),
@@ -392,7 +397,6 @@ async fn device_authorization_resolves_absolute_platform_url_and_keeps_verificat
 
 #[tokio::test]
 async fn registration_rejects_redirect_before_parsing_success_shaped_body() {
-    use larksuite_oapi_sdk_rs::registration::{Options, register_app_with_url_resolver};
     let (addr, server, requests) = mock_server_with_requests(vec![http_response_with_headers(302,
         "Location: https://other.example/registration\r\n",
         r#"{"device_code":"device","verification_uri_complete":"https://verify.example/scan","interval":1,"expire_in":60}"#)]).await;
@@ -420,5 +424,330 @@ async fn registration_rejects_redirect_before_parsing_success_shaped_body() {
         matches!(err, LarkError::Registration(ref message) if message == "registration redirect refused")
     );
     assert_eq!(requests.lock().unwrap().len(), 1);
+    server.abort();
+}
+
+fn registration_options(addr: std::net::SocketAddr) -> Options {
+    Options {
+        source: String::new(),
+        domain: format!("http://{addr}"),
+        lark_domain: format!("http://{addr}/lark"),
+        app_preset: None,
+        addons: None,
+        create_only: false,
+        app_id: String::new(),
+        on_qr_code: Box::new(|_| {}),
+        on_status_change: None,
+    }
+}
+
+fn begin_registration(fields: &str) -> String {
+    http_response(
+        200,
+        &format!(
+            r#"{{"device_code":"private-device","verification_uri_complete":"https://verify.example/scan",{fields}}}"#
+        ),
+    )
+}
+
+#[tokio::test]
+async fn registration_validates_begin_before_showing_the_qr_code() {
+    for (status, fields, code) in [
+        (403, r#""code":0"#, None),
+        (200, r#""code":21001"#, Some(21001)),
+        (200, r#""error":"access_denied""#, None),
+        (200, r#""error":"authorization_pending""#, None),
+        (200, r#""code":null"#, None),
+        (200, r#""expire_in":18446744073709551615"#, None),
+    ] {
+        let body = format!(
+            r#"{{"device_code":"private-device","verification_uri_complete":"https://verify.example/","msg":"private-msg",{fields}}}"#
+        );
+        let (addr, server, requests) = mock_server_with_requests(vec![http_response_with_headers(
+            status,
+            "X-Tt-Logid: begin-id\r\n",
+            &body,
+        )])
+        .await;
+        let mut opts = registration_options(addr);
+        opts.on_qr_code = Box::new(|_| panic!("unexpected verification callback"));
+        let err = register_app(opts).await.unwrap_err();
+        assert!(!format!("{err:?} {err}").contains("private-"));
+        let LarkError::RegistrationFailed {
+            status: actual,
+            code: actual_code,
+            log_id,
+            ..
+        } = err
+        else {
+            panic!("expected registration failure");
+        };
+        assert_eq!(actual, Some(status));
+        assert_eq!(actual_code, code);
+        assert_eq!(log_id.as_deref(), Some("begin-id"));
+        assert_eq!(requests.lock().unwrap().len(), 1);
+        server.abort();
+    }
+}
+
+#[tokio::test]
+async fn registration_rejects_terminal_polls_before_switching_or_returning_credentials() {
+    use RegistrationFailure::{Denied, Expired, InvalidResponse, Rejected};
+    for (status, fields, reason, code) in [
+        (403, r#""code":0"#, Rejected, None),
+        (401, r#""error":"authorization_pending""#, Rejected, None),
+        (500, r#""code":0"#, Rejected, None),
+        (200, r#""code":21001"#, Rejected, Some(21001)),
+        (
+            400,
+            r#""code":21001,"error":"authorization_pending""#,
+            Rejected,
+            Some(21001),
+        ),
+        (
+            400,
+            r#""code":20096,"error":"access_denied""#,
+            Denied,
+            Some(20096),
+        ),
+        (200, r#""error":"expired_token""#, Expired, None),
+        (400, r#""error":"invalid_grant""#, Expired, None),
+        (200, r#""error":"private-unknown""#, Rejected, None),
+        (200, r#""code":null"#, InvalidResponse, None),
+        (
+            200,
+            r#""code":21001,"error":{"message":"private-error"}"#,
+            Rejected,
+            Some(21001),
+        ),
+    ] {
+        let body = format!(
+            r#"{{"client_id":"private-app","client_secret":"private-secret","user_info":{{"tenant_brand":"lark"}},"error_description":"private-detail",{fields}}}"#
+        );
+        let (addr, server, requests) = mock_server_with_requests(vec![
+            begin_registration(r#""expire_in":10"#),
+            http_response_with_headers(status, "X-Request-Id: poll-id\r\n", &body),
+        ])
+        .await;
+        let mut opts = registration_options(addr);
+        opts.on_status_change = Some(Box::new(|_| panic!("unexpected status callback")));
+        let err = register_app(opts).await.unwrap_err();
+        assert!(!format!("{err:?} {err}").contains("private-"));
+        let LarkError::RegistrationFailed {
+            reason: actual,
+            status: actual_status,
+            code: actual_code,
+            log_id,
+        } = err
+        else {
+            panic!("expected registration failure");
+        };
+        assert_eq!(actual, reason);
+        assert_eq!(actual_status, Some(status));
+        assert_eq!(actual_code, code);
+        assert_eq!(log_id.as_deref(), Some("poll-id"));
+        assert_eq!(requests.lock().unwrap().len(), 2);
+        server.abort();
+    }
+}
+
+#[tokio::test]
+async fn registration_preserves_diagnostics_without_echoing_bad_response_fields() {
+    for (status, body, code, diagnostic) in [
+        (403, "private-html", None, None),
+        (
+            200,
+            r#"{"code":21001,"error":{"log_id":"safe-id"},"client_id":{}}"#,
+            Some(21001),
+            Some("safe-id"),
+        ),
+        (
+            200,
+            r#"{"client_secret":{"key":"private-secret"}}"#,
+            None,
+            None,
+        ),
+        (200, r#"{"code":0,"user_info":"private-user"}"#, None, None),
+        (200, r#"["private-id","private-secret"]"#, None, None),
+    ] {
+        let (addr, server, requests) = mock_server_with_requests(vec![
+            begin_registration(r#""expire_in":10"#),
+            http_response(status, body),
+        ])
+        .await;
+        let err = register_app(registration_options(addr)).await.unwrap_err();
+        assert!(!format!("{err:?} {err}").contains("private-"));
+        let LarkError::RegistrationFailed {
+            status: actual,
+            code: actual_code,
+            log_id,
+            ..
+        } = err
+        else {
+            panic!("expected registration failure");
+        };
+        assert_eq!(actual, Some(status));
+        assert_eq!(actual_code, code);
+        assert_eq!(log_id.as_deref(), diagnostic);
+        assert_eq!(requests.lock().unwrap().len(), 2);
+        server.abort();
+    }
+}
+
+#[tokio::test]
+async fn registration_switches_once_on_pending_and_checks_the_issuing_brand() {
+    for (brand, accepted) in [("feishu", false), ("lark", true), ("", true)] {
+        let (addr, server, requests) = mock_server_with_requests(vec![
+            begin_registration(r#""expire_in":3,"interval":10"#),
+            http_response(400, r#"{"error":"authorization_pending","code":20094,"user_info":{"tenant_brand":"lark"}}"#),
+            http_response(201, &format!(
+                r#"{{"code":0,"client_id":"registered","client_secret":"fixture","user_info":{{"tenant_brand":"{brand}"}}}}"#
+            )),
+        ]).await;
+        let statuses = Arc::new(Mutex::new(Vec::new()));
+        let record = Arc::clone(&statuses);
+        let mut opts = registration_options(addr);
+        opts.on_status_change = Some(Box::new(move |info| {
+            record.lock().unwrap().push(info.status.clone())
+        }));
+        let result = register_app(opts).await;
+        if accepted {
+            assert_eq!(result.unwrap().client_id, "registered");
+        } else {
+            assert!(matches!(
+                result,
+                Err(LarkError::RegistrationFailed {
+                    reason: RegistrationFailure::BrandMismatch,
+                    ..
+                })
+            ));
+        }
+        assert_eq!(*statuses.lock().unwrap(), ["domain_switched"]);
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 3);
+        assert!(requests[0].starts_with("POST /oauth/v1/app/registration "));
+        assert_eq!(
+            requests[0].split_once("\r\n\r\n").unwrap().1,
+            "action=begin&archetype=PersonalAgent&auth_method=client_secret&request_user_info=open_id"
+        );
+        assert!(requests[1].starts_with("POST /oauth/v1/app/registration "));
+        assert!(requests[2].starts_with("POST /lark/oauth/v1/app/registration "));
+        for request in &requests[1..] {
+            assert_eq!(
+                request.split_once("\r\n\r\n").unwrap().1,
+                "action=poll&device_code=private-device"
+            );
+        }
+        server.abort();
+    }
+}
+
+#[tokio::test]
+async fn registration_reports_the_effective_lifetime() {
+    for (fields, expected) in [
+        (r#""expire_in":0,"expires_in":7"#, 7),
+        (r#""expire_in":-1,"expires_in":9"#, 9),
+        (r#""interval":1"#, 600),
+        (r#""expire_in":8,"expires_in":7"#, 8),
+        (r#""expires_in":9"#, 9),
+        (r#""expires_in":0"#, 600),
+    ] {
+        let (addr, server, requests) = mock_server_with_requests(vec![
+            begin_registration(fields),
+            http_response(200, r#"{"client_id":"app","client_secret":"secret"}"#),
+        ])
+        .await;
+        let mut opts = registration_options(addr);
+        opts.on_qr_code = Box::new(move |info| assert_eq!(info.expire_in, expected));
+        let result = register_app(opts).await.unwrap();
+        assert_eq!(result.client_id, "app");
+        assert_eq!(requests.lock().unwrap().len(), 2);
+        server.abort();
+    }
+}
+
+#[tokio::test]
+async fn registration_ignores_credentials_while_authorization_is_pending() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        begin_registration(r#""expire_in":30,"interval":1"#),
+        http_response(400, r#"{"code":20094,"error":"authorization_pending","client_id":"pending","client_secret":"fixture"}"#),
+        http_response(200, r#"{"client_id":"approved","client_secret":"fixture"}"#),
+    ]).await;
+    let mut opts = registration_options(addr);
+    opts.on_status_change = Some(Box::new(|status| {
+        assert_eq!(status.status, "polling");
+        assert_eq!(status.interval, 1);
+    }));
+    let result = register_app(opts).await.unwrap();
+    assert_eq!(result.client_id, "approved");
+    assert_eq!(requests.lock().unwrap().len(), 3);
+    server.abort();
+}
+
+#[tokio::test]
+async fn registration_expires_during_slow_down_without_an_extra_poll() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        begin_registration(r#""expires_in":1,"interval":1"#),
+        http_response(
+            400,
+            r#"{"code":20094,"error":"slow_down","client_id":"pending","client_secret":"fixture"}"#,
+        ),
+        http_response(200, r#"{"client_id":"late","client_secret":"fixture"}"#),
+    ])
+    .await;
+    let mut opts = registration_options(addr);
+    let intervals = Arc::new(Mutex::new(Vec::new()));
+    let record = Arc::clone(&intervals);
+    opts.on_status_change = Some(Box::new(move |status| {
+        assert_eq!(status.status, "slow_down");
+        record.lock().unwrap().push(status.interval);
+    }));
+    let result = tokio::time::timeout(std::time::Duration::from_secs(5), register_app(opts))
+        .await
+        .expect("the registration budget must bound the six-second wait");
+    assert!(matches!(
+        result,
+        Err(LarkError::RegistrationFailed {
+            reason: RegistrationFailure::Expired,
+            status: None,
+            ..
+        })
+    ));
+    assert_eq!(*intervals.lock().unwrap(), [6]);
+    assert_eq!(requests.lock().unwrap().len(), 2);
+    server.abort();
+}
+
+#[tokio::test]
+async fn registration_deadline_bounds_the_poll_body_after_a_brand_switch() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        begin_registration(r#""expire_in":1"#),
+        http_response(200, r#"{"user_info":{"tenant_brand":"lark"}}"#),
+    ])
+    .await;
+    let (lark_addr, lark_server, lark_requests, release) = mock_server_with_gated_body(
+        200,
+        "Content-Type: application/json\r\n",
+        r#"{"client_id":"app","#,
+        vec![r#""client_secret":"late"}"#],
+    )
+    .await;
+    let mut opts = registration_options(addr);
+    opts.lark_domain = format!("http://{lark_addr}");
+    let result = tokio::time::timeout(std::time::Duration::from_secs(5), register_app(opts))
+        .await
+        .expect("the unread response body must not outlive the registration budget");
+    assert!(matches!(
+        result,
+        Err(LarkError::RegistrationFailed {
+            reason: RegistrationFailure::Expired,
+            status: None,
+            ..
+        })
+    ));
+    assert_eq!(requests.lock().unwrap().len(), 2);
+    assert_eq!(lark_requests.lock().unwrap().len(), 1);
+    drop(release);
+    lark_server.abort();
     server.abort();
 }

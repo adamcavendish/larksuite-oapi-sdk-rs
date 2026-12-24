@@ -1,25 +1,7 @@
 use larksuite_oapi_sdk_rs::registration::{
     AppAddons, AppAddonsCallbacks, AppAddonsEventItems, AppAddonsEvents, AppAddonsScopes,
-    AppPreset, Options, register_app,
+    AppPreset, Options, STATUS_DOMAIN_SWITCHED, register_app,
 };
-
-fn redact_secret(secret: &str) -> String {
-    let char_count = secret.chars().count();
-    if char_count <= 8 {
-        return format!("<redacted, {char_count} chars>");
-    }
-
-    let prefix: String = secret.chars().take(4).collect();
-    let suffix: String = secret
-        .chars()
-        .rev()
-        .take(4)
-        .collect::<String>()
-        .chars()
-        .rev()
-        .collect();
-    format!("{prefix}...{suffix} ({char_count} chars)")
-}
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -60,20 +42,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("expires in {} seconds", info.expire_in);
         }),
         on_status_change: Some(Box::new(|info| {
-            println!(
-                "registration status: {}, next poll after {} seconds",
-                info.status, info.interval
-            );
+            if info.status == STATUS_DOMAIN_SWITCHED {
+                println!("Continuing registration on Lark immediately.");
+            } else {
+                println!(
+                    "Registration {}. Poll interval is {} seconds, subject to expiry.",
+                    info.status, info.interval
+                );
+            }
         })),
     })
     .await?;
 
-    println!("App ID: {}", result.client_id);
-    println!("App Secret: {}", redact_secret(&result.client_secret));
-    println!("Store the returned client_secret securely before using the new app.");
+    // Only a successful registration reaches this point. Pass result.client_id
+    // and result.client_secret directly to your application's credential store.
+    println!("Registration approved. Store the returned credentials securely.");
     if let Some(user_info) = result.user_info {
-        println!("registered by open_id: {}", user_info.open_id);
-        println!("tenant brand: {}", user_info.tenant_brand);
+        println!("Tenant brand {}", user_info.tenant_brand);
     }
 
     Ok(())

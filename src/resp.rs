@@ -17,6 +17,17 @@ pub struct ApiResp {
     pub raw_body: Vec<u8>,
 }
 
+pub(crate) fn diagnostic_header_id(headers: &HeaderMap) -> Option<&str> {
+    [
+        HTTP_HEADER_KEY_LOG_ID,
+        HTTP_HEADER_KEY_REQUEST_ID,
+        HTTP_HEADER_REQUEST_ID,
+    ]
+    .into_iter()
+    .filter_map(|name| headers.get(name)?.to_str().ok())
+    .find(|id| !id.trim().is_empty())
+}
+
 impl ApiResp {
     fn http_status(&self) -> http::StatusCode {
         http::StatusCode::from_u16(self.status_code)
@@ -50,14 +61,7 @@ impl ApiResp {
     }
 
     pub(crate) fn diagnostic_id(&self) -> Option<&str> {
-        [
-            HTTP_HEADER_KEY_LOG_ID,
-            HTTP_HEADER_KEY_REQUEST_ID,
-            HTTP_HEADER_REQUEST_ID,
-        ]
-        .into_iter()
-        .filter_map(|name| self.header.get(name)?.to_str().ok())
-        .find(|id| !id.trim().is_empty())
+        diagnostic_header_id(&self.header)
     }
 
     pub(crate) fn invalid_sensitive_response(&self, resource: &str, reason: &str) -> LarkError {
