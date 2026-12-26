@@ -55,6 +55,15 @@ pub enum LarkError {
         log_id: Option<String>,
     },
 
+    /// A Mail body field could not be decoded as Base64URL UTF-8 text.
+    #[error("invalid Mail {field}: {reason}")]
+    MailBodyDecode {
+        /// Public field name, without its contents.
+        field: &'static str,
+        /// Encoding failure without the original bytes.
+        reason: crate::service::mail::MailBodyDecodeFailure,
+    },
+
     /// The supplied Minutes view statistics have an invalid response shape.
     #[error("invalid Minutes viewing statistics")]
     InvalidMinuteStatistics,
@@ -113,6 +122,14 @@ pub enum LarkError {
 }
 
 impl LarkError {
+    /// Inspect a Mail text decoding failure without exposing the encoded value.
+    pub fn mail_body_decode_failure(&self) -> Option<&crate::service::mail::MailBodyDecodeFailure> {
+        match self {
+            Self::MailBodyDecode { reason, .. } => Some(reason),
+            _ => None,
+        }
+    }
+
     /// Classify an IM attachment protocol or delivery failure.
     pub fn message_resource_download_failure(
         &self,

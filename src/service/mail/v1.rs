@@ -8,6 +8,19 @@ use crate::service::common::{
     EmptyResp, FromV2Response, PageQuery, RestRequest, validate_path_id, validate_user_json,
 };
 
+mod messages;
+mod search;
+
+pub use messages::{
+    BatchGetUserMailboxMessageReqBody, BatchGetUserMailboxMessageResp,
+    BatchGetUserMailboxMessageRespData, GetUserMailboxMessageQuery, ListUserMailboxMessageQuery,
+    MailBodyDecodeFailure, MailMessageFormat,
+};
+pub use search::{
+    MailSearchItem, MailSearchMeta, MailSearchPages, SearchUserMailboxQuery, SearchUserMailboxResp,
+    SearchUserMailboxRespData,
+};
+
 // ── Domain types ──
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1018,6 +1031,7 @@ pub struct Message {
     pub bcc: Vec<ResponseMailAddress>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub head_from: Option<ResponseMailAddress>,
+    /// Base64URL-encoded HTML. See [`Self::decode_body_html`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body_html: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1030,10 +1044,12 @@ pub struct Message {
     pub message_id: Option<String>,
     #[serde(default)]
     pub attachments: Vec<ResponseAttachment>,
+    /// Base64URL-encoded plain text. See [`Self::decode_body_plain_text`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body_plain_text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_id: Option<String>,
+    /// Base64URL-encoded preview. See [`Self::decode_body_preview`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body_preview: Option<String>,
     #[serde(default)]
@@ -2153,7 +2169,11 @@ pub struct BatchTrashUserMailboxThreadReqBody {
 
 // ── Response types for new resources ──
 
-impl_resp_v2!(GetUserMailboxMessageResp, GetUserMailboxMessageRespData);
+impl_resp_v2!(
+    GetUserMailboxMessageResp,
+    GetUserMailboxMessageRespData,
+    redacted
+);
 impl_resp_v2!(GetUserMailboxThreadResp, GetUserMailboxThreadRespData);
 impl_resp_v2!(ListUserMailboxThreadResp, ListUserMailboxThreadRespData);
 impl_resp_v2!(BatchModifyUserMailboxThreadResp, ());
@@ -2162,7 +2182,11 @@ impl_resp_v2!(
     GetByCardUserMailboxMessageResp,
     GetByCardUserMailboxMessageRespData
 );
-impl_resp_v2!(ListUserMailboxMessageResp, ListUserMailboxMessageRespData);
+impl_resp_v2!(
+    ListUserMailboxMessageResp,
+    ListUserMailboxMessageRespData,
+    redacted
+);
 impl_resp_v2!(SendUserMailboxMessageResp, SendUserMailboxMessageRespData);
 impl_resp_v2!(
     DownloadUrlUserMailboxMessageAttachmentResp,
@@ -2313,16 +2337,10 @@ impl UserMailboxMessageResource<'_> {
         message_id: &str,
         option: &RequestOption,
     ) -> Result<GetUserMailboxMessageResp, LarkError> {
-        let path =
-            format!("/open-apis/mail/v1/user_mailboxes/{user_mailbox_id}/messages/{message_id}");
-        RestRequest::new(
-            self.config,
-            http::Method::GET,
-            path,
-            vec![AccessTokenType::User, AccessTokenType::Tenant],
+        self.get_by_query(
+            &GetUserMailboxMessageQuery::new(user_mailbox_id, message_id),
             option,
         )
-        .send_v2_response::<GetUserMailboxMessageRespData, GetUserMailboxMessageResp>()
         .await
     }
 
@@ -2361,20 +2379,11 @@ impl UserMailboxMessageResource<'_> {
         only_unread: Option<bool>,
         option: &RequestOption,
     ) -> Result<ListUserMailboxMessageResp, LarkError> {
-        let path = format!("/open-apis/mail/v1/user_mailboxes/{user_mailbox_id}/messages");
-        RestRequest::new(
-            self.config,
-            http::Method::GET,
-            path,
-            vec![AccessTokenType::Tenant, AccessTokenType::User],
-            option,
-        )
-        .query("page_size", page_size)
-        .query("page_token", page_token)
-        .query("folder_id", folder_id)
-        .query("only_unread", only_unread)
-        .send_v2_response::<ListUserMailboxMessageRespData, ListUserMailboxMessageResp>()
-        .await
+        let query = ListUserMailboxMessageQuery::new(user_mailbox_id)
+            .page(PageQuery::from_parts(page_size, page_token))
+            .folder_id(folder_id)
+            .only_unread(only_unread);
+        self.list_by_query(&query, option).await
     }
 
     /// POST /open-apis/mail/v1/user_mailboxes/:user_mailbox_id/messages/send

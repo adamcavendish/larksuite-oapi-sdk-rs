@@ -150,6 +150,7 @@ requests connect directly. WebSocket connections use their separate connector.
 | Use OAuth-bound DPoP credentials | [DPoP](docs/dpop.md) |
 | Interpret API error diagnostics | [API errors](docs/api-errors.md) |
 | Download VC exports, ACS photos and CoreHR files | [File downloads](docs/file-downloads.md) |
+| Read, decode or search Mail messages | [Mail message reads and search](docs/mail-v1-messages.md) |
 | Read or modify Mail conversations | [Mail user-mailbox threads](docs/mail-v1-threads.md) |
 | Find and download a ready file preview | [Drive media previews](docs/drive-media-preview.md) |
 | Ask a Drive owner for view or edit access | [Requesting access](docs/drive-files.md#requesting-access) |

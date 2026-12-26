@@ -1,0 +1,134 @@
+# Read and search Mail messages
+
+Use `client.mail().user_mailbox_message` for individual messages. For
+conversations, see [mailbox threads](mail-v1-threads.md).
+
+Listing, getting and batch reading accept user or tenant tokens. Supply a
+mailbox address for tenant access. With a user token, `me` selects the user's
+primary mailbox. Search requires a user token. All four reads use
+`mail:user_mailbox.message:readonly` and the configured request retry policy.
+For message details also check the `mail:user_mailbox.message.subject:read`,
+`mail:user_mailbox.message.address:read` and `mail:user_mailbox.message.body:read`
+scopes. Handle missing fields even when requesting a full message.
+
+## List IDs and fetch previews
+
+Use a folder ID or a label ID for a list page of 1–20 IDs. Pass the returned
+page token unchanged when `has_more` is true. Omitting `only_unread` leaves
+the parameter out of the request. An explicit false is sent as `false`.
+
+Each `batch_get` sends one batch. Choose batches explicitly and match returned
+messages by ID because an ID can be missing or arrive out of order.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+use larksuite_oapi_sdk_rs::service::common::PageQuery;
+use larksuite_oapi_sdk_rs::service::mail::{
+    BatchGetUserMailboxMessageReqBody, ListUserMailboxMessageQuery, MailMessageFormat,
+};
+
+# async fn previews(client: &LarkClient, user: &RequestOption) -> Result<(), LarkError> {
+let messages = client.mail().user_mailbox_message;
+let query = ListUserMailboxMessageQuery::new("me")
+    .label_id("FLAGGED")
+    .page(PageQuery::new().page_size(10));
+if let Some(page) = messages.list_by_query(&query, user).await?.data {
+    let ids: Vec<_> = page.items.iter().map(String::as_str).collect();
+    if !ids.is_empty() {
+        let body = BatchGetUserMailboxMessageReqBody::new(&ids)
+            .format(MailMessageFormat::Metadata);
+        if let Some(batch) = messages.batch_get("me", &body, user).await?.data {
+            for id in ids {
+                let found = batch.messages.iter().find(|m| m.message_id.as_deref() == Some(id));
+                if let Some(message) = found {
+                    let preview = message.decode_body_preview()?;
+                    // Display the preview only to an authorized reader.
+#                   let _ = preview;
+                } else {
+                    // Record the missing result for this ID.
+                }
+            }
+        }
+    }
+}
+# Ok(())
+# }
+```
+
+## Read a message from an event
+
+Pass the mailbox and message ID from a [mail delivery event](events-and-channels.md)
+to the read operation. `Metadata` requests a preview, `PlainTextFull` requests
+plain text without HTML and `Full` requests both. The positional `get` and
+`list` methods remain available and omit the new parameters.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+use larksuite_oapi_sdk_rs::service::mail::{GetUserMailboxMessageQuery, MailMessageFormat};
+
+# async fn read(client: &LarkClient, user: &RequestOption, mailbox: &str, id: &str) -> Result<(), LarkError> {
+let query = GetUserMailboxMessageQuery::new(mailbox, id)
+    .format(MailMessageFormat::PlainTextFull);
+let response = client.mail().user_mailbox_message.get_by_query(&query, user).await?;
+if let Some(message) = response.data.and_then(|data| data.message) {
+    let text = message.decode_body_plain_text()?;
+#   let _ = text;
+}
+# Ok(())
+# }
+```
+
+`Message` retains the original Base64URL fields. The preview, plain text and
+`decode_body_html()` helpers accept padded or unpadded input. An absent field
+returns `None`, an empty field returns an empty string, and malformed Base64URL
+or UTF-8 yields `LarkError::MailBodyDecode`. Decoding never substitutes the
+preview for missing text. Treat decoded HTML and search snippets as untrusted.
+
+## Search and resume
+
+Use `user_mailbox.search` for one page or `search_pages` for lazy traversal.
+Combine a keyword of up to 50 characters with sender, recipient, subject,
+folder, label, attachment, unread or receipt-time filters. Filter-only
+requests omit the keyword. Search uses folder and label **names**, including
+nested names such as `Team/Updates`. Supply both receipt-time bounds as
+RFC 3339 timestamps with offsets and keep the range within one year.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+use larksuite_oapi_sdk_rs::service::common::PageQuery;
+use larksuite_oapi_sdk_rs::service::mail::{
+    BatchGetUserMailboxMessageReqBody, MailMessageFormat, SearchUserMailboxQuery,
+};
+
+# async fn search(client: &LarkClient, user: &RequestOption, resume: Option<&str>) -> Result<(), LarkError> {
+let mail = client.mail();
+let query = SearchUserMailboxQuery::new("me")
+    .subject("invoice")
+    .has_attachment(true)
+    .page(PageQuery::new().page_size(15).page_token(resume));
+let mut pages = mail.user_mailbox.search_pages(query, user);
+while let Some(response) = pages.next().await? {
+    let Some(page) = response.data else { continue };
+    if page.notice.is_some() {
+        // Check for incomplete results or a truncated query.
+    }
+    let ids: Vec<_> = page.items.iter().flatten()
+        .filter_map(|hit| hit.meta_data.as_ref()?.message_biz_id.as_deref())
+        .collect();
+    if !ids.is_empty() {
+        let body = BatchGetUserMailboxMessageReqBody::new(&ids)
+            .format(MailMessageFormat::Metadata);
+        let batch = mail.user_mailbox_message.batch_get("me", &body, user).await?;
+#       let _ = batch;
+    }
+}
+# Ok(())
+# }
+```
+
+The service defaults to 15 hits per page and accepts 1–15. An empty page
+can still have a continuation. Check each page's `total` and `notice`.
+Use `meta_data.message_biz_id` for the explicit follow-up read. The hit's
+`id` is kept separately. A failed request leaves `pages.next_page_token()`
+unchanged for retry. Missing or repeated continuations terminate traversal
+with a pagination error. Keep successful response data and raw bytes private.

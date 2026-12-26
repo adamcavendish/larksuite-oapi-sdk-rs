@@ -77,6 +77,12 @@ or a generic reason. Descriptions and unrecognized names can contain credentials
 and are omitted. A DPoP token returned to a Bearer caller produces
 `LarkError::DPoPBinding`. Treat a lost refresh response as a possible rotation.
 
+## Mail body decoding
+
+Use `error.mail_body_decode_failure()` to distinguish Base64URL errors from
+invalid decoded UTF-8. `LarkError::MailBodyDecode` identifies the affected
+field without retaining the original body or the offending byte.
+
 ## Sensitive requests
 
 HTTP debug logs omit request and response bodies for user approval submissions,
@@ -87,6 +93,7 @@ HTTP debug logs omit request and response bodies for user approval submissions,
 event card searches and share links,
 [time suggestions, room searches and availability checks](events-and-channels.md#scheduling-meetings-and-checking-rooms),
 Contact user searches, [IM message lists and batch reads](im-chat-and-feed-groups.md#reading-messages-and-chats-in-batches),
+[Mail message lists, details, batch reads and searches](mail-v1-messages.md),
 [IM attachment downloads](im-chat-and-feed-groups.md#downloading-message-attachments),
 [IM v2 chat searches](im-chat-and-feed-groups.md#searching-visible-chats),
 [IM message searches and reaction batches](im-chat-and-feed-groups.md#searching-messages),
