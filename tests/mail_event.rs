@@ -8,7 +8,7 @@ use larksuite_oapi_sdk_rs::service::go_compatibility::GoCompatibilityEndpoint;
 use larksuite_oapi_sdk_rs::service::mail::{
     BatchGetUserMailboxMessageReqBody, GetUserMailboxMessageQuery, ListUserMailboxMessageQuery,
     MailAttachmentDownloadFailure, MailBodyDecodeFailure, MailMessageFormat, Message,
-    SearchUserMailboxQuery,
+    SearchUserMailboxQuery, SendUserMailboxMessageReqBody,
 };
 use larksuite_oapi_sdk_rs::{
     AccessTokenType, ApiReq, LarkClient, LarkError, ReqBody, RequestOption,
@@ -85,7 +85,16 @@ async fn mail_event_writes_send_the_numeric_event_type_and_status_has_no_body() 
 
 async fn assert_rejected(client: &LarkClient, mailbox: &str, option: &RequestOption) {
     let events = client.mail().user_mailbox_event;
+    let messages = client.mail().user_mailbox_message;
     for error in [
+        messages
+            .send(mailbox, &SendUserMailboxMessageReqBody::default(), option)
+            .await
+            .unwrap_err(),
+        messages
+            .send_status(mailbox, "message", option)
+            .await
+            .unwrap_err(),
         events.subscribe(mailbox, option).await.unwrap_err(),
         events.subscription(mailbox, option).await.unwrap_err(),
         events.unsubscribe(mailbox, option).await.unwrap_err(),
@@ -95,7 +104,7 @@ async fn assert_rejected(client: &LarkClient, mailbox: &str, option: &RequestOpt
 }
 
 #[tokio::test]
-async fn mail_events_reject_invalid_mailboxes_and_credentials_before_io() {
+async fn user_only_mail_operations_reject_invalid_mailboxes_and_credentials_before_io() {
     let (addr, server, requests) =
         mock_server_with_requests(vec![http_response(200, r#"{"code":0}"#)]).await;
     let client = client(addr);
@@ -106,6 +115,14 @@ async fn mail_events_reject_invalid_mailboxes_and_credentials_before_io() {
     );
     for mailbox in ["", " ", ".", ".."] {
         assert_rejected(&client, mailbox, &user()).await;
+        assert!(matches!(
+            client
+                .mail()
+                .user_mailbox_message
+                .send_status("me", mailbox, &user())
+                .await,
+            Err(LarkError::IllegalParam(_))
+        ));
     }
     for option in [
         RequestOption::default(),
@@ -649,7 +666,7 @@ async fn mail_reads_redact_typed_raw_and_bridge_diagnostics() {
         "X-Request-Id: safe-id\r\nContent-Type: application/json\r\n",
         r#"{"code":9499,"msg":"private-echo","data":"private-bad"}"#,
     );
-    let mut replies = vec![rejected; 15];
+    let mut replies = vec![rejected; 20];
     let linked = success(
         json!({"download_urls":[{"attachment_id":"private-id","download_url":"https://files.invalid/?sig=private-signature"}]}),
     );
@@ -677,7 +694,28 @@ async fn mail_reads_redact_typed_raw_and_bridge_diagnostics() {
         json!({"message_ids":["private-message"],"format":"full"})
     );
     let template_endpoint = GoCompatibilityEndpoint::GetMailV1UserMailboxesByUserMailboxIdTemplatesByTemplateIdAttachmentsDownloadUrl;
+    let status_endpoint =
+        GoCompatibilityEndpoint::GetMailV1UserMailboxesByUserMailboxIdMessagesByMessageIdSendStatus;
     let mut errors = vec![
+        messages
+            .send(mailbox, &outgoing_mail(), &option)
+            .await
+            .unwrap_err(),
+        messages
+            .send_status(mailbox, "private-id", &option)
+            .await
+            .unwrap_err(),
+        client
+            .go_compatibility()
+            .request(
+                status_endpoint,
+                [("user_mailbox_id", mailbox), ("message_id", "private-id")],
+                [] as [(&str, &str); 0],
+                None,
+                &option,
+            )
+            .await
+            .unwrap_err(),
         messages
             .list(mailbox, None, Some("private-cursor"), None, None, &option)
             .await
@@ -749,6 +787,8 @@ async fn mail_reads_redact_typed_raw_and_bridge_diagnostics() {
             http::Method::GET,
             "templates/private-id/attachments/download_url",
         ),
+        (http::Method::POST, "messages/send"),
+        (http::Method::GET, "messages/private-id/send_status"),
         (http::Method::POST, "messages/batch_get"),
         (http::Method::POST, "search"),
     ] {
@@ -814,6 +854,9 @@ async fn mail_reads_redact_typed_raw_and_bridge_diagnostics() {
     );
     for (method, path) in [
         (http::Method::GET, "search"),
+        (http::Method::POST, "messages/id/send_status"),
+        (http::Method::GET, "messages/id/more/send_status"),
+        (http::Method::POST, "messages/send_preview"),
         (http::Method::POST, "messages/id/attachments/download_url"),
         (
             http::Method::GET,
@@ -835,10 +878,10 @@ async fn mail_reads_redact_typed_raw_and_bridge_diagnostics() {
             .unwrap_err();
         assert!(matches!(err, LarkError::Api(e) if e.msg == "public-control"));
     }
-    assert_eq!(requests.lock().unwrap().len(), 22);
+    assert_eq!(requests.lock().unwrap().len(), 30);
     let captured = LOGS.lock().unwrap();
     let logs = String::from_utf8_lossy(&captured);
-    assert_eq!(logs.matches("lark.request method=").count(), 22);
+    assert_eq!(logs.matches("lark.request method=").count(), 30);
     assert!(!logs.contains("private-"));
     server.abort();
 }
@@ -946,4 +989,129 @@ async fn signed_downloads_require_https_and_hide_transport_errors() {
     );
     assert!(!format!("{err:?} {err}").contains("private-"));
     server.await.unwrap();
+}
+
+#[tokio::test]
+async fn mail_send_never_replays_after_timeout_redirect_or_token_rejection() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        http_response(504, ""),
+        http_response(504, ""),
+        http_response_with_headers(307, "Location: /redirect\r\n", ""),
+        http_response(
+            200,
+            r#"{"code":99991663,"msg":"private-echo","data":false}"#,
+        ),
+    ])
+    .await;
+    let client = client(addr);
+    let messages = client.mail().user_mailbox_message;
+    let mut body = SendUserMailboxMessageReqBody {
+        subject: Some("private-subject".into()),
+        ..Default::default()
+    };
+    let option = user();
+    for key in [None, Some("private-key")] {
+        body.dedupe_key = key.map(str::to_owned);
+        assert!(matches!(
+            messages.send("me", &body, &option).await,
+            Err(LarkError::ServerTimeout(_))
+        ));
+    }
+    assert!(
+        matches!(messages.send("me", &body, &option).await, Err(LarkError::Http(aioduct::Error::Status(code))) if code == 307)
+    );
+    let err = messages.send("me", &body, &option).await.unwrap_err();
+    assert!(!format!("{err:?} {err}").contains("private-"));
+    assert!(matches!(err,LarkError::Api(e) if e.code == 99991663));
+    assert_eq!(requests.lock().unwrap().len(), 4);
+    server.abort();
+}
+
+fn outgoing_mail() -> SendUserMailboxMessageReqBody {
+    SendUserMailboxMessageReqBody {
+        subject: Some("private-subject".into()),
+        to: Some(
+            serde_json::from_value(json!([{"mail_address":"private-recipient@example.invalid"}]))
+                .unwrap(),
+        ),
+        body_plain_text: Some("private-content".into()),
+        dedupe_key: Some("private-key".into()),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn mail_delivery_is_explicit_and_keeps_each_recipient_status() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({"message_id":"private-id/中%2F","thread_id":"private-thread"})),
+        http_response(504, ""),
+        success(json!({"message_id":"private-id/中%2F","details":[
+            {"recipient":{"mail_address":"private-recipient@example.invalid","name":"private-name"},"status":4,"last_updated_time":4102444800_i64},
+            {"recipient":{"mail_address":"private-other@example.invalid"},"status":3},
+            {"status":77}, {"status":0}, {}
+        ]})),
+        success(json!({})),
+    ]).await;
+    let client = client(addr);
+    let messages = client.mail().user_mailbox_message;
+    let mailbox = "a/中%2F@example.invalid";
+    let body = outgoing_mail();
+    let option = user();
+    let sent = messages.send(mailbox, &body, &option).await.unwrap();
+    assert_eq!(requests.lock().unwrap().len(), 1);
+    assert!(!format!("{body:?} {sent:?} {:?}", sent.data).contains("private-"));
+    let sent = sent.data.unwrap();
+    assert_eq!(sent.thread_id.as_deref(), Some("private-thread"));
+    let id = sent.message_id.unwrap();
+    let response = messages.send_status(mailbox, &id, &option).await.unwrap();
+    assert!(!format!("{response:?} {:?}", response.data).contains("private-"));
+    let data = response.data.unwrap();
+    assert_eq!(data.message_id.as_ref(), Some(&id));
+    let details = data.details.unwrap();
+    assert!(!format!("{details:?}").contains("private-"));
+    assert_eq!(
+        details.iter().map(|d| d.status).collect::<Vec<_>>(),
+        [Some(4), Some(3), Some(77), Some(0), None]
+    );
+    let recipient = details[0].recipient.as_ref().unwrap();
+    assert_eq!(
+        recipient.mail_address.as_deref(),
+        Some("private-recipient@example.invalid")
+    );
+    assert_eq!(recipient.name.as_deref(), Some("private-name"));
+    assert_eq!(details[0].last_updated_time, Some(4102444800));
+    assert!(details[1].last_updated_time.is_none());
+    assert!(details[2].recipient.is_none());
+    let missing = messages
+        .send_status("me", "message", &option)
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    assert!(missing.details.is_none() && missing.message_id.is_none());
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 4);
+    check(
+        &requests[0],
+        "POST /open-apis/mail/v1/user_mailboxes/a%2F%E4%B8%AD%252F@example.invalid/messages/send",
+        "user",
+        Some(
+            json!({"subject":"private-subject","to":[{"mail_address":"private-recipient@example.invalid"}],"body_plain_text":"private-content","dedupe_key":"private-key"}),
+        ),
+    );
+    for req in &requests[1..3] {
+        check(
+            req,
+            "GET /open-apis/mail/v1/user_mailboxes/a%2F%E4%B8%AD%252F@example.invalid/messages/private-id%2F%E4%B8%AD%252F/send_status",
+            "user",
+            None,
+        );
+    }
+    check(
+        &requests[3],
+        "GET /open-apis/mail/v1/user_mailboxes/me/messages/message/send_status",
+        "user",
+        None,
+    );
+    server.abort();
 }

@@ -1,4 +1,4 @@
-# Read and search Mail messages and download attachments
+# Send and read Mail messages
 
 Use `client.mail().user_mailbox_message` for individual messages. For
 conversations, see [mailbox threads](mail-v1-threads.md).
@@ -10,6 +10,51 @@ primary mailbox. Search requires a user token. All four reads use
 For message details also check the `mail:user_mailbox.message.subject:read`,
 `mail:user_mailbox.message.address:read` and `mail:user_mailbox.message.body:read`
 scopes. Handle missing fields even when requesting a full message.
+
+## Send once and check delivery
+
+Use a user token with `mail:user_mailbox.message:send` for sending and
+`mail:user_mailbox.message:readonly` for delivery status. Serialize sends
+for each user. If you supply a raw EML message, encode it with Base64URL
+before setting `raw`. Pass the original mailbox and message IDs without
+URL encoding.
+
+A successful send means Mail accepted the message. Save the returned
+`message_id` before checking delivery so you can repeat the lookup
+independently if it fails.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+use larksuite_oapi_sdk_rs::service::mail::SendUserMailboxMessageReqBody;
+
+# async fn send(client: &LarkClient, body: &SendUserMailboxMessageReqBody, user: &RequestOption) -> Result<(), LarkError> {
+let messages = client.mail().user_mailbox_message;
+let sent = messages.send("me", body, user).await?;
+let id = sent.data.and_then(|data| data.message_id);
+if let Some(id) = id.filter(|id| !id.trim().is_empty()) {
+    // Persist the ID before starting the separate read.
+    let snapshot = messages.send_status("me", &id, user).await?;
+    if let Some(details) = snapshot.data.and_then(|data| data.details) {
+        for detail in details {
+            let delivered = detail.status == Some(4);
+#           let _ = (detail.recipient, delivered);
+        }
+    }
+}
+# Ok(())
+# }
+```
+
+The SDK forwards `dedupe_key` when supplied. With or without a key,
+`send` makes at most one submission and follows no redirects. A timeout
+can occur after acceptance. Check the mailbox before resubmitting if the
+outcome is uncertain or the ID is missing.
+
+Each `send_status` call uses the configured GET retry policy. The SDK
+does not poll. Results preserve recipient order and optional update times
+in Unix seconds. Status codes are 0 (unknown), 1 (delivering), 2 (retrying),
+3 (bounced), 4 (delivered), 5 (awaiting approval) and 6 (rejected).
+Treat missing details and unfamiliar codes as inconclusive.
 
 ## List IDs and fetch previews
 

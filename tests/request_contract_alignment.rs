@@ -2,13 +2,17 @@ mod common;
 
 use common::{
     check, http_response, http_response_with_headers, mock_server_with_binary_responses,
-    mock_server_with_requests,
+    mock_server_with_requests, success,
 };
 use larksuite_oapi_sdk_rs::service::acs::GetUserFaceQuery;
+use larksuite_oapi_sdk_rs::service::attendance::{
+    QueryRecordReqBody, QueryUserTaskQuery, QueryUserTaskReqBody,
+};
 use larksuite_oapi_sdk_rs::service::common::DownloadResp;
 use larksuite_oapi_sdk_rs::{
     AccessTokenType, ApiReq, FormDataBuilder, LarkClient, LarkError, RequestOption,
 };
+use serde_json::json;
 
 fn client_for(addr: std::net::SocketAddr) -> LarkClient {
     LarkClient::builder("test_app_id", "test_secret")
@@ -352,5 +356,196 @@ async fn download_errors_keep_diagnostic_ids_and_redact_typed_and_raw_requests()
         assert!(logs.contains(path), "missing template for {path}");
     }
     assert!(!logs.contains("private-"));
+    server.abort();
+}
+
+fn attendance_body() -> QueryUserTaskReqBody {
+    QueryUserTaskReqBody {
+        user_ids: Some(vec!["u1".into(), "u2".into(), "u3".into()]),
+        check_date_from: Some(20261220),
+        check_date_to: Some(20261221),
+        need_overtime_result: Some(true),
+    }
+}
+
+#[tokio::test]
+async fn attendance_task_query_accepts_user_credentials() {
+    let (addr, server, requests) = mock_server_with_requests(vec![success(json!({}))]).await;
+    let client = client_for(addr);
+    let body = attendance_body();
+    let data = client
+        .attendance()
+        .user_task
+        .query(&body, "employee_id", &user())
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    assert!(data.user_task_results.is_empty());
+    check(
+        &requests.lock().unwrap()[0],
+        "POST /open-apis/attendance/v1/user_tasks/query?employee_type=employee_id",
+        "user",
+        Some(json!(body)),
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn attendance_preserves_partial_results_and_shifts_sharing_a_punch() {
+    let data = json!({
+        "user_task_results":[{"user_id":"private-user","day":20261220,"records":[
+            {"check_in_record_id":"shared","task_shift_type":0},
+            {"check_in_record_id":"shared","task_shift_type":1}
+        ]}],
+        "invalid_user_ids":["private-invalid"], "unauthorized_user_ids":["private-denied"]
+    });
+    let (addr, server, requests) = mock_server_with_requests(vec![success(data)]).await;
+    let client = client_for(addr);
+    let attendance = client.attendance();
+    let body = attendance_body();
+    let query = QueryUserTaskQuery::new(&body, "employee_no")
+        .ignore_invalid_users(true)
+        .include_terminated_user(false);
+    let tasks = attendance
+        .user_task
+        .query_by_query(&query, &tenant())
+        .await
+        .unwrap();
+    let legacy_body = QueryRecordReqBody {
+        user_ids: body.user_ids.clone(),
+        check_date_from: body.check_date_from,
+        check_date_to: body.check_date_to,
+        need_overtime_result: body.need_overtime_result,
+        ..Default::default()
+    };
+    let records = attendance
+        .record
+        .query(&legacy_body, "employee_no", &user())
+        .await
+        .unwrap();
+    assert!(!format!("{tasks:?} {records:?}").contains("private-"));
+    let tasks = tasks.data.unwrap();
+    let records = records.data.unwrap();
+    assert!(records.user_datas.is_empty());
+    assert_eq!(tasks.invalid_user_ids, ["private-invalid"]);
+    assert_eq!(tasks.unauthorized_user_ids, ["private-denied"]);
+    assert_eq!(records.invalid_user_ids, tasks.invalid_user_ids);
+    assert_eq!(records.unauthorized_user_ids, tasks.unauthorized_user_ids);
+    assert_eq!(
+        json!(records.user_task_results),
+        json!(tasks.user_task_results)
+    );
+    let shifts = &tasks.user_task_results[0].records;
+    assert_eq!(shifts.len(), 2);
+    assert_eq!(shifts[0].task_shift_type, Some(0));
+    assert_eq!(shifts[1].task_shift_type, Some(1));
+    assert!(
+        shifts
+            .iter()
+            .all(|s| s.check_in_record_id.as_deref() == Some("shared"))
+    );
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    let expected = json!({"user_ids":["u1","u2","u3"],"check_date_from":20261220,"check_date_to":20261221,"need_overtime_result":true});
+    check(
+        &requests[0],
+        "POST /open-apis/attendance/v1/user_tasks/query?employee_type=employee_no&ignore_invalid_users=true&include_terminated_user=false",
+        "tenant",
+        Some(expected.clone()),
+    );
+    check(
+        &requests[1],
+        "POST /open-apis/attendance/v1/user_tasks/query?employee_type=employee_no",
+        "user",
+        Some(expected),
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn attendance_rejects_invalid_inputs_before_io_and_redacts_platform_errors() {
+    let rejected = http_response_with_headers(
+        403,
+        "X-Request-Id: safe-id\r\nContent-Type: application/json\r\n",
+        r#"{"code":12345,"msg":"private-echo","data":"private-body"}"#,
+    );
+    let (addr, server, requests) = mock_server_with_requests(vec![rejected]).await;
+    let client = client_for(addr);
+    let tasks = client.attendance().user_task;
+    for body in [
+        QueryUserTaskReqBody {
+            user_ids: None,
+            ..attendance_body()
+        },
+        QueryUserTaskReqBody {
+            user_ids: Some(vec![" ".into()]),
+            ..attendance_body()
+        },
+        QueryUserTaskReqBody {
+            user_ids: Some(vec!["u".into(); 51]),
+            ..attendance_body()
+        },
+        QueryUserTaskReqBody {
+            check_date_from: None,
+            ..attendance_body()
+        },
+        QueryUserTaskReqBody {
+            check_date_to: Some(20261219),
+            ..attendance_body()
+        },
+        QueryUserTaskReqBody {
+            check_date_from: Some(20260229),
+            ..attendance_body()
+        },
+        QueryUserTaskReqBody {
+            check_date_to: Some(20261301),
+            ..attendance_body()
+        },
+    ] {
+        assert!(matches!(
+            tasks.query(&body, "employee_id", &user()).await,
+            Err(LarkError::IllegalParam(_))
+        ));
+    }
+    let body = attendance_body();
+    for (kind, option) in [
+        (" ", user()),
+        ("employee_id", RequestOption::default()),
+        (
+            "employee_id",
+            RequestOption {
+                file_download: true,
+                ..user()
+            },
+        ),
+    ] {
+        assert!(matches!(
+            tasks.query(&body, kind, &option).await,
+            Err(LarkError::IllegalParam(_))
+        ));
+    }
+    assert!(requests.lock().unwrap().is_empty());
+    let body = QueryUserTaskReqBody {
+        user_ids: Some((0..50).map(|i| format!("u{i}")).collect()),
+        need_overtime_result: Some(false),
+        ..body
+    };
+    let query = QueryUserTaskQuery::new(&body, "employee_id")
+        .ignore_invalid_users(false)
+        .include_terminated_user(true);
+    let err = tasks.query_by_query(&query, &user()).await.unwrap_err();
+    assert!(!format!("{err:?} {err}").contains("private-"));
+    let LarkError::Api(error) = err else {
+        panic!("expected platform rejection")
+    };
+    assert_eq!(error.code, 12345);
+    assert_eq!(error.error.unwrap().log_id.as_deref(), Some("safe-id"));
+    check(
+        &requests.lock().unwrap()[0],
+        "POST /open-apis/attendance/v1/user_tasks/query?employee_type=employee_id&ignore_invalid_users=false&include_terminated_user=true",
+        "user",
+        Some(json!(body)),
+    );
     server.abort();
 }

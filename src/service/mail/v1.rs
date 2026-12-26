@@ -19,7 +19,8 @@ pub use attachments::{
 pub use messages::{
     BatchGetUserMailboxMessageReqBody, BatchGetUserMailboxMessageResp,
     BatchGetUserMailboxMessageRespData, GetUserMailboxMessageQuery, ListUserMailboxMessageQuery,
-    MailBodyDecodeFailure, MailMessageFormat,
+    MailBodyDecodeFailure, MailMessageFormat, SendStatusDetail, SendStatusUserMailboxMessageResp,
+    SendStatusUserMailboxMessageRespData,
 };
 pub use search::{
     MailSearchItem, MailSearchMeta, MailSearchPages, SearchUserMailboxQuery, SearchUserMailboxResp,
@@ -739,7 +740,7 @@ pub struct ListUserMailboxMessageRespData {
     pub has_more: Option<bool>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct SendUserMailboxMessageRespData {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -747,6 +748,8 @@ pub struct SendUserMailboxMessageRespData {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_id: Option<String>,
 }
+
+redacted_debug!(SendUserMailboxMessageRespData);
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -2130,7 +2133,7 @@ pub struct Rule {
 
 // ── Request body types for new resources ──
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Clone, Default, Serialize)]
 pub struct SendUserMailboxMessageReqBody {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subject: Option<String>,
@@ -2153,6 +2156,8 @@ pub struct SendUserMailboxMessageReqBody {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub head_from: Option<MailAddress>,
 }
+
+redacted_debug!(SendUserMailboxMessageReqBody);
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct ReorderUserMailboxRuleReqBody {
@@ -2198,7 +2203,11 @@ impl_resp_v2!(
     ListUserMailboxMessageRespData,
     redacted
 );
-impl_resp_v2!(SendUserMailboxMessageResp, SendUserMailboxMessageRespData);
+impl_resp_v2!(
+    SendUserMailboxMessageResp,
+    SendUserMailboxMessageRespData,
+    redacted
+);
 impl_resp_v2!(
     DownloadUrlUserMailboxMessageAttachmentResp,
     DownloadUrlUserMailboxMessageAttachmentRespData,
@@ -2398,21 +2407,27 @@ impl UserMailboxMessageResource<'_> {
         self.list_by_query(&query, option).await
     }
 
-    /// POST /open-apis/mail/v1/user_mailboxes/:user_mailbox_id/messages/send
+    /// Send once with a user token and `mail:user_mailbox.message:send`.
+    /// Serialize sends for each user. A timeout can leave delivery uncertain,
+    /// so even a request with a `dedupe_key` is never retried or redirected.
+    /// Query [Self::send_status] explicitly with the returned message ID.
     pub async fn send(
         &self,
         user_mailbox_id: &str,
         body: &SendUserMailboxMessageReqBody,
         option: &RequestOption,
     ) -> Result<SendUserMailboxMessageResp, LarkError> {
-        let path = format!("/open-apis/mail/v1/user_mailboxes/{user_mailbox_id}/messages/send");
+        validate_path_id("user_mailbox_id", user_mailbox_id)?;
+        validate_user_json(self.config, option)?;
         RestRequest::new(
             self.config,
             http::Method::POST,
-            path,
+            "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/messages/send",
             vec![AccessTokenType::User],
             option,
         )
+        .path_param("user_mailbox_id", user_mailbox_id)
+        .without_replay()
         .json_body(body)?
         .send_v2_response::<SendUserMailboxMessageRespData, SendUserMailboxMessageResp>()
         .await

@@ -4,7 +4,9 @@ use crate::config::Config;
 use crate::constants::AccessTokenType;
 use crate::error::LarkError;
 use crate::req::{FormDataField, RequestOption};
-use crate::service::common::{DownloadResp, EmptyResp, PageQuery, RestRequest};
+use crate::service::common::{
+    DownloadResp, EmptyResp, PageQuery, RestRequest, validate_user_or_tenant_json,
+};
 
 // ── Domain types ──
 
@@ -416,6 +418,16 @@ pub struct UserSettingListData {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct RecordListData {
+    /// Tasks in the current API response. Multiple shifts can share a punch ID.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub user_task_results: Vec<UserTask>,
+    /// Invalid employees in the current API response.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub invalid_user_ids: Vec<String>,
+    /// Employees the caller could not access in the current API response.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unauthorized_user_ids: Vec<String>,
+    /// Legacy record collection, independent of the current task results.
     #[serde(default)]
     pub user_datas: Vec<AttendanceRecord>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -452,7 +464,7 @@ impl_resp!(ListGroupResp, GroupListData);
 impl_resp!(CreateShiftResp, ShiftData);
 impl_resp!(GetShiftResp, ShiftData);
 impl_resp!(BatchGetUserSettingResp, UserSettingListData);
-impl_resp!(QueryRecordResp, RecordListData);
+impl_resp!(QueryRecordResp, RecordListData, redacted);
 impl_resp!(GetApprovalInfoResp, ApprovalInfoListData);
 impl_resp!(ListLeaveAccrualResp, LeaveAccrualListData);
 
@@ -2028,6 +2040,8 @@ impl<'a> UserSettingResource<'a> {
     }
 }
 
+/// Legacy attendance queries. Use [UserTaskResource] for task filters.
+/// Read `user_task_results` for current responses and `user_datas` for legacy data.
 pub struct RecordResource<'a> {
     config: &'a Config,
 }
@@ -2064,17 +2078,10 @@ impl<'a> RecordResource<'a> {
         query: &QueryRecordQuery<'_>,
         option: &RequestOption,
     ) -> Result<QueryRecordResp, LarkError> {
-        RestRequest::new(
-            self.config,
-            http::Method::POST,
-            "/open-apis/attendance/v1/user_tasks/query",
-            vec![AccessTokenType::User, AccessTokenType::Tenant],
-            option,
-        )
-        .query("employee_type", query.employee_type)
-        .json_body(query.body)?
-        .send_response::<RecordListData, QueryRecordResp>()
-        .await
+        task_request(self.config, query.employee_type, option)?
+            .json_body(query.body)?
+            .send_response::<RecordListData, QueryRecordResp>()
+            .await
     }
 }
 
@@ -2264,7 +2271,7 @@ impl_resp_v2!(QueryUserStatsDataResp, QueryUserStatsDataRespData);
 impl_resp_v2!(QueryUserStatsFieldResp, QueryUserStatsFieldRespData);
 impl_resp_v2!(QueryUserStatsViewResp, QueryUserStatsViewRespData);
 impl_resp_v2!(UpdateUserStatsViewResp, UpdateUserStatsViewRespData);
-impl_resp_v2!(QueryUserTaskResp, QueryUserTaskRespData);
+impl_resp_v2!(QueryUserTaskResp, QueryUserTaskRespData, redacted);
 impl_resp_v2!(CreateUserTaskRemedyResp, CreateUserTaskRemedyRespData);
 impl_resp_v2!(QueryUserTaskRemedyResp, QueryUserTaskRemedyRespData);
 impl_resp_v2!(
@@ -3141,24 +3148,114 @@ pub struct UserTaskResource<'a> {
     config: &'a Config,
 }
 
-impl<'a> UserTaskResource<'a> {
+/// A query for attendance results by employee ID or employee number.
+#[derive(Clone, Copy)]
+#[must_use]
+pub struct QueryUserTaskQuery<'a> {
+    body: &'a QueryUserTaskReqBody,
+    employee_type: &'a str,
+    ignore_invalid_users: Option<bool>,
+    include_terminated_user: Option<bool>,
+}
+
+impl<'a> QueryUserTaskQuery<'a> {
+    /// Supply 1–50 employee IDs, an inclusive YYYYMMDD range and the ID type
+    /// (`employee_id` or `employee_no`). Both optional query flags start omitted.
+    pub fn new(body: &'a QueryUserTaskReqBody, employee_type: &'a str) -> Self {
+        Self {
+            body,
+            employee_type,
+            ignore_invalid_users: None,
+            include_terminated_user: None,
+        }
+    }
+
+    /// Return partial results with separate invalid and unauthorized IDs
+    /// when true. False requests an error for such users.
+    pub fn ignore_invalid_users(mut self, value: bool) -> Self {
+        self.ignore_invalid_users = Some(value);
+        self
+    }
+
+    /// Include all former employees sharing an identifier when true.
+    /// False selects the current or most recently terminated employee.
+    pub fn include_terminated_user(mut self, value: bool) -> Self {
+        self.include_terminated_user = Some(value);
+        self
+    }
+
+    fn validate(&self) -> Result<(), LarkError> {
+        let ids = self.body.user_ids.as_deref().unwrap_or_default();
+        if !(1..=50).contains(&ids.len()) || ids.iter().any(|id| id.trim().is_empty()) {
+            return Err(LarkError::IllegalParam(
+                "expected 1–50 nonblank user IDs".into(),
+            ));
+        }
+        let from = self.body.check_date_from.unwrap_or_default();
+        let to = self.body.check_date_to.unwrap_or_default();
+        if from > to || !valid_workday(from) || !valid_workday(to) {
+            return Err(LarkError::IllegalParam(
+                "expected an ordered YYYYMMDD date range".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn valid_workday(value: i32) -> bool {
+    let Ok(month) = time::Month::try_from(((value / 100) % 100) as u8) else {
+        return false;
+    };
+    (1000..=9999).contains(&(value / 10000))
+        && time::Date::from_calendar_date(value / 10000, month, (value % 100) as u8).is_ok()
+}
+
+fn task_request<'a>(
+    config: &'a Config,
+    employee_type: &str,
+    option: &'a RequestOption,
+) -> Result<RestRequest<'a>, LarkError> {
+    validate_user_or_tenant_json(config, option)?;
+    if employee_type.trim().is_empty() {
+        return Err(LarkError::IllegalParam("employee_type is required".into()));
+    }
+    Ok(RestRequest::new(
+        config,
+        http::Method::POST,
+        "/open-apis/attendance/v1/user_tasks/query",
+        vec![AccessTokenType::User, AccessTokenType::Tenant],
+        option,
+    )
+    .query("employee_type", employee_type))
+}
+
+impl UserTaskResource<'_> {
+    /// Query attendance with a user or tenant token and `attendance:task:readonly`.
+    /// Omit both optional query flags. Normal request retries apply.
     pub async fn query(
         &self,
         body: &QueryUserTaskReqBody,
         employee_type: &str,
         option: &RequestOption,
     ) -> Result<QueryUserTaskResp, LarkError> {
-        RestRequest::new(
-            self.config,
-            http::Method::POST,
-            "/open-apis/attendance/v1/user_tasks/query",
-            vec![AccessTokenType::Tenant],
-            option,
-        )
-        .query("employee_type", employee_type)
-        .json_body(body)?
-        .send_v2_response::<QueryUserTaskRespData, QueryUserTaskResp>()
-        .await
+        self.query_by_query(&QueryUserTaskQuery::new(body, employee_type), option)
+            .await
+    }
+
+    /// Query attendance with explicit user handling and the same scope and
+    /// retry policy as [Self::query]. Results preserve every shift in order.
+    pub async fn query_by_query(
+        &self,
+        query: &QueryUserTaskQuery<'_>,
+        option: &RequestOption,
+    ) -> Result<QueryUserTaskResp, LarkError> {
+        query.validate()?;
+        task_request(self.config, query.employee_type, option)?
+            .query("ignore_invalid_users", query.ignore_invalid_users)
+            .query("include_terminated_user", query.include_terminated_user)
+            .json_body(query.body)?
+            .send_v2_response::<QueryUserTaskRespData, QueryUserTaskResp>()
+            .await
     }
 }
 

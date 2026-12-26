@@ -19,7 +19,10 @@ async fn attendance_record_query_by_query_smoke() {
         .record
         .query_by_query(
             &QueryAttendanceRecordQuery::new(&body, "employee_id"),
-            &RequestOption::default(),
+            &RequestOption {
+                tenant_access_token: Some("tenant".into()),
+                ..Default::default()
+            },
         )
         .await
         .unwrap();

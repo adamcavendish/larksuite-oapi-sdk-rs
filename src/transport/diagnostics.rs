@@ -49,6 +49,8 @@ pub(crate) enum SensitiveResource {
     WhiteboardExport,
     TaskAgent,
     MailRead(&'static str),
+    MailSend,
+    AttendanceTasks,
     TaskRead(&'static str),
     VcMeetingControl(&'static str),
     VcBotControl(&'static str),
@@ -775,6 +777,15 @@ impl SensitiveResource {
                 {
                     "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/messages/:message_id"
                 }
+                (&http::Method::POST, "messages/send") => return Some(Self::MailSend),
+                (&http::Method::GET, action)
+                    if action
+                        .strip_prefix("messages/")
+                        .and_then(|s| s.strip_suffix("/send_status"))
+                        .is_some_and(|id| !id.is_empty() && !id.contains('/')) =>
+                {
+                    "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/messages/:message_id/send_status"
+                }
                 (&http::Method::GET, action) => {
                     let (resource, id) = action
                         .strip_suffix("/attachments/download_url")?
@@ -875,6 +886,9 @@ impl SensitiveResource {
             }
             "im/v2/feed_shortcuts/remove" if method == http::Method::POST => {
                 return Some(Self::ImFeed("/open-apis/im/v2/feed_shortcuts/remove"));
+            }
+            "attendance/v1/user_tasks/query" if method == http::Method::POST => {
+                return Some(Self::AttendanceTasks);
             }
             "approval/v4/instances/initiate" => return Some(Self::ApprovalInitiation),
             "contact/v3/users/search" if method == http::Method::POST => {
@@ -1044,6 +1058,10 @@ impl SensitiveResource {
                 Some("/open-apis/minutes/v1/minutes/:minute_token/permissions/apply")
             }
             Self::WhiteboardExport => Some("/open-apis/board/v1/whiteboards/:whiteboard_id/export"),
+            Self::MailSend => {
+                Some("/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/messages/send")
+            }
+            Self::AttendanceTasks => Some("/open-apis/attendance/v1/user_tasks/query"),
             Self::CalendarFreeBusy(template)
             | Self::CalendarEvent(template)
             | Self::DriveSecureLabel(template)
@@ -1106,6 +1124,8 @@ impl SensitiveResource {
             Self::WhiteboardExport => "Whiteboard export",
             Self::TaskAgent => "Task agent",
             Self::MailRead(_) => "Mail read",
+            Self::MailSend => "Mail send",
+            Self::AttendanceTasks => "Attendance task query",
             Self::TaskRead(_) => "Task read",
             Self::VcRead(_) => "VC meeting or note",
             Self::VcMeetingControl(_) => "VC meeting control",
@@ -1175,6 +1195,8 @@ impl SensitiveResource {
                 | Self::SparkUserRoles
                 | Self::ImRead(_)
                 | Self::MailRead(_)
+                | Self::MailSend
+                | Self::AttendanceTasks
                 | Self::TaskRead(_)
                 | Self::VcRead(_)
                 | Self::VcMeetingControl(_)
