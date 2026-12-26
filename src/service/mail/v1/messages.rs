@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     GetUserMailboxMessageResp, GetUserMailboxMessageRespData, ListUserMailboxMessageResp,
-    ListUserMailboxMessageRespData, Message, UserMailboxMessageResource,
+    ListUserMailboxMessageRespData, MailAddress, Message, UserMailboxMessageResource,
 };
 use crate::config::Config;
 use crate::constants::AccessTokenType;
@@ -152,6 +152,38 @@ impl_resp_v2!(
     redacted
 );
 
+/// A single recipient's delivery state, as reported by Mail.
+#[derive(Clone, Deserialize)]
+#[non_exhaustive]
+pub struct SendStatusDetail {
+    /// Recipient address and display name, when available.
+    pub recipient: Option<MailAddress>,
+    /// 0 unknown, 1 delivering, 2 retrying, 3 bounced, 4 delivered,
+    /// 5 awaiting approval, 6 rejected by approver. Other codes are preserved.
+    pub status: Option<i32>,
+    /// Last state change in Unix seconds.
+    pub last_updated_time: Option<i64>,
+}
+
+redacted_debug!(SendStatusDetail);
+
+/// A snapshot of delivery progress for one sent message.
+#[derive(Clone, Deserialize)]
+#[non_exhaustive]
+pub struct SendStatusUserMailboxMessageRespData {
+    /// Business message ID returned by the service.
+    pub message_id: Option<String>,
+    /// Recipient results in server order. An omitted list does not imply delivery.
+    pub details: Option<Vec<SendStatusDetail>>,
+}
+
+redacted_debug!(SendStatusUserMailboxMessageRespData);
+impl_resp_v2!(
+    SendStatusUserMailboxMessageResp,
+    SendStatusUserMailboxMessageRespData,
+    redacted
+);
+
 pub(super) fn validate_mailbox(
     config: &Config,
     mailbox: &str,
@@ -166,6 +198,32 @@ pub(super) fn validate_mailbox(
 }
 
 impl UserMailboxMessageResource<'_> {
+    /// Read delivery status for a business message ID with a user token and
+    /// `mail:user_mailbox.message:readonly`. Normal GET retries apply.
+    /// This takes one snapshot without polling or sending another message.
+    pub async fn send_status(
+        &self,
+        user_mailbox_id: &str,
+        message_id: &str,
+        option: &RequestOption,
+    ) -> Result<SendStatusUserMailboxMessageResp, LarkError> {
+        validate_path_id("user_mailbox_id", user_mailbox_id)?;
+        validate_path_id("message_id", message_id)?;
+        validate_user_json(self.config, option)?;
+        RestRequest::new(
+            self.config,
+            http::Method::GET,
+            "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/messages/:message_id/send_status",
+            vec![AccessTokenType::User],
+            option,
+        )
+        .path_param("user_mailbox_id", user_mailbox_id)
+        .path_param("message_id", message_id)
+        .send_v2_response::<SendStatusUserMailboxMessageRespData, SendStatusUserMailboxMessageResp>(
+        )
+        .await
+    }
+
     /// List one page of IDs with a user or tenant token and
     /// `mail:user_mailbox.message:readonly`. Normal GET retries apply.
     pub async fn list_by_query(

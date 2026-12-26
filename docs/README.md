@@ -42,9 +42,11 @@ examples, features, and coverage.
   covers app-secret-free tenant-token exchange for marketplace applications.
 - [DPoP](dpop.md) covers opt-in proof modes for registration, OAuth, and
   resource requests, plus key stores, rotation, and clock correction.
-- [Mail message reads and search](mail-v1-messages.md) covers label filters,
-  batch reads, body decoding, resumable searches and bounded downloads of
-  message and template attachments.
+- [Attendance queries](attendance-user-tasks.md) covers partial results,
+  reused employee numbers and overtime shifts with shared punch IDs.
+- [Mail messages](mail-v1-messages.md) covers sending, per-recipient delivery
+  status, label filters, batch reads, body decoding, resumable searches and
+  bounded downloads of message and template attachments.
 - [Mail v1 user-mailbox threads](mail-v1-threads.md) covers conversation reads
   and batch label, folder, and Trash operations with user or tenant credentials.
 - [Spark app export](spark-app-export.md) covers streaming source archives,
