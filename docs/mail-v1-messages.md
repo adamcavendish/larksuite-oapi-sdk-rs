@@ -1,4 +1,4 @@
-# Read and search Mail messages
+# Read and search Mail messages and download attachments
 
 Use `client.mail().user_mailbox_message` for individual messages. For
 conversations, see [mailbox threads](mail-v1-threads.md).
@@ -132,3 +132,54 @@ Use `meta_data.message_biz_id` for the explicit follow-up read. The hit's
 `id` is kept separately. A failed request leaves `pages.next_page_token()`
 unchanged for retry. Missing or repeated continuations terminate traversal
 with a pagination error. Keep successful response data and raw bytes private.
+
+## Download message and template attachments
+
+First ask for signed links. These GETs use the configured platform retry
+policy. Pass the original IDs, including any literal percent signs. Each
+attachment ID becomes a separate `attachment_ids` query parameter. Use a
+user token for `me`, or supply the mailbox address for user or tenant access.
+Tenant access also requires permission to read the mailbox data.
+
+| Resource | Required scope | Partial failures |
+| --- | --- | --- |
+| [Message attachment](https://open.feishu.cn/api-explorer?from=op_doc_tab&apiName=download_url&project=mail&resource=user_mailbox.message.attachment&version=v1) | `mail:user_mailbox.message.body:read` | `failed_ids` and `failed_reasons` |
+| [Template attachment](https://open.feishu.cn/api-explorer?from=op_doc_tab&apiName=download_url&project=mail&resource=user_mailbox.template.attachment&version=v1) | `mail:user_mailbox.message:readonly` | `failed_reasons` |
+
+A successful lookup can still omit a link. Match by `attachment_id` and
+check the failures. The [Go SDK](https://github.com/larksuite/oapi-sdk-go/blob/e3861dc9/service/mail/v1/resource.go#L2477-L2485)
+documents a two-hour lifetime and two uses per message link. Template links
+may have different limits. Keep signed URLs and raw response data private.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+
+# async fn download(client: &LarkClient, user: &RequestOption, message_id: &str, attachment_id: &str) -> Result<Option<Vec<u8>>, LarkError> {
+let attachments = client.mail().user_mailbox_message_attachment;
+let response = attachments
+    .download_url("me", message_id, &[attachment_id], user)
+    .await?;
+let Some(data) = response.data else { return Ok(None) };
+let link = data.download_urls.iter()
+    .find(|item| item.attachment_id.as_deref() == Some(attachment_id))
+    .and_then(|item| item.download_url.as_deref());
+let Some(url) = link else {
+    // Inspect data.failed_ids and data.failed_reasons for this attachment.
+    return Ok(None);
+};
+let max_bytes = 8 * 1024 * 1024; // Application limit of 8 MiB.
+Ok(Some(attachments.download(url, max_bytes).await?))
+# }
+```
+
+For a personal template, use `client.mail().user_mailbox_template_attachment`
+and pass the template ID in place of the message ID. Both resources leave
+the download decision to the caller.
+
+Pass only trusted HTTPS links returned by the service to `download`. It
+performs one external GET, bypasses the platform URL resolver and omits
+platform tokens, DPoP proofs and default headers. It follows no redirects
+and makes no retries. The client timeout applies to the request and to
+gaps between body chunks. Only a complete HTTP 200 body is returned. The
+inclusive byte limit applies even without a declared length. Zero permits
+only an empty file. See [attachment errors](api-errors.md#mail-attachment-downloads).

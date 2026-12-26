@@ -7,7 +7,8 @@ use larksuite_oapi_sdk_rs::service::common::PageQuery;
 use larksuite_oapi_sdk_rs::service::go_compatibility::GoCompatibilityEndpoint;
 use larksuite_oapi_sdk_rs::service::mail::{
     BatchGetUserMailboxMessageReqBody, GetUserMailboxMessageQuery, ListUserMailboxMessageQuery,
-    MailBodyDecodeFailure, MailMessageFormat, Message, SearchUserMailboxQuery,
+    MailAttachmentDownloadFailure, MailBodyDecodeFailure, MailMessageFormat, Message,
+    SearchUserMailboxQuery,
 };
 use larksuite_oapi_sdk_rs::{
     AccessTokenType, ApiReq, LarkClient, LarkError, ReqBody, RequestOption,
@@ -490,6 +491,14 @@ async fn reject_mail_reads(client: &LarkClient, mailbox: &str, option: &RequestO
             .await
             .unwrap_err(),
         messages.get(mailbox, "id", option).await.unwrap_err(),
+        mail.user_mailbox_message_attachment
+            .download_url(mailbox, "id", &["a"], option)
+            .await
+            .unwrap_err(),
+        mail.user_mailbox_template_attachment
+            .download_url(mailbox, "id", &["a"], option)
+            .await
+            .unwrap_err(),
         messages
             .batch_get(
                 mailbox,
@@ -572,6 +581,27 @@ async fn mail_reads_validate_identity_filters_and_bounds_before_io() {
         messages.get("me", ".", &user()).await,
         Err(LarkError::IllegalParam(_))
     ));
+    for (id, ids) in [
+        (".", &["a"][..]),
+        ("..", &["a"]),
+        (" ", &["a"]),
+        ("id", &[]),
+        ("id", &["a", " "]),
+    ] {
+        let option = RequestOption::default();
+        for error in [
+            mail.user_mailbox_message_attachment
+                .download_url("a@example.com", id, ids, &option)
+                .await
+                .unwrap_err(),
+            mail.user_mailbox_template_attachment
+                .download_url("a@example.com", id, ids, &option)
+                .await
+                .unwrap_err(),
+        ] {
+            assert!(matches!(error, LarkError::IllegalParam(_)));
+        }
+    }
     let search = SearchUserMailboxQuery::new("me");
     let keyword = "邮".repeat(51);
     for query in [
@@ -619,7 +649,11 @@ async fn mail_reads_redact_typed_raw_and_bridge_diagnostics() {
         "X-Request-Id: safe-id\r\nContent-Type: application/json\r\n",
         r#"{"code":9499,"msg":"private-echo","data":"private-bad"}"#,
     );
-    let mut replies = vec![rejected; 10];
+    let mut replies = vec![rejected; 15];
+    let linked = success(
+        json!({"download_urls":[{"attachment_id":"private-id","download_url":"https://files.invalid/?sig=private-signature"}]}),
+    );
+    replies.extend([linked.clone(), linked]);
     replies.push(success(json!({"message":{"subject":"private-content"}})));
     replies.push(http_response(
         200,
@@ -642,6 +676,7 @@ async fn mail_reads_redact_typed_raw_and_bridge_diagnostics() {
         json!(batch),
         json!({"message_ids":["private-message"],"format":"full"})
     );
+    let template_endpoint = GoCompatibilityEndpoint::GetMailV1UserMailboxesByUserMailboxIdTemplatesByTemplateIdAttachmentsDownloadUrl;
     let mut errors = vec![
         messages
             .list(mailbox, None, Some("private-cursor"), None, None, &option)
@@ -656,6 +691,28 @@ async fn mail_reads_redact_typed_raw_and_bridge_diagnostics() {
             .await
             .unwrap_err(),
         mail.user_mailbox.search(&query, &option).await.unwrap_err(),
+        mail.user_mailbox_message_attachment
+            .download_url(mailbox, "private-id", &["private-attachment"], &option)
+            .await
+            .unwrap_err(),
+        mail.user_mailbox_template_attachment
+            .download_url(mailbox, "private-id", &["private-attachment"], &option)
+            .await
+            .unwrap_err(),
+        client
+            .go_compatibility()
+            .request(
+                template_endpoint,
+                [
+                    ("user_mailbox_id", mailbox),
+                    ("template_id", "private-template"),
+                ],
+                [("attachment_ids", "private-attachment")],
+                None,
+                &option,
+            )
+            .await
+            .unwrap_err(),
     ];
     for (endpoint, body) in [
         (
@@ -684,10 +741,18 @@ async fn mail_reads_redact_typed_raw_and_bridge_diagnostics() {
     for (method, path) in [
         (http::Method::GET, "messages"),
         (http::Method::GET, "messages/private-id"),
+        (
+            http::Method::GET,
+            "messages/private-id/attachments/download_url",
+        ),
+        (
+            http::Method::GET,
+            "templates/private-id/attachments/download_url",
+        ),
         (http::Method::POST, "messages/batch_get"),
         (http::Method::POST, "search"),
     ] {
-        let parent = if method == http::Method::GET {
+        let parent = if method == http::Method::GET && !path.starts_with("templates/") {
             ".."
         } else {
             "%2e%2e"
@@ -720,25 +785,165 @@ async fn mail_reads_redact_typed_raw_and_bridge_diagnostics() {
         assert_eq!(e.code, 9499);
         assert_eq!(e.error.unwrap().log_id.as_deref(), Some("safe-id"));
     }
+    let message_links = mail
+        .user_mailbox_message_attachment
+        .download_url("me", "private-message", &["private-id"], &option)
+        .await
+        .unwrap();
+    let template_links = mail
+        .user_mailbox_template_attachment
+        .download_url(mailbox, "private-template", &["private-id"], &tenant())
+        .await
+        .unwrap();
+    assert!(!format!("{message_links:?} {template_links:?}").contains("private-"));
+    for links in [
+        message_links.data.unwrap().download_urls,
+        template_links.data.unwrap().download_urls,
+    ] {
+        assert!(!format!("{links:?}").contains("private-"));
+        assert_eq!(
+            links[0].download_url.as_deref(),
+            Some("https://files.invalid/?sig=private-signature")
+        );
+    }
     let response = messages.get(mailbox, "private-id", &option).await.unwrap();
     assert!(!format!("{response:?}").contains("private-"));
     assert_eq!(
         response.data.unwrap().message.unwrap().subject.as_deref(),
         Some("private-content")
     );
-    let control = ApiReq::new(
-        http::Method::GET,
-        "/open-apis/mail/v1/user_mailboxes/me/search",
-    );
-    let err = client
-        .raw_request_typed_with_token::<serde_json::Value>(control, AccessTokenType::User, &option)
-        .await
-        .unwrap_err();
-    assert!(matches!(err, LarkError::Api(e) if e.msg == "public-control"));
-    assert_eq!(requests.lock().unwrap().len(), 12);
+    for (method, path) in [
+        (http::Method::GET, "search"),
+        (http::Method::POST, "messages/id/attachments/download_url"),
+        (
+            http::Method::GET,
+            "templates/id/other/attachments/download_url",
+        ),
+        (http::Method::GET, "messages/id/attachments/download_urls"),
+    ] {
+        let control = ApiReq::new(
+            method,
+            format!("/open-apis/mail/v1/user_mailboxes/me/{path}"),
+        );
+        let err = client
+            .raw_request_typed_with_token::<serde_json::Value>(
+                control,
+                AccessTokenType::User,
+                &option,
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, LarkError::Api(e) if e.msg == "public-control"));
+    }
+    assert_eq!(requests.lock().unwrap().len(), 22);
     let captured = LOGS.lock().unwrap();
     let logs = String::from_utf8_lossy(&captured);
-    assert_eq!(logs.matches("lark.request method=").count(), 12);
+    assert_eq!(logs.matches("lark.request method=").count(), 22);
     assert!(!logs.contains("private-"));
     server.abort();
+}
+
+#[tokio::test]
+async fn mail_attachment_links_encode_ids_once_and_preserve_partial_results() {
+    let link = "https://files.example.invalid/a%2Fb?sig=private-value%2By";
+    let data = json!({
+        "download_urls":[{"attachment_id":"a+/=","download_url":link}],
+        "failed_ids":["b"],
+        "failed_reasons":[{"attachment_id":"b","reason":"attachment_not_found"}]
+    });
+    let mut template_data = data.clone();
+    template_data.as_object_mut().unwrap().remove("failed_ids");
+    let (addr, server, requests) =
+        mock_server_with_requests(vec![success(data.clone()), success(template_data.clone())])
+            .await;
+    let client = client(addr);
+    let response = client
+        .mail()
+        .user_mailbox_message_attachment
+        .download_url(
+            "a/中%2F@example.com",
+            "id/part%2F",
+            &["a+/=", "b"],
+            &tenant(),
+        )
+        .await
+        .unwrap();
+    let template = client
+        .mail()
+        .user_mailbox_template_attachment
+        .download_url("me", "中/part%2F", &["a+/=", "b"], &user())
+        .await
+        .unwrap();
+    assert_eq!(json!(template.data.unwrap()), template_data);
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    check(
+        &requests[0],
+        "GET /open-apis/mail/v1/user_mailboxes/a%2F%E4%B8%AD%252F@example.com/messages/id%2Fpart%252F/attachments/download_url?attachment_ids=a%2B%2F%3D&attachment_ids=b",
+        "tenant",
+        None,
+    );
+    check(
+        &requests[1],
+        "GET /open-apis/mail/v1/user_mailboxes/me/templates/%E4%B8%AD%2Fpart%252F/attachments/download_url?attachment_ids=a%2B%2F%3D&attachment_ids=b",
+        "user",
+        None,
+    );
+    assert!(!format!("{response:?}").contains("private-"));
+    let result = response.data.unwrap();
+    assert_eq!(json!(result), data);
+    assert!(!format!("{:?}", result.download_urls).contains("private-"));
+    server.abort();
+}
+
+#[tokio::test]
+async fn signed_downloads_require_https_and_hide_transport_errors() {
+    let (addr, server, requests) = mock_server_with_requests(vec![success(json!({}))]).await;
+    let client = client(addr);
+    let mail = client.mail();
+    for url in [
+        format!("http://{addr}/?sig=private-value"),
+        format!("https://private-user:pass@{addr}/"),
+        format!("https://@{addr}/"),
+        "https:///private-missing-host".into(),
+        "https://?sig=private-value".into(),
+        "/private-relative".into(),
+    ] {
+        for err in [
+            mail.user_mailbox_message_attachment
+                .download(&url, 3)
+                .await
+                .unwrap_err(),
+            mail.user_mailbox_template_attachment
+                .download(&url, 3)
+                .await
+                .unwrap_err(),
+        ] {
+            assert!(matches!(err, LarkError::IllegalParam(_)));
+            assert!(!format!("{err:?} {err}").contains("private-"));
+            assert!(err.mail_attachment_download_failure().is_none());
+        }
+    }
+    assert!(requests.lock().unwrap().is_empty());
+    server.abort();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!(
+        "https://{}/?sig=private-value",
+        listener.local_addr().unwrap()
+    );
+    let server = tokio::spawn(async move {
+        drop(listener.accept().await.unwrap());
+    });
+    let err = mail
+        .user_mailbox_message_attachment
+        .download(&url, 3)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.mail_attachment_download_failure(),
+        Some(&MailAttachmentDownloadFailure::Request)
+    );
+    assert!(!format!("{err:?} {err}").contains("private-"));
+    server.await.unwrap();
 }

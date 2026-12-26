@@ -55,6 +55,10 @@ pub enum LarkError {
         log_id: Option<String>,
     },
 
+    /// A signed Mail attachment could not be downloaded in full.
+    #[error("Mail attachment download failed: {0}")]
+    MailAttachmentDownload(#[from] crate::service::mail::MailAttachmentDownloadFailure),
+
     /// A Mail body field could not be decoded as Base64URL UTF-8 text.
     #[error("invalid Mail {field}: {reason}")]
     MailBodyDecode {
@@ -122,6 +126,16 @@ pub enum LarkError {
 }
 
 impl LarkError {
+    /// Inspect a signed attachment failure without retaining the URL or body.
+    pub fn mail_attachment_download_failure(
+        &self,
+    ) -> Option<&crate::service::mail::MailAttachmentDownloadFailure> {
+        match self {
+            Self::MailAttachmentDownload(reason) => Some(reason),
+            _ => None,
+        }
+    }
+
     /// Inspect a Mail text decoding failure without exposing the encoded value.
     pub fn mail_body_decode_failure(&self) -> Option<&crate::service::mail::MailBodyDecodeFailure> {
         match self {
