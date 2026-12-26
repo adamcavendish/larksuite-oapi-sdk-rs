@@ -2424,6 +2424,68 @@ fn modern_v2_form_action_controls_fixture_round_trips_and_validates() {
 }
 
 #[test]
+fn modern_v2_form_controls_require_unique_nonempty_names_across_control_types() {
+    use larksuite_oapi_sdk_rs::card::v2 as card;
+
+    let actions = fixture("card_json_v2/form_action_controls.json");
+    let pickers = fixture("card_json_v2/selection_picker_controls.json");
+    let controls = actions["body"]["elements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .chain(pickers["body"]["elements"].as_array().unwrap());
+    for tag in [
+        "overflow",
+        "select_static",
+        "multi_select_static",
+        "select_person",
+        "multi_select_person",
+        "date_picker",
+        "picker_time",
+        "picker_datetime",
+        "select_img",
+        "checker",
+    ] {
+        let control = controls.clone().find(|item| item["tag"] == tag).unwrap();
+        let validate = |name: Option<&str>| {
+            let mut control = control.clone();
+            if let Some(name) = name {
+                control["name"] = name.into();
+            } else {
+                control.as_object_mut().unwrap().remove("name");
+            }
+            let form = card::Form::new("approval")
+                .element(card::Element::Input(card::Input::new("reason")))
+                .element(serde_json::from_value(control).unwrap())
+                .element(card::Element::Button(
+                    card::Button::new(card::Text::plain("Submit"))
+                        .name("submit")
+                        .form_action(card::FormActionType::Submit),
+                ));
+            card::Card::new()
+                .config(card::Config::new().update_multi())
+                .body(card::Body::new().element(card::Element::Form(form)))
+                .validate()
+        };
+        assert_eq!(validate(Some("choice")), Ok(()), "{tag}");
+        for name in [None, Some("")] {
+            assert_eq!(
+                validate(name),
+                Err(card::ValidationError::MissingFormControlName(tag)),
+                "{tag} with name {name:?}"
+            );
+        }
+        assert_eq!(
+            validate(Some("reason")),
+            Err(card::ValidationError::DuplicateFormControlName(
+                "reason".into()
+            )),
+            "{tag}"
+        );
+    }
+}
+
+#[test]
 fn modern_v2_selection_and_picker_controls_fixture_round_trips_and_validates() {
     use larksuite_oapi_sdk_rs::card::v2 as card;
 
