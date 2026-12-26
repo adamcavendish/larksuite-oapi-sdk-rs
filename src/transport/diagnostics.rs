@@ -48,6 +48,7 @@ pub(crate) enum SensitiveResource {
     MinutesEdit(&'static str),
     WhiteboardExport,
     TaskAgent,
+    MailRead(&'static str),
     TaskRead(&'static str),
     VcMeetingControl(&'static str),
     VcBotControl(&'static str),
@@ -758,6 +759,32 @@ impl SensitiveResource {
         }
         let (_, raw_route) = path.rsplit_once("/open-apis/")?;
         let route = raw_route.trim_end_matches('/');
+        if let Some((mailbox, action)) = route
+            .strip_prefix("mail/v1/user_mailboxes/")
+            .and_then(|tail| tail.split_once('/'))
+            && !mailbox.is_empty()
+        {
+            let template = match (method, action) {
+                (&http::Method::GET, "messages") => {
+                    "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/messages"
+                }
+                (&http::Method::GET, action)
+                    if action
+                        .strip_prefix("messages/")
+                        .is_some_and(|id| !id.contains('/')) =>
+                {
+                    "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/messages/:message_id"
+                }
+                (&http::Method::POST, "messages/batch_get") => {
+                    "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/messages/batch_get"
+                }
+                (&http::Method::POST, "search") => {
+                    "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/search"
+                }
+                _ => return None,
+            };
+            return Some(Self::MailRead(template));
+        }
         if method == http::Method::GET
             && let Some((message, key)) = route
                 .strip_prefix("im/v1/messages/")
@@ -1008,6 +1035,7 @@ impl SensitiveResource {
             | Self::MinutesRead(template)
             | Self::MinutesEdit(template)
             | Self::ImRead(template)
+            | Self::MailRead(template)
             | Self::TaskRead(template)
             | Self::ImFeed(template)
             | Self::VcRead(template)
@@ -1060,6 +1088,7 @@ impl SensitiveResource {
             Self::MinutesEdit(_) => "Minutes edit",
             Self::WhiteboardExport => "Whiteboard export",
             Self::TaskAgent => "Task agent",
+            Self::MailRead(_) => "Mail read",
             Self::TaskRead(_) => "Task read",
             Self::VcRead(_) => "VC meeting or note",
             Self::VcMeetingControl(_) => "VC meeting control",
@@ -1128,6 +1157,7 @@ impl SensitiveResource {
                 | Self::SparkRoleRemove
                 | Self::SparkUserRoles
                 | Self::ImRead(_)
+                | Self::MailRead(_)
                 | Self::TaskRead(_)
                 | Self::VcRead(_)
                 | Self::VcMeetingControl(_)
