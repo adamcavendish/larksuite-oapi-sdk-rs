@@ -329,6 +329,31 @@ Use `CardActionHandler::new` to serialize a JSON value, including a JSON
 string. Use `new_custom` to choose the HTTP status. All three constructors
 use the same signature, credential rotation and URL challenge checks.
 
+## Subscribe to incoming mail
+
+Enable `mail.user_mailbox.event.message_received_v1` in the developer
+console. Register `on_p2_mail_user_mailbox_event_message_received_v1` on
+your webhook or WebSocket dispatcher to handle deliveries. The handler
+receives the mailbox address and message ID when available.
+
+To activate delivery for a mailbox, use a user access token with
+`mail:event`. Pass `me` for the user's primary mailbox or a mailbox address.
+
+```rust,no_run
+# use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+# async fn start(client: &LarkClient, option: &RequestOption) -> Result<(), LarkError> {
+let events = client.mail().user_mailbox_event;
+events.subscribe("me", option).await?;
+# Ok(())
+# }
+```
+
+Both `subscribe` and `unsubscribe` send `{"event_type":1}` once without
+retries or redirects. After a timeout, call `events.subscription("me", option)`
+and check whether the returned `data.event_types` contains `1` before
+retrying. Stopping the dispatcher leaves the subscription in place.
+Call `events.unsubscribe("me", option)` when the last consumer stops.
+
 ## Subscribe to Minutes and video conference events
 
 Enable each event in the developer console and grant the corresponding

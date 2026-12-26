@@ -4,7 +4,9 @@ use crate::config::Config;
 use crate::constants::AccessTokenType;
 use crate::error::LarkError;
 use crate::req::RequestOption;
-use crate::service::common::{EmptyResp, PageQuery, RestRequest};
+use crate::service::common::{
+    EmptyResp, FromV2Response, PageQuery, RestRequest, validate_path_id, validate_user_json,
+};
 
 // ── Domain types ──
 
@@ -3279,59 +3281,85 @@ pub struct UserMailboxEventResource<'a> {
 }
 
 impl UserMailboxEventResource<'_> {
-    /// POST /open-apis/mail/v1/user_mailboxes/:user_mailbox_id/event/subscribe
+    async fn change_subscription<R>(
+        &self,
+        path: &'static str,
+        user_mailbox_id: &str,
+        option: &RequestOption,
+    ) -> Result<R, LarkError>
+    where
+        R: FromV2Response<()>,
+    {
+        validate_user_json(self.config, option)?;
+        validate_path_id("user_mailbox_id", user_mailbox_id)?;
+        // Both writes have no response fields. Accept an omitted data field or an empty object.
+        let (api_resp, code_error, data) = RestRequest::new(
+            self.config,
+            http::Method::POST,
+            path,
+            vec![AccessTokenType::User],
+            option,
+        )
+        .path_param("user_mailbox_id", user_mailbox_id)
+        .json_body(&serde_json::json!({"event_type": 1}))?
+        .without_replay()
+        .send_v2::<serde::de::IgnoredAny>()
+        .await?;
+        Ok(R::from_v2_response(api_resp, code_error, data.map(|_| ())))
+    }
+
+    /// Subscribe to incoming mail for a mailbox address or `me`.
+    ///
+    /// Requires a user token with `mail:event`. Sends once without retries or redirects.
     pub async fn subscribe(
         &self,
         user_mailbox_id: &str,
         option: &RequestOption,
     ) -> Result<SubscribeUserMailboxEventResp, LarkError> {
-        let path = format!("/open-apis/mail/v1/user_mailboxes/{user_mailbox_id}/event/subscribe");
-        RestRequest::new(
-            self.config,
-            http::Method::POST,
-            path,
-            vec![AccessTokenType::User],
+        self.change_subscription(
+            "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/event/subscribe",
+            user_mailbox_id,
             option,
         )
-        .send_v2_response::<(), SubscribeUserMailboxEventResp>()
         .await
     }
 
-    /// GET /open-apis/mail/v1/user_mailboxes/:user_mailbox_id/event/subscription
+    /// List the subscribed event types for a mailbox address or `me`.
+    ///
+    /// Requires a user token with `mail:event`. Type 1 represents mail messages.
     pub async fn subscription(
         &self,
         user_mailbox_id: &str,
         option: &RequestOption,
     ) -> Result<SubscriptionUserMailboxEventResp, LarkError> {
-        let path =
-            format!("/open-apis/mail/v1/user_mailboxes/{user_mailbox_id}/event/subscription");
+        validate_user_json(self.config, option)?;
+        validate_path_id("user_mailbox_id", user_mailbox_id)?;
         RestRequest::new(
             self.config,
             http::Method::GET,
-            path,
+            "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/event/subscription",
             vec![AccessTokenType::User],
             option,
         )
+        .path_param("user_mailbox_id", user_mailbox_id)
         .send_v2_response::<SubscriptionUserMailboxEventRespData, SubscriptionUserMailboxEventResp>(
         )
         .await
     }
 
-    /// POST /open-apis/mail/v1/user_mailboxes/:user_mailbox_id/event/unsubscribe
+    /// Unsubscribe from incoming mail for a mailbox address or `me`.
+    ///
+    /// Requires a user token with `mail:event`. Sends once without retries or redirects.
     pub async fn unsubscribe(
         &self,
         user_mailbox_id: &str,
         option: &RequestOption,
     ) -> Result<UnsubscribeUserMailboxEventResp, LarkError> {
-        let path = format!("/open-apis/mail/v1/user_mailboxes/{user_mailbox_id}/event/unsubscribe");
-        RestRequest::new(
-            self.config,
-            http::Method::POST,
-            path,
-            vec![AccessTokenType::User],
+        self.change_subscription(
+            "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/event/unsubscribe",
+            user_mailbox_id,
             option,
         )
-        .send_v2_response::<(), UnsubscribeUserMailboxEventResp>()
         .await
     }
 }

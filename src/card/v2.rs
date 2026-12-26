@@ -4583,57 +4583,43 @@ fn validate_form_control_names(
         Element::Button(element) => {
             validate_form_control_name(element.name.as_deref(), "button", names)
         }
-        Element::Overflow(element) => element.control.name.as_deref().map_or_else(
-            || Err(ValidationError::MissingFormControlName("overflow")),
-            |name| validate_form_control_name(Some(name), "overflow", names),
-        ),
+        Element::Overflow(element) => {
+            validate_form_control_name(element.control.name.as_deref(), "overflow", names)
+        }
         Element::Input(element) => {
             validate_form_control_name(element.name.as_deref(), "input", names)
         }
-        Element::SelectStatic(element) => element.control.name.as_deref().map_or_else(
-            || Err(ValidationError::MissingFormControlName("select_static")),
-            |name| validate_form_control_name(Some(name), "select_static", names),
+        Element::SelectStatic(element) => {
+            validate_form_control_name(element.control.name.as_deref(), "select_static", names)
+        }
+        Element::MultiSelectStatic(element) => validate_form_control_name(
+            element.control.name.as_deref(),
+            "multi_select_static",
+            names,
         ),
-        Element::MultiSelectStatic(element) => element.control.name.as_deref().map_or_else(
-            || {
-                Err(ValidationError::MissingFormControlName(
-                    "multi_select_static",
-                ))
-            },
-            |name| validate_form_control_name(Some(name), "multi_select_static", names),
+        Element::SelectPerson(element) => {
+            validate_form_control_name(element.control.name.as_deref(), "select_person", names)
+        }
+        Element::MultiSelectPerson(element) => validate_form_control_name(
+            element.control.name.as_deref(),
+            "multi_select_person",
+            names,
         ),
-        Element::SelectPerson(element) => element.control.name.as_deref().map_or_else(
-            || Err(ValidationError::MissingFormControlName("select_person")),
-            |name| validate_form_control_name(Some(name), "select_person", names),
-        ),
-        Element::MultiSelectPerson(element) => element.control.name.as_deref().map_or_else(
-            || {
-                Err(ValidationError::MissingFormControlName(
-                    "multi_select_person",
-                ))
-            },
-            |name| validate_form_control_name(Some(name), "multi_select_person", names),
-        ),
-        Element::DatePicker(element) => element.control.name.as_deref().map_or_else(
-            || Err(ValidationError::MissingFormControlName("date_picker")),
-            |name| validate_form_control_name(Some(name), "date_picker", names),
-        ),
-        Element::PickerTime(element) => element.control.name.as_deref().map_or_else(
-            || Err(ValidationError::MissingFormControlName("picker_time")),
-            |name| validate_form_control_name(Some(name), "picker_time", names),
-        ),
-        Element::PickerDatetime(element) => element.control.name.as_deref().map_or_else(
-            || Err(ValidationError::MissingFormControlName("picker_datetime")),
-            |name| validate_form_control_name(Some(name), "picker_datetime", names),
-        ),
-        Element::SelectImg(element) => element.control.name.as_deref().map_or_else(
-            || Err(ValidationError::MissingFormControlName("select_img")),
-            |name| validate_form_control_name(Some(name), "select_img", names),
-        ),
-        Element::Checker(element) => element.control.name.as_deref().map_or_else(
-            || Err(ValidationError::MissingFormControlName("checker")),
-            |name| validate_form_control_name(Some(name), "checker", names),
-        ),
+        Element::DatePicker(element) => {
+            validate_form_control_name(element.control.name.as_deref(), "date_picker", names)
+        }
+        Element::PickerTime(element) => {
+            validate_form_control_name(element.control.name.as_deref(), "picker_time", names)
+        }
+        Element::PickerDatetime(element) => {
+            validate_form_control_name(element.control.name.as_deref(), "picker_datetime", names)
+        }
+        Element::SelectImg(element) => {
+            validate_form_control_name(element.control.name.as_deref(), "select_img", names)
+        }
+        Element::Checker(element) => {
+            validate_form_control_name(element.control.name.as_deref(), "checker", names)
+        }
         Element::ColumnSet(element) => {
             for column in &element.columns {
                 for child in &column.elements {
