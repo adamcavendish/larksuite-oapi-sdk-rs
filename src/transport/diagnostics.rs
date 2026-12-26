@@ -775,6 +775,23 @@ impl SensitiveResource {
                 {
                     "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/messages/:message_id"
                 }
+                (&http::Method::GET, action) => {
+                    let (resource, id) = action
+                        .strip_suffix("/attachments/download_url")?
+                        .split_once('/')?;
+                    if id.is_empty() || id.contains('/') {
+                        return None;
+                    }
+                    match resource {
+                        "messages" => {
+                            "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/messages/:message_id/attachments/download_url"
+                        }
+                        "templates" => {
+                            "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/templates/:template_id/attachments/download_url"
+                        }
+                        _ => return None,
+                    }
+                }
                 (&http::Method::POST, "messages/batch_get") => {
                     "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/messages/batch_get"
                 }

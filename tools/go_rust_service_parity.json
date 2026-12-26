@@ -3,10 +3,10 @@
   "go_catalog_sha256": "83740c5c71fba95bfe238a33c4a7510d39b89d64e9c17097d616e3b7499c6ce4",
   "summary": {
     "go_contracts": 1643,
-    "rust_direct_contracts": 1930,
+    "rust_direct_contracts": 1931,
     "go_compatibility_bridge_contracts": 195,
-    "typed_matches": 1524,
-    "bridge_matches": 118,
+    "typed_matches": 1525,
+    "bridge_matches": 117,
     "metadata_mismatches": 0,
     "missing_contracts": 0,
     "intentional_omissions": 1,

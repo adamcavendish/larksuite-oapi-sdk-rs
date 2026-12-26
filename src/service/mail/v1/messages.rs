@@ -152,7 +152,7 @@ impl_resp_v2!(
     redacted
 );
 
-fn validate_mailbox(
+pub(super) fn validate_mailbox(
     config: &Config,
     mailbox: &str,
     option: &RequestOption,

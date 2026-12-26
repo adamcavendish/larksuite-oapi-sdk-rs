@@ -83,6 +83,19 @@ Use `error.mail_body_decode_failure()` to distinguish Base64URL errors from
 invalid decoded UTF-8. `LarkError::MailBodyDecode` identifies the affected
 field without retaining the original body or the offending byte.
 
+## Mail attachment downloads
+
+[Attachment link lookups](mail-v1-messages.md#download-message-and-template-attachments)
+can return individual failures alongside valid links. Check the response
+data even when the platform call succeeds.
+
+For the separate byte download, an invalid HTTPS URL returns
+`LarkError::IllegalParam`. Use `error.mail_attachment_download_failure()`
+to inspect a `MailAttachmentDownloadFailure`. It distinguishes request
+failure, timeout, unexpected HTTP status, a file exceeding `max_bytes`
+and an incomplete body. Errors omit signed URLs, response headers and
+file contents. A failed attempt may still consume a use of the link.
+
 ## Sensitive requests
 
 HTTP debug logs omit request and response bodies for user approval submissions,
@@ -93,7 +106,7 @@ HTTP debug logs omit request and response bodies for user approval submissions,
 event card searches and share links,
 [time suggestions, room searches and availability checks](events-and-channels.md#scheduling-meetings-and-checking-rooms),
 Contact user searches, [IM message lists and batch reads](im-chat-and-feed-groups.md#reading-messages-and-chats-in-batches),
-[Mail message lists, details, batch reads and searches](mail-v1-messages.md),
+[Mail message lists, details, batch reads, searches and attachment link lookups](mail-v1-messages.md),
 [IM attachment downloads](im-chat-and-feed-groups.md#downloading-message-attachments),
 [IM v2 chat searches](im-chat-and-feed-groups.md#searching-visible-chats),
 [IM message searches and reaction batches](im-chat-and-feed-groups.md#searching-messages),
@@ -206,6 +219,10 @@ proof-target failure reports `LarkError::DPoPProof` and stops automatic
 reconnects before sending the request. The SDK omits clock error text.
 
 ## Source compatibility
+
+Exhaustive matches on `LarkError` need an arm for
+`LarkError::MailAttachmentDownload(_)`. Exhaustive patterns for
+`service::mail::V1` must allow the new `user_mailbox_template_attachment` field.
 
 Exhaustive matches on `LarkError` need an arm for
 `LarkError::MessageResourceDownload { reason, status, log_id }`. The complete

@@ -8,9 +8,14 @@ use crate::service::common::{
     EmptyResp, FromV2Response, PageQuery, RestRequest, validate_path_id, validate_user_json,
 };
 
+mod attachments;
 mod messages;
 mod search;
 
+pub use attachments::{
+    DownloadUrlUserMailboxTemplateAttachmentResp, DownloadUrlUserMailboxTemplateAttachmentRespData,
+    MailAttachmentDownloadFailure, UserMailboxTemplateAttachmentResource,
+};
 pub use messages::{
     BatchGetUserMailboxMessageReqBody, BatchGetUserMailboxMessageResp,
     BatchGetUserMailboxMessageRespData, GetUserMailboxMessageQuery, ListUserMailboxMessageQuery,
@@ -743,7 +748,7 @@ pub struct SendUserMailboxMessageRespData {
     pub thread_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct DownloadUrlUserMailboxMessageAttachmentRespData {
     #[serde(default)]
@@ -753,6 +758,8 @@ pub struct DownloadUrlUserMailboxMessageAttachmentRespData {
     #[serde(default)]
     pub failed_reasons: Vec<AttachmentDownloadFailedReason>,
 }
+
+redacted_debug!(DownloadUrlUserMailboxMessageAttachmentRespData);
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -910,7 +917,7 @@ pub struct ResponseAttachment {
     pub cid: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct AttachmentDownloadFailedReason {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -919,7 +926,9 @@ pub struct AttachmentDownloadFailedReason {
     pub reason: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+redacted_debug!(AttachmentDownloadFailedReason);
+
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ResponseAttachmentDownloadUrlItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -927,6 +936,8 @@ pub struct ResponseAttachmentDownloadUrlItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub download_url: Option<String>,
 }
+
+redacted_debug!(ResponseAttachmentDownloadUrlItem);
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -2190,7 +2201,8 @@ impl_resp_v2!(
 impl_resp_v2!(SendUserMailboxMessageResp, SendUserMailboxMessageRespData);
 impl_resp_v2!(
     DownloadUrlUserMailboxMessageAttachmentResp,
-    DownloadUrlUserMailboxMessageAttachmentRespData
+    DownloadUrlUserMailboxMessageAttachmentRespData,
+    redacted
 );
 impl_resp_v2!(CreateUserMailboxFolderResp, CreateUserMailboxFolderRespData);
 impl_resp_v2!(DeleteUserMailboxFolderResp, ());
@@ -2502,31 +2514,6 @@ impl UserMailboxThreadResource<'_> {
 
 pub struct UserMailboxMessageAttachmentResource<'a> {
     config: &'a Config,
-}
-
-impl UserMailboxMessageAttachmentResource<'_> {
-    /// GET /open-apis/mail/v1/user_mailboxes/:user_mailbox_id/messages/:message_id/attachments/download_url
-    pub async fn download_url(
-        &self,
-        user_mailbox_id: &str,
-        message_id: &str,
-        attachment_ids: &[&str],
-        option: &RequestOption,
-    ) -> Result<DownloadUrlUserMailboxMessageAttachmentResp, LarkError> {
-        let path = format!(
-            "/open-apis/mail/v1/user_mailboxes/{user_mailbox_id}/messages/{message_id}/attachments/download_url"
-        );
-        RestRequest::new(
-            self.config,
-            http::Method::GET,
-            path,
-            vec![AccessTokenType::Tenant, AccessTokenType::User],
-            option,
-        )
-        .query_values("attachment_ids", Some(attachment_ids.iter().copied()))
-        .send_v2_response::<DownloadUrlUserMailboxMessageAttachmentRespData, DownloadUrlUserMailboxMessageAttachmentResp>()
-        .await
-    }
 }
 
 // ── UserMailboxFolder resource ──
@@ -3391,6 +3378,8 @@ pub struct V1<'a> {
     pub user_mailbox_message: UserMailboxMessageResource<'a>,
     pub user_mailbox_thread: UserMailboxThreadResource<'a>,
     pub user_mailbox_message_attachment: UserMailboxMessageAttachmentResource<'a>,
+    /// Retrieve attachment links for a personal mail template.
+    pub user_mailbox_template_attachment: UserMailboxTemplateAttachmentResource<'a>,
     pub user_mailbox_folder: UserMailboxFolderResource<'a>,
     pub user_mailbox_mail_contact: UserMailboxMailContactResource<'a>,
     pub user_mailbox_rule: UserMailboxRuleResource<'a>,
@@ -3414,6 +3403,7 @@ impl<'a> V1<'a> {
             user_mailbox_message: UserMailboxMessageResource { config },
             user_mailbox_thread: UserMailboxThreadResource { config },
             user_mailbox_message_attachment: UserMailboxMessageAttachmentResource { config },
+            user_mailbox_template_attachment: UserMailboxTemplateAttachmentResource { config },
             user_mailbox_folder: UserMailboxFolderResource { config },
             user_mailbox_mail_contact: UserMailboxMailContactResource { config },
             user_mailbox_rule: UserMailboxRuleResource { config },
