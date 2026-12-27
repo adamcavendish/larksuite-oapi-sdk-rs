@@ -1,7 +1,8 @@
 # Send and read Mail messages
 
 Use `client.mail().user_mailbox_message` for individual messages. For
-conversations, see [mailbox threads](mail-v1-threads.md).
+conversations, see [mailbox threads](mail-v1-threads.md). To review a
+message before sending or schedule it for later, use [Mail drafts](mail-v1-drafts.md).
 
 Listing, getting and batch reading accept user or tenant tokens. Supply a
 mailbox address for tenant access. With a user token, `me` selects the user's
