@@ -39,13 +39,14 @@ pub(crate) struct RequestPolicy {
 impl RequestPolicy {
     pub(crate) fn for_request(config: &Config, req: &ApiReq) -> Self {
         let sensitive = SensitiveResource::for_request(config, req);
-        // Raw and compatibility requests must also submit Mail writes only once.
-        let replay = if req.http_method == http::Method::POST
-            && matches!(sensitive, Some(SensitiveResource::MailWrite(_)))
-        {
-            ReplayPolicy::Never
-        } else {
-            ReplayPolicy::Standard
+        // Include raw and compatibility submissions without changing draft PUT or DELETE.
+        let replay = match (&req.http_method, sensitive) {
+            (&http::Method::POST, Some(SensitiveResource::MailWrite(_)))
+            | (
+                &http::Method::PUT,
+                Some(SensitiveResource::MailWrite(diagnostics::MAIL_MESSAGE_MODIFY)),
+            ) => ReplayPolicy::Never,
+            _ => ReplayPolicy::Standard,
         };
         Self { replay, sensitive }
     }

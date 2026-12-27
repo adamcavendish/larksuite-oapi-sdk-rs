@@ -47,8 +47,8 @@ examples, features, and coverage.
 - [Mail drafts](mail-v1-drafts.md) covers replacing and reviewing saved EML,
   handling blocked submissions, scheduling delivery and cancelling a send.
 - [Mail messages](mail-v1-messages.md) covers sending, per-recipient delivery
-  status, recall, label filters, batch reads, body decoding, resumable searches and
-  bounded downloads of message and template attachments.
+  status, recall, label and folder changes, Trash, batch reads, body decoding,
+  resumable searches and bounded attachment downloads.
 - [Mail v1 user-mailbox threads](mail-v1-threads.md) covers conversation reads
   and batch label, folder, and Trash operations with user or tenant credentials.
 - [Spark app export](spark-app-export.md) covers streaming source archives,

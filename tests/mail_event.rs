@@ -6,10 +6,11 @@ use larksuite_oapi_sdk_rs::events::mail::P2UserMailboxEventMessageReceivedV1;
 use larksuite_oapi_sdk_rs::service::common::PageQuery;
 use larksuite_oapi_sdk_rs::service::go_compatibility::GoCompatibilityEndpoint;
 use larksuite_oapi_sdk_rs::service::mail::{
-    BatchGetUserMailboxMessageReqBody, GetUserMailboxMessageQuery, ListUserMailboxMessageQuery,
+    BatchGetUserMailboxMessageReqBody, BatchModifyUserMailboxThreadReqBody,
+    BatchTrashUserMailboxThreadReqBody, GetUserMailboxMessageQuery, ListUserMailboxMessageQuery,
     MailAttachmentDownloadFailure, MailBodyDecodeFailure, MailDraftFormat, MailDraftSendOutcome,
-    MailDraftSendTime, MailMessageFormat, MailRecallOutcome, Message, SearchUserMailboxQuery,
-    SendUserMailboxMessageReqBody,
+    MailDraftSendTime, MailMessageChanges, MailMessageFormat, MailRecallOutcome, Message,
+    SearchUserMailboxQuery, SendUserMailboxMessageReqBody,
 };
 use larksuite_oapi_sdk_rs::{
     AccessTokenType, ApiReq, LarkClient, LarkError, ReqBody, RequestOption,
@@ -510,7 +511,10 @@ async fn mail_search_stops_on_missing_or_repeated_continuations() {
     server.abort();
 }
 
-async fn reject_mail_reads(client: &LarkClient, mailbox: &str, option: &RequestOption) {
+async fn reject_mail_operations(client: &LarkClient, mailbox: &str, option: &RequestOption) {
+    for err in management_errors(client, mailbox, option).await {
+        assert!(matches!(err, LarkError::IllegalParam(_)));
+    }
     let mail = client.mail();
     let messages = mail.user_mailbox_message;
     for err in [
@@ -556,7 +560,7 @@ async fn reject_mail_reads(client: &LarkClient, mailbox: &str, option: &RequestO
 }
 
 #[tokio::test]
-async fn mail_reads_validate_identity_filters_and_bounds_before_io() {
+async fn mail_operations_validate_identity_filters_and_bounds_before_io() {
     let (addr, server, requests) = mock_server_with_requests(vec![success(json!({}))]).await;
     let client = client(addr);
     let mut headers = http::HeaderMap::new();
@@ -564,7 +568,7 @@ async fn mail_reads_validate_identity_filters_and_bounds_before_io() {
         http::header::AUTHORIZATION,
         "Bearer override".parse().unwrap(),
     );
-    reject_mail_reads(&client, "..", &user()).await;
+    reject_mail_operations(&client, "..", &user()).await;
     for option in [
         RequestOption {
             user_access_token: Some(" ".into()),
@@ -579,16 +583,16 @@ async fn mail_reads_validate_identity_filters_and_bounds_before_io() {
             ..user()
         },
     ] {
-        reject_mail_reads(&client, "a@example.com", &option).await;
+        reject_mail_operations(&client, "a@example.com", &option).await;
     }
-    reject_mail_reads(&client, "me", &tenant()).await;
-    reject_mail_reads(&client, "me", &RequestOption::default()).await;
+    reject_mail_operations(&client, "me", &tenant()).await;
+    reject_mail_operations(&client, "me", &RequestOption::default()).await;
     let overridden = LarkClient::builder("app", "secret")
         .base_url(format!("http://{addr}"))
         .default_headers(headers)
         .build()
         .unwrap();
-    reject_mail_reads(&overridden, "me", &user()).await;
+    reject_mail_operations(&overridden, "me", &user()).await;
     let mail = client.mail();
     let messages = mail.user_mailbox_message;
     let sent = mail.user_mailbox_sent_message;
@@ -694,7 +698,7 @@ async fn mail_requests_redact_typed_raw_and_bridge_diagnostics() {
         "X-Request-Id: safe-id\r\nContent-Type: application/json\r\n",
         r#"{"code":9499,"msg":"private-echo","data":"private-bad"}"#,
     );
-    let mut replies = vec![rejected; 35];
+    let mut replies = vec![rejected; 35 + MANAGEMENT_CALLS];
     let linked = success(
         json!({"download_urls":[{"attachment_id":"private-id","download_url":"https://files.invalid/?sig=private-signature"}]}),
     );
@@ -792,6 +796,7 @@ async fn mail_requests_redact_typed_raw_and_bridge_diagnostics() {
             .await
             .unwrap_err(),
     ];
+    errors.extend(all_management_errors(&client, mailbox, &option).await);
     for endpoint in [
         GoCompatibilityEndpoint::PostMailV1UserMailboxesByUserMailboxIdMessagesByMessageIdRecall,
         GoCompatibilityEndpoint::GetMailV1UserMailboxesByUserMailboxIdMessagesByMessageIdRecall,
@@ -956,10 +961,13 @@ async fn mail_requests_redact_typed_raw_and_bridge_diagnostics() {
             .unwrap_err();
         assert!(matches!(err, LarkError::Api(e) if e.msg == "public-control"));
     }
-    assert_eq!(requests.lock().unwrap().len(), 49);
+    assert_eq!(requests.lock().unwrap().len(), 49 + MANAGEMENT_CALLS);
     let captured = LOGS.lock().unwrap();
     let logs = String::from_utf8_lossy(&captured);
-    assert_eq!(logs.matches("lark.request method=").count(), 49);
+    assert_eq!(
+        logs.matches("lark.request method=").count(),
+        49 + MANAGEMENT_CALLS
+    );
     assert!(!logs.contains("private-"));
     server.abort();
 }
@@ -1787,5 +1795,362 @@ async fn recall_never_replays_after_timeout_redirect_or_managed_token_rejection(
         "managed",
         None,
     );
+    server.abort();
+}
+
+#[tokio::test]
+async fn thread_writes_accept_empty_objects_null_and_missing_data() {
+    let replies = [
+        r#"{"code":0,"msg":"private-ok","data":{}}"#,
+        r#"{"code":0,"data":null}"#,
+        r#"{"code":0}"#,
+    ];
+    let (addr, server, requests) = mock_server_with_requests(
+        replies
+            .into_iter()
+            .flat_map(|body| [http_response(200, body), http_response(200, body)])
+            .collect(),
+    )
+    .await;
+    let client = client(addr);
+    let threads = client.mail().user_mailbox_thread;
+    for expected in [Some(()), None, None] {
+        let modified = threads
+            .batch_modify(
+                "me",
+                &BatchModifyUserMailboxThreadReqBody {
+                    thread_ids: vec!["t".into()],
+                    add_folder: Some("ARCHIVED".into()),
+                    ..Default::default()
+                },
+                &user(),
+            )
+            .await
+            .unwrap();
+        assert!(modified.success());
+        assert_eq!(modified.data, expected);
+        let trashed = threads
+            .batch_trash(
+                "me",
+                &BatchTrashUserMailboxThreadReqBody {
+                    thread_ids: vec!["t".into()],
+                },
+                &user(),
+            )
+            .await
+            .unwrap();
+        assert!(trashed.success());
+        assert_eq!(trashed.data, expected);
+        assert!(!format!("{modified:?} {trashed:?}").contains("private-"));
+    }
+    assert_eq!(requests.lock().unwrap().len(), 6);
+    server.abort();
+}
+
+#[tokio::test]
+async fn mail_management_writes_do_not_replay_and_leave_neighboring_routes_alone() {
+    let (addr, server, requests) = mock_server_with_requests(vec![http_response(504, "")]).await;
+    let client = client(addr);
+    for err in all_management_errors(&client, "me", &user()).await {
+        assert!(matches!(err, LarkError::ServerTimeout(_)));
+    }
+    assert_eq!(requests.lock().unwrap().len(), MANAGEMENT_CALLS);
+    for (method, path) in [
+        (http::Method::POST, "messages/id/modify"),
+        (http::Method::PUT, "messages/more/id/modify"),
+        (http::Method::PUT, "drafts/id"),
+        (http::Method::POST, "messages/batch_get"),
+        (http::Method::GET, "threads/id"),
+    ] {
+        let req = ApiReq::new(
+            method,
+            format!("/open-apis/mail/v1/user_mailboxes/me/{path}"),
+        );
+        let err = client
+            .raw_request_with_token(req, AccessTokenType::User, &user())
+            .await
+            .unwrap_err();
+        assert!(matches!(err, LarkError::ServerTimeout(_)));
+    }
+    assert_eq!(requests.lock().unwrap().len(), MANAGEMENT_CALLS + 5 * 3);
+    server.abort();
+}
+
+// Six write routes, each exercised through the typed API, Go bridge and raw API.
+const MANAGEMENT_CALLS: usize = 6 * 3;
+
+async fn all_management_errors(
+    client: &LarkClient,
+    mailbox: &str,
+    option: &RequestOption,
+) -> Vec<LarkError> {
+    let mut errors = Vec::from(management_errors(client, mailbox, option).await);
+    let endpoints = [
+        GoCompatibilityEndpoint::PutMailV1UserMailboxesByUserMailboxIdMessagesByMessageIdModify,
+        GoCompatibilityEndpoint::PostMailV1UserMailboxesByUserMailboxIdMessagesByMessageIdTrash,
+        GoCompatibilityEndpoint::PostMailV1UserMailboxesByUserMailboxIdMessagesBatchModify,
+        GoCompatibilityEndpoint::PostMailV1UserMailboxesByUserMailboxIdMessagesBatchTrash,
+        GoCompatibilityEndpoint::PostMailV1UserMailboxesByUserMailboxIdThreadsBatchModify,
+        GoCompatibilityEndpoint::PostMailV1UserMailboxesByUserMailboxIdThreadsBatchTrash,
+    ];
+    for endpoint in endpoints {
+        let meta = endpoint.meta();
+        let mut params = vec![("user_mailbox_id", mailbox)];
+        if meta.path.contains(":message_id") {
+            params.push(("message_id", "private-id/a"));
+        }
+        errors.push(
+            client
+                .go_compatibility()
+                .request(endpoint, params, [] as [(&str, &str); 0], None, option)
+                .await
+                .unwrap_err(),
+        );
+        let path = meta
+            .path
+            .replace(":user_mailbox_id", &format!("{mailbox}/extra/%2e%2e"))
+            .replace(":message_id", "private-id%2Fa");
+        let mut req = ApiReq::new(meta.method, format!("/gateway{path}/"));
+        req.supported_access_token_types = meta.supported_access_token_types.to_vec();
+        errors.push(
+            client
+                .raw_request_typed::<serde_json::Value>(&req, option)
+                .await
+                .unwrap_err(),
+        );
+    }
+    errors
+}
+
+#[tokio::test]
+async fn message_actions_use_message_ids_and_send_exactly_one_batch() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        http_response(200, r#"{"code":0,"msg":"private-ok","data":{}}"#),
+        http_response(200, r#"{"code":0,"data":null}"#),
+        http_response(200, r#"{"code":0}"#),
+        success(json!({})),
+    ])
+    .await;
+    let client = client(addr);
+    let messages = client.mail().user_mailbox_message;
+    let mailbox = "a/b@example.com";
+    let decline = MailMessageChanges::new().remove_label_ids(&["READ_RECEIPT_REQUEST"]);
+    let response = messages
+        .modify("me", "m/邮%2F", &decline, &user())
+        .await
+        .unwrap();
+    assert!(response.success());
+    assert_eq!(response.data, Some(()));
+    assert!(!format!("{response:?}").contains("private-"));
+    let move_and_flag = MailMessageChanges::new()
+        .add_label_ids(&["FLAGGED", "custom"])
+        .remove_label_ids(&["UNREAD"])
+        .add_folder("ARCHIVED");
+    let batch = messages
+        .batch_modify(mailbox, &["b", "a/1"], &move_and_flag, &tenant())
+        .await
+        .unwrap();
+    assert!(batch.success());
+    assert_eq!(batch.data, None);
+    assert!(
+        messages
+            .trash(mailbox, "m/1%2F", &tenant())
+            .await
+            .unwrap()
+            .success()
+    );
+    let ids: Vec<_> = (0..21).map(|n| format!("id-{n}")).collect();
+    let refs: Vec<_> = ids.iter().map(String::as_str).collect();
+    assert!(
+        messages
+            .batch_trash("me", &refs, &user())
+            .await
+            .unwrap()
+            .success()
+    );
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 4);
+    check(
+        &requests[0],
+        "PUT /open-apis/mail/v1/user_mailboxes/me/messages/m%2F%E9%82%AE%252F/modify",
+        "user",
+        Some(json!({"remove_label_ids":["READ_RECEIPT_REQUEST"]})),
+    );
+    check(
+        &requests[1],
+        "POST /open-apis/mail/v1/user_mailboxes/a%2Fb@example.com/messages/batch_modify",
+        "tenant",
+        Some(
+            json!({"message_ids":["b","a/1"], "add_label_ids":["FLAGGED","custom"],"remove_label_ids":["UNREAD"],"add_folder":"ARCHIVED"}),
+        ),
+    );
+    check(
+        &requests[2],
+        "POST /open-apis/mail/v1/user_mailboxes/a%2Fb@example.com/messages/m%2F1%252F/trash",
+        "tenant",
+        None,
+    );
+    check(
+        &requests[3],
+        "POST /open-apis/mail/v1/user_mailboxes/me/messages/batch_trash",
+        "user",
+        Some(json!({"message_ids":ids})),
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn message_actions_validate_before_token_lookup_or_io() {
+    let (addr, server, requests) = mock_server_with_requests(vec![success(json!({}))]).await;
+    let client = client(addr);
+    let messages = client.mail().user_mailbox_message;
+    let option = RequestOption::default();
+    let mailbox = "user@example.com";
+    let change = MailMessageChanges::new().add_folder("INBOX");
+    for invalid in [
+        MailMessageChanges::new().add_label_ids(&[]),
+        MailMessageChanges::new().remove_label_ids(&[" "]),
+        MailMessageChanges::new().add_label_ids(&["", "custom"]),
+        MailMessageChanges::new()
+            .add_label_ids(&["private-label"])
+            .remove_label_ids(&["private-label"]),
+        MailMessageChanges::new().add_folder(" "),
+        MailMessageChanges::new().add_folder("Trash"),
+    ] {
+        for result in [
+            messages.modify(mailbox, "id", &invalid, &option).await,
+            messages
+                .batch_modify(mailbox, &["id"], &invalid, &option)
+                .await,
+        ] {
+            let err = result.unwrap_err();
+            assert!(matches!(err, LarkError::IllegalParam(_)));
+            assert!(!format!("{err:?}").contains("private-"));
+        }
+    }
+    for id in ["", " ", ".", ".."] {
+        for result in [
+            messages.modify(mailbox, id, &change, &option).await,
+            messages.trash(mailbox, id, &option).await,
+        ] {
+            assert!(matches!(result, Err(LarkError::IllegalParam(_))));
+        }
+    }
+    for ids in [&[][..], &["id", " "]] {
+        for result in [
+            messages.batch_modify(mailbox, ids, &change, &option).await,
+            messages.batch_trash(mailbox, ids, &option).await,
+        ] {
+            assert!(matches!(result, Err(LarkError::IllegalParam(_))));
+        }
+    }
+    assert!(requests.lock().unwrap().is_empty());
+    server.abort();
+}
+
+async fn management_errors(
+    client: &LarkClient,
+    mailbox: &str,
+    option: &RequestOption,
+) -> [LarkError; 6] {
+    let mail = client.mail();
+    let messages = mail.user_mailbox_message;
+    let threads = mail.user_mailbox_thread;
+    let changes = MailMessageChanges::new().add_folder("private-folder");
+    let modify = BatchModifyUserMailboxThreadReqBody {
+        thread_ids: vec!["private-thread".into()],
+        add_folder: Some("private-folder".into()),
+        ..Default::default()
+    };
+    let trash = BatchTrashUserMailboxThreadReqBody {
+        thread_ids: vec!["private-thread".into()],
+    };
+    assert!(!format!("{modify:?} {trash:?}").contains("private-"));
+    [
+        messages
+            .modify(mailbox, "private-id", &changes, option)
+            .await
+            .unwrap_err(),
+        messages
+            .trash(mailbox, "private-id", option)
+            .await
+            .unwrap_err(),
+        messages
+            .batch_modify(mailbox, &["private-id"], &changes, option)
+            .await
+            .unwrap_err(),
+        messages
+            .batch_trash(mailbox, &["private-id"], option)
+            .await
+            .unwrap_err(),
+        threads
+            .batch_modify(mailbox, &modify, option)
+            .await
+            .unwrap_err(),
+        threads
+            .batch_trash(mailbox, &trash, option)
+            .await
+            .unwrap_err(),
+    ]
+}
+
+#[tokio::test]
+async fn mail_writes_stop_on_redirect_token_rejection_and_malformed_envelopes() {
+    let redirect = http_response_with_headers(307, "Location: /redirect\r\n", "");
+    let token = http_response(
+        200,
+        r#"{"code":0,"tenant_access_token":"managed","expire":7200}"#,
+    );
+    let rejected = http_response_with_headers(
+        401,
+        "Content-Type: application/json\r\nX-Request-Id: safe-id\r\n",
+        r#"{"code":99991663,"msg":"private-echo"}"#,
+    );
+    let malformed = http_response(200, r#"{"code":0,"data":{"private-key":"private-value"}"#);
+    let mut replies = vec![redirect; MANAGEMENT_CALLS];
+    replies.push(token);
+    replies.extend(vec![rejected; MANAGEMENT_CALLS]);
+    replies.extend(vec![malformed; 6]);
+    let expected = replies.len();
+    let (addr, server, requests) = mock_server_with_requests(replies).await;
+    let client = client(addr);
+    for err in all_management_errors(&client, "me", &user()).await {
+        assert!(matches!(err, LarkError::Http(aioduct::Error::Status(code)) if code == 307));
+    }
+    let option = RequestOption::default();
+    for err in all_management_errors(&client, "a@example.com", &option).await {
+        assert!(!format!("{err:?} {err}").contains("private-"));
+        let LarkError::Api(error) = err else {
+            panic!("expected token rejection");
+        };
+        assert_eq!(error.code, 99991663);
+        assert_eq!(error.error.unwrap().log_id.as_deref(), Some("safe-id"));
+    }
+    for err in management_errors(&client, "me", &user()).await {
+        assert!(matches!(err, LarkError::Http(_)));
+        assert!(!format!("{err:?} {err}").contains("private-"));
+    }
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), expected);
+    assert!(
+        requests[MANAGEMENT_CALLS]
+            .starts_with("POST /open-apis/auth/v3/tenant_access_token/internal")
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn mail_writes_preserve_business_errors_on_http_success() {
+    let rejection = http_response(
+        200,
+        r#"{"code":9191,"msg":"private-echo","data":{"private-key":42}}"#,
+    );
+    let (addr, server, requests) = mock_server_with_requests(vec![rejection]).await;
+    let client = client(addr);
+    for err in management_errors(&client, "me", &user()).await {
+        assert!(!format!("{err:?} {err}").contains("private-"));
+        assert!(matches!(err, LarkError::Api(e) if e.code == 9191));
+    }
+    assert_eq!(requests.lock().unwrap().len(), 6);
     server.abort();
 }

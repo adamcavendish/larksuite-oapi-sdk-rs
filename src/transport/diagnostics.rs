@@ -5,6 +5,9 @@ use crate::error::LarkError;
 use crate::req::ApiReq;
 use crate::resp::{ApiResp, CodeError, CodeErrorInfo};
 
+pub(super) const MAIL_MESSAGE_MODIFY: &str =
+    "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/messages/:message_id/modify";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SensitiveResource {
     ApprovalInitiation,
@@ -784,6 +787,34 @@ impl SensitiveResource {
                 (&http::Method::POST, "search") => {
                     "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/search"
                 }
+                (&http::Method::PUT, action)
+                    if action
+                        .strip_prefix("messages/")
+                        .and_then(|s| s.strip_suffix("/modify"))
+                        .is_some_and(|id| !id.is_empty() && !id.contains('/')) =>
+                {
+                    return Some(Self::MailWrite(MAIL_MESSAGE_MODIFY));
+                }
+                (&http::Method::POST, "messages/batch_modify") => {
+                    return Some(Self::MailWrite(
+                        "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/messages/batch_modify",
+                    ));
+                }
+                (&http::Method::POST, "messages/batch_trash") => {
+                    return Some(Self::MailWrite(
+                        "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/messages/batch_trash",
+                    ));
+                }
+                (&http::Method::POST, "threads/batch_modify") => {
+                    return Some(Self::MailWrite(
+                        "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/threads/batch_modify",
+                    ));
+                }
+                (&http::Method::POST, "threads/batch_trash") => {
+                    return Some(Self::MailWrite(
+                        "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/threads/batch_trash",
+                    ));
+                }
                 (&http::Method::POST, "messages/send") => {
                     return Some(Self::MailWrite(
                         "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/messages/send",
@@ -815,6 +846,9 @@ impl SensitiveResource {
                     return match (resource, operation) {
                         ("drafts", "send") => Some(Self::MailWrite(
                             "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/drafts/:draft_id/send",
+                        )),
+                        ("messages", "trash") => Some(Self::MailWrite(
+                            "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/messages/:message_id/trash",
                         )),
                         ("messages", "cancel_scheduled_send") => Some(Self::MailWrite(
                             "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/messages/:message_id/cancel_scheduled_send",
