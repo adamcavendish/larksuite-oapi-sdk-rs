@@ -9,12 +9,19 @@ use crate::service::common::{
 };
 
 mod attachments;
+mod drafts;
 mod messages;
 mod search;
 
 pub use attachments::{
     DownloadUrlUserMailboxTemplateAttachmentResp, DownloadUrlUserMailboxTemplateAttachmentRespData,
     MailAttachmentDownloadFailure, UserMailboxTemplateAttachmentResource,
+};
+pub use drafts::{
+    AutomationSendDisable, ListUserMailboxDraftResp, ListUserMailboxDraftRespData, MailDraft,
+    MailDraftActionResp, MailDraftData, MailDraftFormat, MailDraftPages, MailDraftResp,
+    MailDraftSendOutcome, MailDraftSendTime, SendUserMailboxDraftResp,
+    SendUserMailboxDraftRespData, UserMailboxDraftResource,
 };
 pub use messages::{
     BatchGetUserMailboxMessageReqBody, BatchGetUserMailboxMessageResp,
@@ -3389,6 +3396,8 @@ pub struct V1<'a> {
     pub user: UserResource<'a>,
     pub user_mailbox: UserMailboxResource<'a>,
     pub user_mailbox_alias: UserMailboxAliasResource<'a>,
+    /// Manage and submit personal drafts with a user token.
+    pub user_mailbox_draft: UserMailboxDraftResource<'a>,
     pub user_mailbox_event: UserMailboxEventResource<'a>,
     pub user_mailbox_message: UserMailboxMessageResource<'a>,
     pub user_mailbox_thread: UserMailboxThreadResource<'a>,
@@ -3414,6 +3423,7 @@ impl<'a> V1<'a> {
             user: UserResource { config },
             user_mailbox: UserMailboxResource { config },
             user_mailbox_alias: UserMailboxAliasResource { config },
+            user_mailbox_draft: UserMailboxDraftResource { config },
             user_mailbox_event: UserMailboxEventResource { config },
             user_mailbox_message: UserMailboxMessageResource { config },
             user_mailbox_thread: UserMailboxThreadResource { config },

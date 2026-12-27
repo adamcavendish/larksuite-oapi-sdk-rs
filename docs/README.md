@@ -44,6 +44,8 @@ examples, features, and coverage.
   resource requests, plus key stores, rotation, and clock correction.
 - [Attendance queries](attendance-user-tasks.md) covers partial results,
   reused employee numbers and overtime shifts with shared punch IDs.
+- [Mail drafts](mail-v1-drafts.md) covers replacing and reviewing saved EML,
+  handling blocked submissions, scheduling delivery and cancelling a send.
 - [Mail messages](mail-v1-messages.md) covers sending, per-recipient delivery
   status, label filters, batch reads, body decoding, resumable searches and
   bounded downloads of message and template attachments.

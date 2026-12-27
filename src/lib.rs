@@ -52,6 +52,9 @@ mod guide_doctests {
     #[doc = include_str!("../docs/im-chat-and-feed-groups.md")]
     mod im_chat_and_feed_groups {}
 
+    #[doc = include_str!("../docs/mail-v1-drafts.md")]
+    mod mail_drafts {}
+
     #[doc = include_str!("../docs/mail-v1-messages.md")]
     mod mail_messages {}
 

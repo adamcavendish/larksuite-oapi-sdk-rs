@@ -24,6 +24,11 @@ the same transport behavior for its curated newer-Go-SDK endpoint set. See
 [`examples/raw_api.rs`](../examples/raw_api.rs) and
 [`examples/go_compatibility_endpoint.rs`](../examples/go_compatibility_endpoint.rs).
 
+Mail now limits direct sends, draft creation, draft submission and scheduled
+send cancellation to one POST attempt across typed, raw and compatibility
+requests. Check the [draft outcome](mail-v1-drafts.md#submit-a-reviewed-draft)
+before treating an API success as an accepted submission.
+
 ## Compatibility metadata and service contracts
 
 The GoCompatibility endpoint metadata is generated from the Go SDK's

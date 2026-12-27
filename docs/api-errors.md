@@ -107,6 +107,7 @@ event card searches and share links,
 [time suggestions, room searches and availability checks](events-and-channels.md#scheduling-meetings-and-checking-rooms),
 Contact user searches, [IM message lists and batch reads](im-chat-and-feed-groups.md#reading-messages-and-chats-in-batches),
 [attendance task queries](attendance-user-tasks.md),
+[Mail drafts and scheduled sends](mail-v1-drafts.md),
 [Mail sends, delivery status, message lists, details, batch reads, searches and attachment link lookups](mail-v1-messages.md),
 [IM attachment downloads](im-chat-and-feed-groups.md#downloading-message-attachments),
 [IM v2 chat searches](im-chat-and-feed-groups.md#searching-visible-chats),
@@ -223,7 +224,8 @@ reconnects before sending the request. The SDK omits clock error text.
 
 Exhaustive matches on `LarkError` need an arm for
 `LarkError::MailAttachmentDownload(_)`. Exhaustive patterns for
-`service::mail::V1` must allow the new `user_mailbox_template_attachment` field.
+`service::mail::V1` must allow the `user_mailbox_template_attachment` and
+`user_mailbox_draft` fields.
 
 Exhaustive matches on `LarkError` need an arm for
 `LarkError::MessageResourceDownload { reason, status, log_id }`. The complete

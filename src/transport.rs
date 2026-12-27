@@ -38,10 +38,16 @@ pub(crate) struct RequestPolicy {
 
 impl RequestPolicy {
     pub(crate) fn for_request(config: &Config, req: &ApiReq) -> Self {
-        Self {
-            sensitive: SensitiveResource::for_request(config, req),
-            ..Self::default()
-        }
+        let sensitive = SensitiveResource::for_request(config, req);
+        // Raw and compatibility requests must also submit Mail writes only once.
+        let replay = if req.http_method == http::Method::POST
+            && matches!(sensitive, Some(SensitiveResource::MailWrite(_)))
+        {
+            ReplayPolicy::Never
+        } else {
+            ReplayPolicy::Standard
+        };
+        Self { replay, sensitive }
     }
 }
 

@@ -7,8 +7,9 @@ use larksuite_oapi_sdk_rs::service::common::PageQuery;
 use larksuite_oapi_sdk_rs::service::go_compatibility::GoCompatibilityEndpoint;
 use larksuite_oapi_sdk_rs::service::mail::{
     BatchGetUserMailboxMessageReqBody, GetUserMailboxMessageQuery, ListUserMailboxMessageQuery,
-    MailAttachmentDownloadFailure, MailBodyDecodeFailure, MailMessageFormat, Message,
-    SearchUserMailboxQuery, SendUserMailboxMessageReqBody,
+    MailAttachmentDownloadFailure, MailBodyDecodeFailure, MailDraftFormat, MailDraftSendOutcome,
+    MailDraftSendTime, MailMessageFormat, Message, SearchUserMailboxQuery,
+    SendUserMailboxMessageReqBody,
 };
 use larksuite_oapi_sdk_rs::{
     AccessTokenType, ApiReq, LarkClient, LarkError, ReqBody, RequestOption,
@@ -85,8 +86,18 @@ async fn mail_event_writes_send_the_numeric_event_type_and_status_has_no_body() 
 
 async fn assert_rejected(client: &LarkClient, mailbox: &str, option: &RequestOption) {
     let events = client.mail().user_mailbox_event;
+    let drafts = client.mail().user_mailbox_draft;
     let messages = client.mail().user_mailbox_message;
     for error in [
+        drafts
+            .list(mailbox, PageQuery::new(), option)
+            .await
+            .unwrap_err(),
+        drafts.create(mailbox, b"EML", option).await.unwrap_err(),
+        drafts
+            .send(mailbox, "id", MailDraftSendTime::Now, option)
+            .await
+            .unwrap_err(),
         messages
             .send(mailbox, &SendUserMailboxMessageReqBody::default(), option)
             .await
@@ -652,7 +663,7 @@ async fn mail_reads_validate_identity_filters_and_bounds_before_io() {
 }
 
 #[tokio::test]
-async fn mail_reads_redact_typed_raw_and_bridge_diagnostics() {
+async fn mail_requests_redact_typed_raw_and_bridge_diagnostics() {
     static LOGS: Mutex<Vec<u8>> = Mutex::new(Vec::new());
     let _guard = tracing::subscriber::set_default(
         tracing_subscriber::fmt()
@@ -666,7 +677,7 @@ async fn mail_reads_redact_typed_raw_and_bridge_diagnostics() {
         "X-Request-Id: safe-id\r\nContent-Type: application/json\r\n",
         r#"{"code":9499,"msg":"private-echo","data":"private-bad"}"#,
     );
-    let mut replies = vec![rejected; 20];
+    let mut replies = vec![rejected; 29];
     let linked = success(
         json!({"download_urls":[{"attachment_id":"private-id","download_url":"https://files.invalid/?sig=private-signature"}]}),
     );
@@ -697,6 +708,10 @@ async fn mail_reads_redact_typed_raw_and_bridge_diagnostics() {
     let status_endpoint =
         GoCompatibilityEndpoint::GetMailV1UserMailboxesByUserMailboxIdMessagesByMessageIdSendStatus;
     let mut errors = vec![
+        mail.user_mailbox_draft
+            .send(mailbox, "private-draft", MailDraftSendTime::Now, &option)
+            .await
+            .unwrap_err(),
         messages
             .send(mailbox, &outgoing_mail(), &option)
             .await
@@ -754,6 +769,10 @@ async fn mail_reads_redact_typed_raw_and_bridge_diagnostics() {
     ];
     for (endpoint, body) in [
         (
+            GoCompatibilityEndpoint::PostMailV1UserMailboxesByUserMailboxIdDrafts,
+            json!({"raw":"private-eml"}),
+        ),
+        (
             GoCompatibilityEndpoint::PostMailV1UserMailboxesByUserMailboxIdMessagesBatchGet,
             json!(batch),
         ),
@@ -787,6 +806,16 @@ async fn mail_reads_redact_typed_raw_and_bridge_diagnostics() {
             http::Method::GET,
             "templates/private-id/attachments/download_url",
         ),
+        (http::Method::GET, "drafts"),
+        (http::Method::GET, "drafts/private-id"),
+        (http::Method::POST, "drafts"),
+        (http::Method::PUT, "drafts/private-id"),
+        (http::Method::DELETE, "drafts/private-id"),
+        (http::Method::POST, "drafts/private-id/send"),
+        (
+            http::Method::POST,
+            "messages/private-id/cancel_scheduled_send",
+        ),
         (http::Method::POST, "messages/send"),
         (http::Method::GET, "messages/private-id/send_status"),
         (http::Method::POST, "messages/batch_get"),
@@ -802,7 +831,7 @@ async fn mail_reads_redact_typed_raw_and_bridge_diagnostics() {
             format!("/gateway/open-apis/mail/v1/user_mailboxes/{mailbox}/extra/{parent}/{path}/"),
         );
         req.query_params.set("page_token", "private-cursor");
-        if req.http_method == http::Method::POST {
+        if matches!(req.http_method, http::Method::POST | http::Method::PUT) {
             req.body = Some(ReqBody::Json(json!({"query":"private-query"}).into()));
         }
         errors.push(
@@ -857,6 +886,8 @@ async fn mail_reads_redact_typed_raw_and_bridge_diagnostics() {
         (http::Method::POST, "messages/id/send_status"),
         (http::Method::GET, "messages/id/more/send_status"),
         (http::Method::POST, "messages/send_preview"),
+        (http::Method::POST, "drafts//send"),
+        (http::Method::GET, "drafts/id/send"),
         (http::Method::POST, "messages/id/attachments/download_url"),
         (
             http::Method::GET,
@@ -878,10 +909,10 @@ async fn mail_reads_redact_typed_raw_and_bridge_diagnostics() {
             .unwrap_err();
         assert!(matches!(err, LarkError::Api(e) if e.msg == "public-control"));
     }
-    assert_eq!(requests.lock().unwrap().len(), 30);
+    assert_eq!(requests.lock().unwrap().len(), 41);
     let captured = LOGS.lock().unwrap();
     let logs = String::from_utf8_lossy(&captured);
-    assert_eq!(logs.matches("lark.request method=").count(), 30);
+    assert_eq!(logs.matches("lark.request method=").count(), 41);
     assert!(!logs.contains("private-"));
     server.abort();
 }
@@ -1113,5 +1144,414 @@ async fn mail_delivery_is_explicit_and_keeps_each_recipient_status() {
         "user",
         None,
     );
+    server.abort();
+}
+
+#[tokio::test]
+async fn mail_posts_do_not_replay_through_raw_or_compatibility_requests() {
+    let (addr, server, requests) = mock_server_with_requests(vec![http_response(504, "")]).await;
+    let client = client(addr);
+    let option = user();
+    let bridge = client.go_compatibility();
+    for (endpoint, id) in [
+        (GoCompatibilityEndpoint::PostMailV1UserMailboxesByUserMailboxIdDrafts, None),
+        (
+            GoCompatibilityEndpoint::PostMailV1UserMailboxesByUserMailboxIdDraftsByDraftIdSend,
+            Some("draft_id"),
+        ),
+        (
+            GoCompatibilityEndpoint::PostMailV1UserMailboxesByUserMailboxIdMessagesByMessageIdCancelScheduledSend,
+            Some("message_id"),
+        ),
+    ] {
+        let mut params = vec![("user_mailbox_id", "me")];
+        if let Some(key) = id {
+            params.push((key, "a/b"));
+        }
+        let err = bridge
+            .request(endpoint, params, [] as [(&str, &str); 0], None, &option)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, LarkError::ServerTimeout(_)));
+    }
+    assert_eq!(requests.lock().unwrap().len(), 3);
+    for action in [
+        "messages/send",
+        "drafts",
+        "drafts/a%2Fb/send",
+        "drafts/open-apis/send",
+        "messages/m/cancel_scheduled_send",
+    ] {
+        let req = ApiReq::new(
+            http::Method::POST,
+            format!("/gateway/open-apis/mail/v1/user_mailboxes/me/{action}"),
+        );
+        let err = client
+            .raw_request_with_token(req, AccessTokenType::User, &option)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, LarkError::ServerTimeout(_)));
+    }
+    assert_eq!(requests.lock().unwrap().len(), 8);
+    for action in [
+        "drafts/other/send_preview",
+        "drafts/extra/id/send",
+        "messages/id/send",
+        "drafts/id/cancel_scheduled_send",
+    ] {
+        let req = ApiReq::new(
+            http::Method::POST,
+            format!("/open-apis/mail/v1/user_mailboxes/me/{action}"),
+        );
+        let err = client
+            .raw_request_with_token(req, AccessTokenType::User, &option)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, LarkError::ServerTimeout(_)));
+    }
+    assert_eq!(requests.lock().unwrap().len(), 20);
+    server.abort();
+}
+
+#[tokio::test]
+async fn draft_changes_encode_whole_messages_and_use_the_latest_id() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({"draft":{"id":"private-a/%2F"},"reference":"private-preview"})),
+        success(json!({"draft":{"id":"private-b","message":{"subject":"private-subject"}},"reference":"private-new"})),
+        success(json!({"draft":{"id":"private-b","message":{"raw":"private-raw"}}})),
+        success(json!({})),
+        success(json!({})),
+        success(json!({})),
+        http_response(200, r#"{"code":0}"#),
+    ]).await;
+    let client = client(addr);
+    let drafts = client.mail().user_mailbox_draft;
+    let option = user();
+    let mailbox = "a/中%2F@example.invalid";
+    let saved = drafts
+        .create(mailbox, b"Subject: one\r\n\r\nX\xfb\xff", &option)
+        .await
+        .unwrap();
+    assert!(!format!("{saved:?} {:?}", saved.data).contains("private-"));
+    let data = saved.data.unwrap();
+    assert_eq!(data.reference.as_deref(), Some("private-preview"));
+    let id = data.draft.unwrap().id.unwrap();
+    let updated = drafts
+        .update(mailbox, &id, b"Subject: two\r\n\r\nreplacement", &option)
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    assert_eq!(updated.reference.as_deref(), Some("private-new"));
+    let draft = updated.draft.unwrap();
+    assert!(!format!("{draft:?}").contains("private-"));
+    assert_eq!(
+        draft.message.unwrap().subject.as_deref(),
+        Some("private-subject")
+    );
+    let id = draft.id.unwrap();
+    assert_eq!(id, "private-b");
+    let read = drafts
+        .get(mailbox, &id, Some(MailDraftFormat::Raw), &option)
+        .await
+        .unwrap();
+    let message = read.data.unwrap().draft.unwrap().message.unwrap();
+    assert_eq!(message.raw.as_deref(), Some("private-raw"));
+    for format in [
+        Some(MailDraftFormat::Full),
+        Some(MailDraftFormat::Metadata),
+        None,
+    ] {
+        assert!(
+            drafts
+                .get(mailbox, &id, format, &option)
+                .await
+                .unwrap()
+                .success()
+        );
+    }
+    let deleted = drafts.delete(mailbox, &id, &option).await.unwrap();
+    assert!(deleted.success() && deleted.data.is_none());
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 7);
+    let path = "/open-apis/mail/v1/user_mailboxes/a%2F%E4%B8%AD%252F@example.invalid/drafts";
+    check(
+        &requests[0],
+        &format!("POST {path}"),
+        "user",
+        Some(json!({"raw":"U3ViamVjdDogb25lDQoNClj7_w=="})),
+    );
+    check(
+        &requests[1],
+        &format!("PUT {path}/private-a%2F%252F"),
+        "user",
+        Some(json!({"raw":"U3ViamVjdDogdHdvDQoNCnJlcGxhY2VtZW50"})),
+    );
+    for (req, query) in
+        requests[2..6]
+            .iter()
+            .zip(["?format=raw", "?format=full", "?format=metadata", ""])
+    {
+        check(req, &format!("GET {path}/private-b{query}"), "user", None);
+    }
+    check(
+        &requests[6],
+        &format!("DELETE {path}/private-b"),
+        "user",
+        None,
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn draft_send_checks_mailbox_policy_before_message_id_and_never_polls() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({"message_id":"private-id","automation_send_disable":{"reason":"private-reason","reference":"private-link"}})),
+        success(json!({"automation_send_disable":{}})),
+        success(json!({"message_id":"  "})),
+        http_response(200, r#"{"code":0}"#),
+        success(json!({"message_id":"m/1%2F","thread_id":"thread","recall_status":"new-value"})),
+        success(json!({})),
+    ]).await;
+    let client = client(addr);
+    let drafts = client.mail().user_mailbox_draft;
+    let option = user();
+    for reason in [Some("private-reason"), None] {
+        let sent = drafts
+            .send("me", "d/1%2F", MailDraftSendTime::Now, &option)
+            .await
+            .unwrap();
+        assert!(!sent.success());
+        let MailDraftSendOutcome::Disabled(block) = sent.outcome() else {
+            panic!("expected a policy block")
+        };
+        assert!(!format!("{sent:?} {:?} {block:?}", sent.data).contains("private-"));
+        assert_eq!(block.reason.as_deref(), reason);
+        if reason.is_some() {
+            assert_eq!(block.reference.as_deref(), Some("private-link"));
+            assert_eq!(sent.data.unwrap().message_id.as_deref(), Some("private-id"));
+        }
+    }
+    for _ in 0..2 {
+        let sent = drafts
+            .send("me", "d/1%2F", MailDraftSendTime::Now, &option)
+            .await
+            .unwrap();
+        assert!(!sent.success());
+        assert!(matches!(sent.outcome(), MailDraftSendOutcome::Unknown));
+    }
+    let at = time::OffsetDateTime::now_utc().unix_timestamp() + 3600;
+    let sent = drafts
+        .send("me", "d/1%2F", MailDraftSendTime::At(at), &option)
+        .await
+        .unwrap();
+    assert!(sent.success());
+    let data = sent.data.as_ref().unwrap();
+    assert_eq!(data.thread_id.as_deref(), Some("thread"));
+    assert_eq!(data.recall_status.as_deref(), Some("new-value"));
+    let MailDraftSendOutcome::Accepted(id) = sent.outcome() else {
+        panic!("expected an accepted submission")
+    };
+    let cancelled = drafts
+        .cancel_scheduled_send("me", id, &option)
+        .await
+        .unwrap();
+    assert!(cancelled.success() && cancelled.data.is_some());
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 6);
+    let path = "POST /open-apis/mail/v1/user_mailboxes/me/drafts/d%2F1%252F/send";
+    for req in &requests[..4] {
+        check(req, path, "user", None);
+    }
+    check(
+        &requests[4],
+        path,
+        "user",
+        Some(json!({"send_time":at.to_string()})),
+    );
+    check(
+        &requests[5],
+        "POST /open-apis/mail/v1/user_mailboxes/me/messages/m%2F1%252F/cancel_scheduled_send",
+        "user",
+        None,
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn draft_pages_resume_across_empty_pages_and_stop_on_invalid_cursors() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        http_response(504, ""),
+        success(json!({"has_more":true,"page_token":"next+/= %"})),
+        http_response(200, r#"{"code":123,"msg":"private-echo"}"#),
+        success(json!({"items":[{"id":"private-id"}],"has_more":false})),
+        success(json!({"has_more":true,"page_token":"start"})),
+        success(json!({"has_more":true})),
+    ])
+    .await;
+    let client = client(addr);
+    let drafts = client.mail().user_mailbox_draft;
+    let option = user();
+    let page = PageQuery::new().page_size(100).page_token("start");
+    let mut pages = drafts.list_pages("me", page, &option);
+    assert!(requests.lock().unwrap().is_empty());
+    assert!(
+        pages
+            .next()
+            .await
+            .unwrap()
+            .unwrap()
+            .data
+            .unwrap()
+            .items
+            .is_empty()
+    );
+    assert!(matches!(pages.next().await, Err(LarkError::Api(_))));
+    assert_eq!(pages.next_page_token(), Some("next+/= %"));
+    let last = pages.next().await.unwrap().unwrap();
+    assert!(!format!("{last:?} {:?}", last.data).contains("private-"));
+    assert_eq!(
+        last.data.unwrap().items[0].id.as_deref(),
+        Some("private-id")
+    );
+    assert!(pages.next().await.unwrap().is_none());
+    for missing in [false, true] {
+        let mut pages = drafts.list_pages("me", page, &option);
+        let error = pages.next().await.unwrap_err();
+        if missing {
+            assert!(matches!(error, LarkError::MissingPageToken));
+        } else {
+            assert!(matches!(error, LarkError::RepeatedPageToken));
+        }
+        assert!(pages.next().await.unwrap().is_none());
+    }
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 6);
+    for (i, req) in requests.iter().enumerate() {
+        let token = if (2..4).contains(&i) {
+            "next%2B%2F%3D+%25"
+        } else {
+            "start"
+        };
+        check(
+            req,
+            &format!(
+                "GET /open-apis/mail/v1/user_mailboxes/me/drafts?page_size=100&page_token={token}"
+            ),
+            "user",
+            None,
+        );
+    }
+    server.abort();
+}
+
+#[tokio::test]
+async fn draft_validation_precedes_io_and_writes_stop_on_failure() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        http_response_with_headers(307, "Location: /redirect\r\n", ""),
+        http_response(200, r#"{"code":99991663,"msg":"private-expired"}"#),
+        http_response(504, ""),
+    ])
+    .await;
+    let client = client(addr);
+    let drafts = client.mail().user_mailbox_draft;
+    let option = user();
+    let soon = time::OffsetDateTime::now_utc().unix_timestamp() + 299;
+    let oversized = vec![0; 39_321_601];
+    for err in [
+        drafts.get("me", "..", None, &option).await.unwrap_err(),
+        drafts.create("me", &[], &option).await.unwrap_err(),
+        drafts.create("me", &oversized, &option).await.unwrap_err(),
+        drafts
+            .update("me", " ", b"body", &option)
+            .await
+            .unwrap_err(),
+        drafts.update("me", "d", &[], &option).await.unwrap_err(),
+        drafts.delete("me", ".", &option).await.unwrap_err(),
+        drafts
+            .send("me", "", MailDraftSendTime::Now, &option)
+            .await
+            .unwrap_err(),
+        drafts
+            .send("me", "d", MailDraftSendTime::At(soon), &option)
+            .await
+            .unwrap_err(),
+        drafts
+            .cancel_scheduled_send("me", " ", &option)
+            .await
+            .unwrap_err(),
+    ] {
+        assert!(matches!(err, LarkError::IllegalParam(_)));
+    }
+    for page in [
+        PageQuery::new().page_size(0),
+        PageQuery::new().page_size(101),
+        PageQuery::new().page_token(""),
+    ] {
+        assert!(matches!(
+            drafts.list("me", page, &option).await,
+            Err(LarkError::IllegalParam(_))
+        ));
+    }
+    assert!(requests.lock().unwrap().is_empty());
+    let err = drafts
+        .send("me", "d", MailDraftSendTime::Now, &option)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, LarkError::Http(aioduct::Error::Status(code)) if code == 307));
+    let err = drafts
+        .cancel_scheduled_send("me", "m", &option)
+        .await
+        .unwrap_err();
+    assert!(!format!("{err:?} {err}").contains("private-"));
+    assert!(matches!(err, LarkError::Api(e) if e.code == 99991663));
+    assert!(matches!(
+        drafts.create("me", b"body", &option).await,
+        Err(LarkError::ServerTimeout(_))
+    ));
+    assert!(matches!(
+        drafts.update("me", "d", b"body", &option).await,
+        Err(LarkError::ServerTimeout(_))
+    ));
+    assert!(matches!(
+        drafts.delete("me", "d", &option).await,
+        Err(LarkError::ServerTimeout(_))
+    ));
+    assert_eq!(requests.lock().unwrap().len(), 5);
+    server.abort();
+}
+
+#[tokio::test]
+async fn mail_raw_redirect_and_bridge_token_rejection_stop_after_one_post() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        http_response_with_headers(307, "Location: /redirect\r\n", ""),
+        http_response(200, r#"{"code":99991663,"msg":"private-echo"}"#),
+    ])
+    .await;
+    let client = client(addr);
+    let option = user();
+    let req = ApiReq::new(
+        http::Method::POST,
+        "/open-apis/mail/v1/user_mailboxes/me/messages/send",
+    );
+    let err = client
+        .raw_request_with_token(req, AccessTokenType::User, &option)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, LarkError::Http(aioduct::Error::Status(code)) if code == 307));
+    let err = client
+        .go_compatibility()
+        .request(
+            GoCompatibilityEndpoint::PostMailV1UserMailboxesByUserMailboxIdDraftsByDraftIdSend,
+            [("user_mailbox_id", "me"), ("draft_id", "private-id")],
+            [] as [(&str, &str); 0],
+            Some(ReqBody::Json(json!({"send_time":"2000000000"}).into())),
+            &option,
+        )
+        .await
+        .unwrap_err();
+    assert!(!format!("{err:?} {err}").contains("private-"));
+    assert!(matches!(err, LarkError::Api(e) if e.code == 99991663));
+    assert_eq!(requests.lock().unwrap().len(), 2);
     server.abort();
 }

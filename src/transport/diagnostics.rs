@@ -49,7 +49,7 @@ pub(crate) enum SensitiveResource {
     WhiteboardExport,
     TaskAgent,
     MailRead(&'static str),
-    MailSend,
+    MailWrite(&'static str),
     AttendanceTasks,
     TaskRead(&'static str),
     VcMeetingControl(&'static str),
@@ -759,10 +759,11 @@ impl SensitiveResource {
                 }
             }
         }
-        let (_, raw_route) = path.rsplit_once("/open-apis/")?;
-        let route = raw_route.trim_end_matches('/');
-        if let Some((mailbox, action)) = route
-            .strip_prefix("mail/v1/user_mailboxes/")
+        // Mailbox, draft and message IDs can themselves be named "open-apis".
+        if let Some((mailbox, action)) = path
+            .trim_end_matches('/')
+            .rsplit_once("/open-apis/mail/v1/user_mailboxes/")
+            .map(|(_, tail)| tail)
             .and_then(|tail| tail.split_once('/'))
             && !mailbox.is_empty()
         {
@@ -777,7 +778,53 @@ impl SensitiveResource {
                 {
                     "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/messages/:message_id"
                 }
-                (&http::Method::POST, "messages/send") => return Some(Self::MailSend),
+                (&http::Method::POST, "messages/batch_get") => {
+                    "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/messages/batch_get"
+                }
+                (&http::Method::POST, "search") => {
+                    "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/search"
+                }
+                (&http::Method::POST, "messages/send") => {
+                    return Some(Self::MailWrite(
+                        "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/messages/send",
+                    ));
+                }
+                (&http::Method::POST, "drafts") => {
+                    return Some(Self::MailWrite(
+                        "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/drafts",
+                    ));
+                }
+                (&http::Method::POST, action) => {
+                    let (resource, tail) = action.split_once('/')?;
+                    let (id, operation) = tail.split_once('/')?;
+                    if id.is_empty() {
+                        return None;
+                    }
+                    return match (resource, operation) {
+                        ("drafts", "send") => Some(Self::MailWrite(
+                            "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/drafts/:draft_id/send",
+                        )),
+                        ("messages", "cancel_scheduled_send") => Some(Self::MailWrite(
+                            "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/messages/:message_id/cancel_scheduled_send",
+                        )),
+                        _ => None,
+                    };
+                }
+                (&http::Method::GET, "drafts") => {
+                    "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/drafts"
+                }
+                (&http::Method::GET | &http::Method::PUT | &http::Method::DELETE, action)
+                    if action
+                        .strip_prefix("drafts/")
+                        .is_some_and(|id| !id.is_empty() && !id.contains('/')) =>
+                {
+                    let template =
+                        "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/drafts/:draft_id";
+                    if method != http::Method::GET {
+                        return Some(Self::MailWrite(template));
+                    }
+                    template
+                }
                 (&http::Method::GET, action)
                     if action
                         .strip_prefix("messages/")
@@ -803,16 +850,12 @@ impl SensitiveResource {
                         _ => return None,
                     }
                 }
-                (&http::Method::POST, "messages/batch_get") => {
-                    "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/messages/batch_get"
-                }
-                (&http::Method::POST, "search") => {
-                    "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/search"
-                }
                 _ => return None,
             };
             return Some(Self::MailRead(template));
         }
+        let (_, raw_route) = path.rsplit_once("/open-apis/")?;
+        let route = raw_route.trim_end_matches('/');
         if method == http::Method::GET
             && let Some((message, key)) = route
                 .strip_prefix("im/v1/messages/")
@@ -1058,9 +1101,6 @@ impl SensitiveResource {
                 Some("/open-apis/minutes/v1/minutes/:minute_token/permissions/apply")
             }
             Self::WhiteboardExport => Some("/open-apis/board/v1/whiteboards/:whiteboard_id/export"),
-            Self::MailSend => {
-                Some("/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/messages/send")
-            }
             Self::AttendanceTasks => Some("/open-apis/attendance/v1/user_tasks/query"),
             Self::CalendarFreeBusy(template)
             | Self::CalendarEvent(template)
@@ -1071,6 +1111,7 @@ impl SensitiveResource {
             | Self::MinutesEdit(template)
             | Self::ImRead(template)
             | Self::MailRead(template)
+            | Self::MailWrite(template)
             | Self::TaskRead(template)
             | Self::ImFeed(template)
             | Self::VcRead(template)
@@ -1124,7 +1165,7 @@ impl SensitiveResource {
             Self::WhiteboardExport => "Whiteboard export",
             Self::TaskAgent => "Task agent",
             Self::MailRead(_) => "Mail read",
-            Self::MailSend => "Mail send",
+            Self::MailWrite(_) => "Mail write",
             Self::AttendanceTasks => "Attendance task query",
             Self::TaskRead(_) => "Task read",
             Self::VcRead(_) => "VC meeting or note",
@@ -1195,7 +1236,7 @@ impl SensitiveResource {
                 | Self::SparkUserRoles
                 | Self::ImRead(_)
                 | Self::MailRead(_)
-                | Self::MailSend
+                | Self::MailWrite(_)
                 | Self::AttendanceTasks
                 | Self::TaskRead(_)
                 | Self::VcRead(_)
