@@ -4,15 +4,13 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE;
 use serde::{Deserialize, Serialize};
 
-use super::Message;
+use super::{Message, send_action};
 use crate::config::Config;
 use crate::constants::AccessTokenType;
 use crate::error::LarkError;
 use crate::req::RequestOption;
 use crate::resp::ApiResp;
-use crate::service::common::{
-    FromV2Response, PageQuery, RestRequest, validate_path_id, validate_user_json,
-};
+use crate::service::common::{PageQuery, RestRequest, validate_path_id, validate_user_json};
 use crate::service::search_cursor::{SearchCursor, continuation};
 
 /// Content to return for a saved draft.
@@ -69,16 +67,6 @@ impl_resp_v2!(
     redacted
 );
 impl_resp_v2!(MailDraftActionResp, (), redacted);
-
-// Both deletion and cancellation can return an empty object or omit data.
-async fn send_action(request: RestRequest<'_>) -> Result<MailDraftActionResp, LarkError> {
-    let (api_resp, code_error, data) = request.send_v2::<serde::de::IgnoredAny>().await?;
-    Ok(MailDraftActionResp::from_v2_response(
-        api_resp,
-        code_error,
-        data.map(|_| ()),
-    ))
-}
 
 /// When Mail should submit the saved draft.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -10,6 +10,7 @@ use crate::service::common::{
 
 mod attachments;
 mod drafts;
+mod message_actions;
 mod messages;
 mod search;
 mod sent_messages;
@@ -24,6 +25,7 @@ pub use drafts::{
     MailDraftSendOutcome, MailDraftSendTime, SendUserMailboxDraftResp,
     SendUserMailboxDraftRespData, UserMailboxDraftResource,
 };
+pub use message_actions::{MailMessageActionResp, MailMessageChanges};
 pub use messages::{
     BatchGetUserMailboxMessageReqBody, BatchGetUserMailboxMessageResp,
     BatchGetUserMailboxMessageRespData, GetUserMailboxMessageQuery, ListUserMailboxMessageQuery,
@@ -39,6 +41,19 @@ pub use sent_messages::{
     MailRecallOutcome, RecallDetailItem, RecallUserMailboxSentMessageResp,
     RecallUserMailboxSentMessageRespData, UserMailboxSentMessageResource,
 };
+
+// Mail actions can return an empty object, null or no data field.
+// Decode the platform envelope before discarding the action payload.
+async fn send_action<R>(request: RestRequest<'_>) -> Result<R, LarkError>
+where
+    R: FromV2Response<()>,
+{
+    let (api_resp, code_error, data) = request
+        .without_replay()
+        .send_v2::<serde::de::IgnoredAny>()
+        .await?;
+    Ok(R::from_v2_response(api_resp, code_error, data.map(|_| ())))
+}
 
 // ── Domain types ──
 
@@ -2179,7 +2194,7 @@ pub struct ReorderUserMailboxRuleReqBody {
 }
 
 /// Changes labels or the folder for a batch of mail conversations.
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Clone, Default, Serialize)]
 pub struct BatchModifyUserMailboxThreadReqBody {
     pub thread_ids: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2191,7 +2206,7 @@ pub struct BatchModifyUserMailboxThreadReqBody {
 }
 
 /// Moves a batch of mail conversations to Trash.
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Clone, Default, Serialize)]
 pub struct BatchTrashUserMailboxThreadReqBody {
     pub thread_ids: Vec<String>,
 }
@@ -2205,8 +2220,10 @@ impl_resp_v2!(
 );
 impl_resp_v2!(GetUserMailboxThreadResp, GetUserMailboxThreadRespData);
 impl_resp_v2!(ListUserMailboxThreadResp, ListUserMailboxThreadRespData);
-impl_resp_v2!(BatchModifyUserMailboxThreadResp, ());
-impl_resp_v2!(BatchTrashUserMailboxThreadResp, ());
+redacted_debug!(BatchModifyUserMailboxThreadReqBody);
+impl_resp_v2!(BatchModifyUserMailboxThreadResp, (), redacted);
+redacted_debug!(BatchTrashUserMailboxThreadReqBody);
+impl_resp_v2!(BatchTrashUserMailboxThreadResp, (), redacted);
 impl_resp_v2!(
     GetByCardUserMailboxMessageResp,
     GetByCardUserMailboxMessageRespData
@@ -2498,13 +2515,17 @@ impl UserMailboxThreadResource<'_> {
     }
 
     /// POST /open-apis/mail/v1/user_mailboxes/:user_mailbox_id/threads/batch_modify
+    ///
+    /// Requires a user or tenant token with `mail:user_mailbox.message:modify`.
+    /// Sends one batch without retries or redirects.
     pub async fn batch_modify(
         &self,
         user_mailbox_id: &str,
         body: &BatchModifyUserMailboxThreadReqBody,
         option: &RequestOption,
     ) -> Result<BatchModifyUserMailboxThreadResp, LarkError> {
-        RestRequest::new(
+        messages::validate_mailbox(self.config, user_mailbox_id, option)?;
+        let request = RestRequest::new(
             self.config,
             http::Method::POST,
             "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/threads/batch_modify",
@@ -2512,19 +2533,22 @@ impl UserMailboxThreadResource<'_> {
             option,
         )
         .path_param("user_mailbox_id", user_mailbox_id)
-        .json_body(body)?
-        .send_v2_response::<(), BatchModifyUserMailboxThreadResp>()
-        .await
+        .json_body(body)?;
+        send_action(request).await
     }
 
     /// POST /open-apis/mail/v1/user_mailboxes/:user_mailbox_id/threads/batch_trash
+    ///
+    /// Requires a user or tenant token with `mail:user_mailbox.message:modify`.
+    /// Sends one batch without retries or redirects.
     pub async fn batch_trash(
         &self,
         user_mailbox_id: &str,
         body: &BatchTrashUserMailboxThreadReqBody,
         option: &RequestOption,
     ) -> Result<BatchTrashUserMailboxThreadResp, LarkError> {
-        RestRequest::new(
+        messages::validate_mailbox(self.config, user_mailbox_id, option)?;
+        let request = RestRequest::new(
             self.config,
             http::Method::POST,
             "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/threads/batch_trash",
@@ -2532,9 +2556,8 @@ impl UserMailboxThreadResource<'_> {
             option,
         )
         .path_param("user_mailbox_id", user_mailbox_id)
-        .json_body(body)?
-        .send_v2_response::<(), BatchTrashUserMailboxThreadResp>()
-        .await
+        .json_body(body)?;
+        send_action(request).await
     }
 }
 

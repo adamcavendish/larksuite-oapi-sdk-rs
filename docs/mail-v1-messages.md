@@ -57,6 +57,45 @@ in Unix seconds. Status codes are 0 (unknown), 1 (delivering), 2 (retrying),
 3 (bounced), 4 (delivered), 5 (awaiting approval) and 6 (rejected).
 Treat missing details and unfamiliar codes as inconclusive.
 
+## Change labels, move messages or send them to Trash
+
+Use `client.mail().user_mailbox_message` with `mail:user_mailbox.message:modify`.
+A user token accepts `me` or a mailbox address. With a tenant token, supply
+the address. Pass original message IDs from a list, search or received event.
+For changes covering a whole conversation, use [thread operations](mail-v1-threads.md).
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+use larksuite_oapi_sdk_rs::service::mail::MailMessageChanges;
+
+# async fn organize(client: &LarkClient, user: &RequestOption, id: &str, batch: &[&str]) -> Result<(), LarkError> {
+let messages = client.mail().user_mailbox_message;
+// Decline an outstanding read receipt request without sending a receipt.
+let decline = MailMessageChanges::new().remove_label_ids(&["READ_RECEIPT_REQUEST"]);
+messages.modify("me", id, &decline, user).await?;
+
+// Mark the selected messages as read, flag them and archive them in one call.
+let archive = MailMessageChanges::new()
+    .remove_label_ids(&["UNREAD"])
+    .add_label_ids(&["FLAGGED"])
+    .add_folder("ARCHIVED");
+messages.batch_modify("me", batch, &archive, user).await?;
+# Ok(())
+# }
+```
+
+Supply a folder ID or at least one label change. Empty label slices are
+omitted. A label cannot appear in both sets. To move messages to Trash,
+call `trash(mailbox, message_id, option)` or
+`batch_trash(mailbox, message_ids, option)`. Both move mail to the deleted
+items folder without permanently deleting it.
+
+Each batch call takes a nonempty slice and submits it as one request.
+The SDK does not split batches or perform extra label and folder lookups.
+All four writes make one attempt without redirects. After a timeout, check
+the affected messages before deciding whether to submit another change.
+A successful response acknowledges the request without individual results.
+
 ## Recall a delivered message
 
 Use `client.mail().user_mailbox_sent_message` with a user or tenant token.

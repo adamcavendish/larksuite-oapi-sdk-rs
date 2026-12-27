@@ -197,6 +197,15 @@ pub(super) fn validate_mailbox(
     }
 }
 
+pub(super) fn validate_message_ids(ids: &[&str]) -> Result<(), LarkError> {
+    if ids.is_empty() || ids.iter().any(|id| id.trim().is_empty()) {
+        return Err(LarkError::IllegalParam(
+            "expected nonblank message IDs".into(),
+        ));
+    }
+    Ok(())
+}
+
 impl UserMailboxMessageResource<'_> {
     /// Read delivery status for a business message ID with a user token and
     /// `mail:user_mailbox.message:readonly`. Normal GET retries apply.
@@ -295,11 +304,7 @@ impl UserMailboxMessageResource<'_> {
         option: &RequestOption,
     ) -> Result<BatchGetUserMailboxMessageResp, LarkError> {
         validate_mailbox(self.config, mailbox, option)?;
-        if body.message_ids.is_empty() || body.message_ids.iter().any(|id| id.trim().is_empty()) {
-            return Err(LarkError::IllegalParam(
-                "expected nonblank message IDs".into(),
-            ));
-        }
+        validate_message_ids(body.message_ids)?;
         RestRequest::new(
             self.config,
             http::Method::POST,
