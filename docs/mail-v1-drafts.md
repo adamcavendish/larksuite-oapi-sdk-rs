@@ -109,7 +109,9 @@ To cancel a scheduled submission, call
 `drafts.cancel_scheduled_send("me", message_id, user).await?` with the
 **message ID**. Mail moves the message back to drafts. For delivery status,
 [check each recipient](mail-v1-messages.md#send-once-and-check-delivery)
-after the send time. The SDK never polls or resubmits on your behalf.
+after the send time. For a delivered message, use the same message ID to
+[request recall and check progress](mail-v1-messages.md#recall-a-delivered-message).
+The SDK never polls or resubmits on your behalf.
 
 Typed draft writes make one attempt. Raw and Go compatibility requests
 also disable retries and redirects for the POST routes that create a draft,

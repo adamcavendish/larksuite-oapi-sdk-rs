@@ -12,6 +12,7 @@ mod attachments;
 mod drafts;
 mod messages;
 mod search;
+mod sent_messages;
 
 pub use attachments::{
     DownloadUrlUserMailboxTemplateAttachmentResp, DownloadUrlUserMailboxTemplateAttachmentRespData,
@@ -32,6 +33,11 @@ pub use messages::{
 pub use search::{
     MailSearchItem, MailSearchMeta, MailSearchPages, SearchUserMailboxQuery, SearchUserMailboxResp,
     SearchUserMailboxRespData,
+};
+pub use sent_messages::{
+    GetRecallDetailUserMailboxSentMessageResp, GetRecallDetailUserMailboxSentMessageRespData,
+    MailRecallOutcome, RecallDetailItem, RecallUserMailboxSentMessageResp,
+    RecallUserMailboxSentMessageRespData, UserMailboxSentMessageResource,
 };
 
 // ── Domain types ──
@@ -3400,6 +3406,8 @@ pub struct V1<'a> {
     pub user_mailbox_draft: UserMailboxDraftResource<'a>,
     pub user_mailbox_event: UserMailboxEventResource<'a>,
     pub user_mailbox_message: UserMailboxMessageResource<'a>,
+    /// Request a recall and check per-recipient progress for sent mail.
+    pub user_mailbox_sent_message: UserMailboxSentMessageResource<'a>,
     pub user_mailbox_thread: UserMailboxThreadResource<'a>,
     pub user_mailbox_message_attachment: UserMailboxMessageAttachmentResource<'a>,
     /// Retrieve attachment links for a personal mail template.
@@ -3426,6 +3434,7 @@ impl<'a> V1<'a> {
             user_mailbox_draft: UserMailboxDraftResource { config },
             user_mailbox_event: UserMailboxEventResource { config },
             user_mailbox_message: UserMailboxMessageResource { config },
+            user_mailbox_sent_message: UserMailboxSentMessageResource { config },
             user_mailbox_thread: UserMailboxThreadResource { config },
             user_mailbox_message_attachment: UserMailboxMessageAttachmentResource { config },
             user_mailbox_template_attachment: UserMailboxTemplateAttachmentResource { config },

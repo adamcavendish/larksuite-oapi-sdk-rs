@@ -57,6 +57,63 @@ in Unix seconds. Status codes are 0 (unknown), 1 (delivering), 2 (retrying),
 3 (bounced), 4 (delivered), 5 (awaiting approval) and 6 (rejected).
 Treat missing details and unfamiliar codes as inconclusive.
 
+## Recall a delivered message
+
+Use `client.mail().user_mailbox_sent_message` with a user or tenant token.
+Pass the actual mailbox address for a tenant token. A user token also
+allows `me`. Recall requires `mail:user_mailbox.message:modify` and progress
+queries require `mail:user_mailbox.message:readonly`.
+
+Save the business `message_id` from a [draft submission](mail-v1-drafts.md#submit-a-reviewed-draft)
+or direct send. A draft send can report `recall_status: available` to
+indicate eligibility. Request recall only after delivery, within 24 hours
+of sending. Mail can still refuse, for example during domain migration.
+For a pending scheduled send, use `cancel_scheduled_send` instead.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+use larksuite_oapi_sdk_rs::service::mail::MailRecallOutcome;
+
+# async fn recall_delivered(client: &LarkClient, message_id: &str, user: &RequestOption) -> Result<(), LarkError> {
+let sent = client.mail().user_mailbox_sent_message;
+let response = sent.recall("me", message_id, user).await?;
+match response.outcome() {
+    MailRecallOutcome::Unavailable(reason) => {
+        // Show the restriction only to the mailbox owner.
+#       let _ = reason;
+        return Ok(());
+    }
+    MailRecallOutcome::Accepted => {}
+    _ => {
+        // Unknown status. Check progress separately before taking action.
+        return Ok(());
+    }
+}
+
+let snapshot = sent.get_recall_detail("me", message_id, user).await?;
+if let Some(data) = snapshot.data {
+    if data.recall_status.as_deref() == Some("done") {
+        let result = data.recall_result;
+        for recipient in data.items.into_iter().flatten() {
+            // Inspect each failure and any mailing list counts privately.
+#           let _ = (recipient.status, recipient.fail_reason, recipient.mailing_list_failure_count);
+        }
+#       let _ = result;
+    }
+}
+# Ok(())
+# }
+```
+
+Only `available` on the recall response indicates acceptance. An HTTP 200
+with `code: 0` can still contain `unavailable`. The typed submission's
+`success()` reports acceptance only. A `done` snapshot can include failures.
+While `in_progress`, query again later if needed. The SDK never polls.
+
+A recall POST makes one attempt and follows no redirects. If it times out,
+query progress with the same message ID before deciding what to do next.
+The GET uses normal retries. Keep addresses, reasons and raw responses private.
+
 ## List IDs and fetch previews
 
 Use a folder ID or a label ID for a list page of 1–20 IDs. Pass the returned

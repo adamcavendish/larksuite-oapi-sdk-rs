@@ -794,6 +794,18 @@ impl SensitiveResource {
                         "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/drafts",
                     ));
                 }
+                (&http::Method::GET | &http::Method::POST, action)
+                    if action
+                        .strip_prefix("messages/")
+                        .and_then(|s| s.strip_suffix("/recall"))
+                        .is_some_and(|id| !id.is_empty() && !id.contains('/')) =>
+                {
+                    let template = "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/messages/:message_id/recall";
+                    if method == http::Method::POST {
+                        return Some(Self::MailWrite(template));
+                    }
+                    template
+                }
                 (&http::Method::POST, action) => {
                     let (resource, tail) = action.split_once('/')?;
                     let (id, operation) = tail.split_once('/')?;
