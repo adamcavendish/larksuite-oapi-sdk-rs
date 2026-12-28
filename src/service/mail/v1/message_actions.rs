@@ -9,7 +9,7 @@ use crate::error::LarkError;
 use crate::req::RequestOption;
 use crate::service::common::{RestRequest, validate_path_id};
 
-/// Changes applied together to one message or every message in a batch.
+/// Changes applied to a message, a batch of messages or a whole conversation.
 /// Supply at least one label change or a destination folder.
 #[derive(Clone, Copy, Default, Serialize)]
 #[must_use]
@@ -47,7 +47,7 @@ impl<'a> MailMessageChanges<'a> {
         self
     }
 
-    fn validate(&self) -> Result<(), LarkError> {
+    pub(super) fn validate(&self) -> Result<(), LarkError> {
         if self.add_label_ids.is_empty()
             && self.remove_label_ids.is_empty()
             && self.add_folder.is_none()

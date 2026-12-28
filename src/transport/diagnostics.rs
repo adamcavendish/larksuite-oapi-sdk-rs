@@ -847,6 +847,12 @@ impl SensitiveResource {
                         ("drafts", "send") => Some(Self::MailWrite(
                             "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/drafts/:draft_id/send",
                         )),
+                        ("threads", "modify") => Some(Self::MailWrite(
+                            "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/threads/:thread_id/modify",
+                        )),
+                        ("threads", "trash") => Some(Self::MailWrite(
+                            "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/threads/:thread_id/trash",
+                        )),
                         ("messages", "trash") => Some(Self::MailWrite(
                             "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/messages/:message_id/trash",
                         )),

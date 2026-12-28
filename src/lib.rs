@@ -58,6 +58,9 @@ mod guide_doctests {
     #[doc = include_str!("../docs/mail-v1-messages.md")]
     mod mail_messages {}
 
+    #[doc = include_str!("../docs/mail-v1-threads.md")]
+    mod mail_threads {}
+
     #[doc = include_str!("../docs/oauth-sso.md")]
     mod oauth_sso {}
 

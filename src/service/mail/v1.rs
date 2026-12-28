@@ -2220,6 +2220,7 @@ impl_resp_v2!(
 );
 impl_resp_v2!(GetUserMailboxThreadResp, GetUserMailboxThreadRespData);
 impl_resp_v2!(ListUserMailboxThreadResp, ListUserMailboxThreadRespData);
+impl_resp_v2!(MailThreadActionResp, (), redacted);
 redacted_debug!(BatchModifyUserMailboxThreadReqBody);
 impl_resp_v2!(BatchModifyUserMailboxThreadResp, (), redacted);
 redacted_debug!(BatchTrashUserMailboxThreadReqBody);
@@ -2512,6 +2513,54 @@ impl UserMailboxThreadResource<'_> {
         .query("include_spam_trash", query.include_spam_trash)
         .send_v2_response::<GetUserMailboxThreadRespData, GetUserMailboxThreadResp>()
         .await
+    }
+
+    /// Change labels or move a whole conversation with `mail:user_mailbox.message:modify`.
+    /// Use a mailbox address with a user or tenant token, or `me` with a user
+    /// token. Sends once without retries or redirects.
+    pub async fn modify(
+        &self,
+        mailbox: &str,
+        thread_id: &str,
+        changes: &MailMessageChanges<'_>,
+        option: &RequestOption,
+    ) -> Result<MailThreadActionResp, LarkError> {
+        messages::validate_mailbox(self.config, mailbox, option)?;
+        validate_path_id("thread_id", thread_id)?;
+        changes.validate()?;
+        let request = RestRequest::new(
+            self.config,
+            http::Method::POST,
+            "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/threads/:thread_id/modify",
+            vec![AccessTokenType::User, AccessTokenType::Tenant],
+            option,
+        )
+        .path_param("user_mailbox_id", mailbox)
+        .path_param("thread_id", thread_id)
+        .json_body(changes)?;
+        send_action(request).await
+    }
+
+    /// Move a whole conversation to Trash with the credentials and scope of
+    /// [Self::modify]. Sends once without retries or redirects.
+    pub async fn trash(
+        &self,
+        mailbox: &str,
+        thread_id: &str,
+        option: &RequestOption,
+    ) -> Result<MailThreadActionResp, LarkError> {
+        messages::validate_mailbox(self.config, mailbox, option)?;
+        validate_path_id("thread_id", thread_id)?;
+        let request = RestRequest::new(
+            self.config,
+            http::Method::POST,
+            "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/threads/:thread_id/trash",
+            vec![AccessTokenType::User, AccessTokenType::Tenant],
+            option,
+        )
+        .path_param("user_mailbox_id", mailbox)
+        .path_param("thread_id", thread_id);
+        send_action(request).await
     }
 
     /// POST /open-apis/mail/v1/user_mailboxes/:user_mailbox_id/threads/batch_modify
