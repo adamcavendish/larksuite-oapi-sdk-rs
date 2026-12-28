@@ -28,7 +28,7 @@ Mail limits direct sends, draft creation, draft submission, scheduled
 send cancellation and recall to one POST attempt across typed, raw and
 compatibility requests. The same protection applies to single and batch
 [message changes](mail-v1-messages.md#change-labels-move-messages-or-send-them-to-trash)
-and [batch thread writes](mail-v1-threads.md), including the single-message
+and [thread writes](mail-v1-threads.md), including the single-message
 `PUT` for label and folder changes. For [recall](mail-v1-messages.md#recall-a-delivered-message),
 the generic response's `success()` checks the platform code only. Inspect
 `data.recall_status` for acceptance and query progress separately.

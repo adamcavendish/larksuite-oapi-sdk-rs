@@ -50,7 +50,7 @@ examples, features, and coverage.
   status, recall, label and folder changes, Trash, batch reads, body decoding,
   resumable searches and bounded attachment downloads.
 - [Mail v1 user-mailbox threads](mail-v1-threads.md) covers conversation reads
-  and batch label, folder, and Trash operations with user or tenant credentials.
+  and how to change labels, move or trash conversations individually or in batches.
 - [Spark app export](spark-app-export.md) covers streaming source archives,
   storage files, quotas, and app release lifecycle operations.
 - [Spark apps](spark-apps.md) covers server-side owner and app filters,
