@@ -57,6 +57,24 @@ in Unix seconds. Status codes are 0 (unknown), 1 (delivering), 2 (retrying),
 3 (bounced), 4 (delivered), 5 (awaiting approval) and 6 (rejected).
 Treat missing details and unfamiliar codes as inconclusive.
 
+## Mailbox folders and labels
+
+Use `client.mail().user_mailbox_folder` to list, create, update or delete
+folders. Pass the mailbox address and folder ID without URL encoding.
+Each value becomes one path segment. A tenant token requires an explicit
+address. With a user token you can also use `me`. Blank IDs and the path
+segments `.` and `..` are rejected before token lookup.
+
+For `list`, pass `None` to omit `folder_type`, `Some(1)` for system folders or
+`Some(2)` for user folders. Listing, updating and deleting keep the configured
+retry policy.
+
+Folder and label creation each send one POST. This applies to folder
+`create`, label creation through the [Go compatibility bridge](go-compatibility.md)
+and raw calls to either endpoint. The SDK does not resubmit the request
+after a timeout, redirect or token rejection. Check whether the folder or
+label already exists before trying again.
+
 ## Change labels, move messages or send them to Trash
 
 Use `client.mail().user_mailbox_message` with `mail:user_mailbox.message:modify`.

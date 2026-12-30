@@ -979,7 +979,7 @@ pub struct ResponseEmailAlias {
     pub email_alias: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ResponseFolder {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -995,6 +995,8 @@ pub struct ResponseFolder {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unread_thread_count: Option<i32>,
 }
+
+redacted_debug!(ResponseFolder);
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -2066,7 +2068,7 @@ pub struct MailMessage {
     pub thread_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct Folder {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2082,6 +2084,8 @@ pub struct Folder {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unread_thread_count: Option<i32>,
 }
+
+redacted_debug!(Folder);
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -2244,10 +2248,18 @@ impl_resp_v2!(
     DownloadUrlUserMailboxMessageAttachmentRespData,
     redacted
 );
-impl_resp_v2!(CreateUserMailboxFolderResp, CreateUserMailboxFolderRespData);
-impl_resp_v2!(DeleteUserMailboxFolderResp, ());
-impl_resp_v2!(ListUserMailboxFolderResp, ListUserMailboxFolderRespData);
-impl_resp_v2!(PatchUserMailboxFolderResp, ());
+impl_resp_v2!(
+    CreateUserMailboxFolderResp,
+    CreateUserMailboxFolderRespData,
+    redacted
+);
+impl_resp_v2!(DeleteUserMailboxFolderResp, (), redacted);
+impl_resp_v2!(
+    ListUserMailboxFolderResp,
+    ListUserMailboxFolderRespData,
+    redacted
+);
+impl_resp_v2!(PatchUserMailboxFolderResp, (), redacted);
 impl_resp_v2!(
     CreateUserMailboxMailContactResp,
     CreateUserMailboxMailContactRespData
@@ -2618,72 +2630,81 @@ pub struct UserMailboxMessageAttachmentResource<'a> {
 
 // ── UserMailboxFolder resource ──
 
+/// Manage folders with a user or tenant token. Pass the original mailbox
+/// address or use `me` with a user token. The SDK encodes each ID once.
 pub struct UserMailboxFolderResource<'a> {
     config: &'a Config,
 }
 
 impl UserMailboxFolderResource<'_> {
-    /// POST /open-apis/mail/v1/user_mailboxes/:user_mailbox_id/folders
+    /// Create a folder with `mail:user_mailbox.folder:write`. Sends once without
+    /// retries or redirects. Check the mailbox before resubmitting after a timeout.
     pub async fn create(
         &self,
         user_mailbox_id: &str,
         body: &Folder,
         option: &RequestOption,
     ) -> Result<CreateUserMailboxFolderResp, LarkError> {
-        let path = format!("/open-apis/mail/v1/user_mailboxes/{user_mailbox_id}/folders");
+        messages::validate_mailbox(self.config, user_mailbox_id, option)?;
         RestRequest::new(
             self.config,
             http::Method::POST,
-            path,
+            "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/folders",
             vec![AccessTokenType::Tenant, AccessTokenType::User],
             option,
         )
+        .path_param("user_mailbox_id", user_mailbox_id)
+        .without_replay()
         .json_body(body)?
         .send_v2_response::<CreateUserMailboxFolderRespData, CreateUserMailboxFolderResp>()
         .await
     }
 
-    /// DELETE /open-apis/mail/v1/user_mailboxes/:user_mailbox_id/folders/:folder_id
+    /// Delete a folder by its original ID with `mail:user_mailbox.folder:write`.
     pub async fn delete(
         &self,
         user_mailbox_id: &str,
         folder_id: &str,
         option: &RequestOption,
     ) -> Result<DeleteUserMailboxFolderResp, LarkError> {
-        let path =
-            format!("/open-apis/mail/v1/user_mailboxes/{user_mailbox_id}/folders/{folder_id}");
+        messages::validate_mailbox(self.config, user_mailbox_id, option)?;
+        validate_path_id("folder_id", folder_id)?;
         RestRequest::new(
             self.config,
             http::Method::DELETE,
-            path,
+            "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/folders/:folder_id",
             vec![AccessTokenType::Tenant, AccessTokenType::User],
             option,
         )
+        .path_param("user_mailbox_id", user_mailbox_id)
+        .path_param("folder_id", folder_id)
         .send_v2_response::<(), DeleteUserMailboxFolderResp>()
         .await
     }
 
-    /// GET /open-apis/mail/v1/user_mailboxes/:user_mailbox_id/folders
+    /// List folders with the configured retry policy. Omit the filter to use
+    /// the platform default or pass 1 for system folders or 2 for user folders.
     pub async fn list(
         &self,
         user_mailbox_id: &str,
         folder_type: Option<i32>,
         option: &RequestOption,
     ) -> Result<ListUserMailboxFolderResp, LarkError> {
-        let path = format!("/open-apis/mail/v1/user_mailboxes/{user_mailbox_id}/folders");
+        messages::validate_mailbox(self.config, user_mailbox_id, option)?;
         RestRequest::new(
             self.config,
             http::Method::GET,
-            path,
+            "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/folders",
             vec![AccessTokenType::Tenant, AccessTokenType::User],
             option,
         )
+        .path_param("user_mailbox_id", user_mailbox_id)
         .query("folder_type", folder_type)
         .send_v2_response::<ListUserMailboxFolderRespData, ListUserMailboxFolderResp>()
         .await
     }
 
-    /// PATCH /open-apis/mail/v1/user_mailboxes/:user_mailbox_id/folders/:folder_id
+    /// Update a folder by its original ID with `mail:user_mailbox.folder:write`.
     pub async fn patch(
         &self,
         user_mailbox_id: &str,
@@ -2691,15 +2712,17 @@ impl UserMailboxFolderResource<'_> {
         body: &Folder,
         option: &RequestOption,
     ) -> Result<PatchUserMailboxFolderResp, LarkError> {
-        let path =
-            format!("/open-apis/mail/v1/user_mailboxes/{user_mailbox_id}/folders/{folder_id}");
+        messages::validate_mailbox(self.config, user_mailbox_id, option)?;
+        validate_path_id("folder_id", folder_id)?;
         RestRequest::new(
             self.config,
             http::Method::PATCH,
-            path,
+            "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/folders/:folder_id",
             vec![AccessTokenType::Tenant, AccessTokenType::User],
             option,
         )
+        .path_param("user_mailbox_id", user_mailbox_id)
+        .path_param("folder_id", folder_id)
         .json_body(body)?
         .send_v2_response::<(), PatchUserMailboxFolderResp>()
         .await

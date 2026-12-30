@@ -820,6 +820,27 @@ impl SensitiveResource {
                         "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/messages/send",
                     ));
                 }
+                (&http::Method::GET | &http::Method::POST, "folders") => {
+                    let template = "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/folders";
+                    if method == http::Method::POST {
+                        return Some(Self::MailWrite(template));
+                    }
+                    template
+                }
+                (&http::Method::PATCH | &http::Method::DELETE, action)
+                    if action
+                        .strip_prefix("folders/")
+                        .is_some_and(|id| !id.is_empty() && !id.contains('/')) =>
+                {
+                    return Some(Self::MailWrite(
+                        "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/folders/:folder_id",
+                    ));
+                }
+                (&http::Method::POST, "labels") => {
+                    return Some(Self::MailWrite(
+                        "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/labels",
+                    ));
+                }
                 (&http::Method::POST, "drafts") => {
                     return Some(Self::MailWrite(
                         "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/drafts",
