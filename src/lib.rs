@@ -28,6 +28,9 @@ mod guide_doctests {
     #[doc = include_str!("../docs/agent-conversations.md")]
     mod agent_conversations {}
 
+    #[doc = include_str!("../docs/coworker-conversations.md")]
+    mod coworker_conversations {}
+
     #[doc = include_str!("../docs/api-errors.md")]
     mod api_errors {}
 

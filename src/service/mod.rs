@@ -21,6 +21,7 @@ pub mod cardkit;
 pub mod compensation;
 pub mod contact;
 pub mod corehr;
+pub mod coworker;
 pub mod directory;
 pub mod docs;
 pub mod docs_ai;

@@ -16,6 +16,7 @@ pub(super) const MAIL_MESSAGE_MODIFY: &str =
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SensitiveResource {
     Agent(&'static str),
+    Coworker(&'static str),
     ApprovalInitiation,
     CalendarSearch,
     CalendarEvent(&'static str),
@@ -337,6 +338,8 @@ fn base_schema_template(tail: &str) -> Option<&'static str> {
 impl SensitiveResource {
     pub(super) const MINUTES_CLIP: Self =
         Self::MinutesEdit("/open-apis/minutes/v1/minutes/:minute_token/clip");
+    pub(crate) const COWORKER_STREAM: Self =
+        Self::Coworker("/open-apis/coworker/v1/sessions/:session_id/messages/:message_id/stream");
     pub(crate) const AGENT_EVENTS: Self = Self::Agent(AGENT_STREAM);
 
     pub(crate) const VC_SET_HOST: Self =
@@ -406,6 +409,37 @@ impl SensitiveResource {
                 };
                 return Some(Self::Agent(template));
             }
+        }
+        if let Some((_, tail)) = path
+            .trim_end_matches('/')
+            .rsplit_once("/open-apis/coworker/v1/")
+        {
+            let mut parts = tail.split('/');
+            let root = parts.next()?;
+            let _id = parts.next().filter(|id| !id.is_empty())?;
+            let child = parts.next()?;
+            let template = match (method, root, child, parts.next()) {
+                (&http::Method::GET | &http::Method::POST, "agent_employees", "sessions", None) => {
+                    "/open-apis/coworker/v1/agent_employees/:agent_employee_id/sessions"
+                }
+                (&http::Method::GET | &http::Method::POST, "sessions", "messages", None) => {
+                    "/open-apis/coworker/v1/sessions/:session_id/messages"
+                }
+                (&http::Method::GET, "sessions", "messages", Some(id)) if !id.is_empty() => {
+                    match (parts.next(), parts.next()) {
+                        (None, None) => {
+                            "/open-apis/coworker/v1/sessions/:session_id/messages/:message_id"
+                        }
+                        (Some("events"), None) => {
+                            "/open-apis/coworker/v1/sessions/:session_id/messages/:message_id/events"
+                        }
+                        (Some("stream"), None) => return Some(Self::COWORKER_STREAM),
+                        _ => return None,
+                    }
+                }
+                _ => return None,
+            };
+            return Some(Self::Coworker(template));
         }
         if let Some(resource) = base_resource(path, method) {
             return Some(resource);
@@ -1309,6 +1343,7 @@ impl SensitiveResource {
             }
             Self::AttendanceTasks => Some("/open-apis/attendance/v1/user_tasks/query"),
             Self::Agent(template)
+            | Self::Coworker(template)
             | Self::AttendanceStats(template)
             | Self::CalendarFreeBusy(template)
             | Self::CalendarEvent(template)
@@ -1373,6 +1408,7 @@ impl SensitiveResource {
             Self::MinutesEdit(_) => "Minutes edit",
             Self::WhiteboardExport => "Whiteboard export",
             Self::Agent(_) => "Agent",
+            Self::Coworker(_) => "Coworker",
             Self::TaskAgent => "Task agent",
             Self::MailRead(_) => "Mail read",
             Self::MailWrite(_) => "Mail write",
@@ -1428,6 +1464,7 @@ impl SensitiveResource {
         matches!(
             self,
             Self::Agent(_)
+                | Self::Coworker(_)
                 | Self::Collaborator
                 | Self::AutomationTriggerList
                 | Self::AutomationTrigger
@@ -1490,7 +1527,7 @@ impl SensitiveResource {
     }
 
     pub(crate) fn body_error(self, response: &ApiResp) -> LarkError {
-        if matches!(self, Self::Agent(_)) {
+        if matches!(self, Self::Agent(_) | Self::Coworker(_)) {
             return crate::service::agent::AgentFailure::Read.error(Some(response));
         }
         response.invalid_sensitive_response(self.name(), "failed to read response body")
@@ -1542,10 +1579,10 @@ impl SensitiveResource {
                     error.error.as_ref().and_then(|info| info.log_id.as_deref()),
                 )
                 .into(),
-            LarkError::Json(_) if matches!(self, Self::Agent(_)) => {
+            LarkError::Json(_) if matches!(self, Self::Agent(_) | Self::Coworker(_)) => {
                 crate::service::agent::AgentFailure::InvalidData.error(Some(response))
             }
-            LarkError::Http(_) if matches!(self, Self::Agent(_)) => {
+            LarkError::Http(_) if matches!(self, Self::Agent(_) | Self::Coworker(_)) => {
                 crate::service::agent::AgentFailure::HttpStatus.error(Some(response))
             }
             LarkError::Json(_) => {

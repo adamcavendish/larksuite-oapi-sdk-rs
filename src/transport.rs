@@ -45,7 +45,11 @@ impl RequestPolicy {
                 &http::Method::POST | &http::Method::PATCH | &http::Method::DELETE,
                 Some(SensitiveResource::Agent(_)),
             )
-            | (&http::Method::GET, Some(SensitiveResource::AGENT_EVENTS))
+            | (
+                &http::Method::GET,
+                Some(SensitiveResource::AGENT_EVENTS | SensitiveResource::COWORKER_STREAM),
+            )
+            | (&http::Method::POST, Some(SensitiveResource::Coworker(_)))
             | (&http::Method::POST, Some(SensitiveResource::AttendanceReportDelete))
             | (&http::Method::POST, Some(SensitiveResource::MINUTES_CLIP))
             | (&http::Method::POST, Some(SensitiveResource::MailWrite(_)))
