@@ -28,6 +28,17 @@ body is empty or non-JSON. On a successful HTTP response with no business error,
 invalid response data normally returns `LarkError::Json`. Sensitive requests
 use the error handling described below.
 
+## Agent conversations
+
+[Agent v1](agent-conversations.md) preserves numeric platform rejections as
+`LarkError::Api`, including JSON errors returned instead of an event stream.
+Use `error.agent_failure()` to distinguish invalid data, unexpected HTTP
+status or media type, interrupted reads, event size limits and open, idle or
+total timeouts. `LarkError::Agent` carries the available HTTP status and
+diagnostic ID. Add a case for this variant if you match `LarkError` exhaustively.
+Existing transport errors such as rate limiting and gateway timeouts still
+apply. The application checks business failures *inside* SSE frames.
+
 ## App registration
 
 The [app registration example](../examples/app_registration.rs) waits for a

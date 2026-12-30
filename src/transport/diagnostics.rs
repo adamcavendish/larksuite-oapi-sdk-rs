@@ -5,11 +5,14 @@ use crate::error::LarkError;
 use crate::req::ApiReq;
 use crate::resp::{ApiResp, CodeError, CodeErrorInfo};
 
+pub(super) const AGENT_STREAM: &str = "/open-apis/agent/v1/sessions/:session_id/events/:message_id";
+
 pub(super) const MAIL_MESSAGE_MODIFY: &str =
     "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/messages/:message_id/modify";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SensitiveResource {
+    Agent(&'static str),
     ApprovalInitiation,
     CalendarSearch,
     CalendarEvent(&'static str),
@@ -326,6 +329,8 @@ fn base_schema_template(tail: &str) -> Option<&'static str> {
 }
 
 impl SensitiveResource {
+    pub(crate) const AGENT_EVENTS: Self = Self::Agent(AGENT_STREAM);
+
     pub(crate) const VC_SET_HOST: Self =
         Self::VcMeetingControl("/open-apis/vc/v1/meetings/:meeting_id/set_host");
 
@@ -354,6 +359,29 @@ impl SensitiveResource {
 
     pub(super) fn from_path(path: &str, method: &http::Method) -> Option<Self> {
         let path = path.split(['?', '#']).next()?;
+        if let Some((_, tail)) = path
+            .trim_end_matches('/')
+            .rsplit_once("/open-apis/agent/v1/")
+        {
+            let mut parts = tail.split('/');
+            if parts.next() == Some("sessions") {
+                let session = parts.next();
+                let resource = parts.next();
+                let message = parts.next();
+                let template = match (method, session, resource, message, parts.next()) {
+                    (&http::Method::POST, None, None, None, None) => "/open-apis/agent/v1/sessions",
+                    (&http::Method::POST, Some(_), Some("events"), None, None) => {
+                        "/open-apis/agent/v1/sessions/:session_id/events"
+                    }
+                    (&http::Method::GET, Some(_), Some("events"), Some(_), None) => AGENT_STREAM,
+                    (&http::Method::GET, Some(_), Some("messages"), Some(_), None) => {
+                        "/open-apis/agent/v1/sessions/:session_id/messages/:message_id"
+                    }
+                    _ => return None,
+                };
+                return Some(Self::Agent(template));
+            }
+        }
         if let Some(resource) = base_resource(path, method) {
             return Some(resource);
         }
@@ -1175,7 +1203,8 @@ impl SensitiveResource {
             }
             Self::WhiteboardExport => Some("/open-apis/board/v1/whiteboards/:whiteboard_id/export"),
             Self::AttendanceTasks => Some("/open-apis/attendance/v1/user_tasks/query"),
-            Self::CalendarFreeBusy(template)
+            Self::Agent(template)
+            | Self::CalendarFreeBusy(template)
             | Self::CalendarEvent(template)
             | Self::DriveSecureLabel(template)
             | Self::DrivePreview(template)
@@ -1236,6 +1265,7 @@ impl SensitiveResource {
             Self::MinutesRead(_) => "Minutes read",
             Self::MinutesEdit(_) => "Minutes edit",
             Self::WhiteboardExport => "Whiteboard export",
+            Self::Agent(_) => "Agent",
             Self::TaskAgent => "Task agent",
             Self::MailRead(_) => "Mail read",
             Self::MailWrite(_) => "Mail write",
@@ -1288,7 +1318,8 @@ impl SensitiveResource {
     pub(super) fn gateway_diagnostics(self, method: &http::Method) -> bool {
         matches!(
             self,
-            Self::Collaborator
+            Self::Agent(_)
+                | Self::Collaborator
                 | Self::AutomationTriggerList
                 | Self::AutomationTrigger
                 | Self::AutomationWebhook(_)
@@ -1347,6 +1378,9 @@ impl SensitiveResource {
     }
 
     pub(crate) fn body_error(self, response: &ApiResp) -> LarkError {
+        if matches!(self, Self::Agent(_)) {
+            return crate::service::agent::AgentFailure::Read.error(Some(response));
+        }
         response.invalid_sensitive_response(self.name(), "failed to read response body")
     }
 
@@ -1396,6 +1430,12 @@ impl SensitiveResource {
                     error.error.as_ref().and_then(|info| info.log_id.as_deref()),
                 )
                 .into(),
+            LarkError::Json(_) if matches!(self, Self::Agent(_)) => {
+                crate::service::agent::AgentFailure::InvalidData.error(Some(response))
+            }
+            LarkError::Http(_) if matches!(self, Self::Agent(_)) => {
+                crate::service::agent::AgentFailure::HttpStatus.error(Some(response))
+            }
             LarkError::Json(_) => {
                 response.invalid_sensitive_response(self.name(), "invalid response data")
             }

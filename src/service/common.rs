@@ -406,6 +406,17 @@ impl<'a> RestRequest<'a> {
         Ok(download)
     }
 
+    pub(crate) async fn send_event_stream(self) -> Result<transport::StreamResp, LarkError> {
+        transport::request_stream(
+            self.config,
+            &self.api_req,
+            self.option,
+            self.policy,
+            transport::StreamMode::Events,
+        )
+        .await
+    }
+
     pub(crate) async fn download_stream(self) -> Result<DownloadStreamResp, LarkError> {
         self.download_stream_with_error_limit(None).await
     }
@@ -421,7 +432,7 @@ impl<'a> RestRequest<'a> {
             &self.api_req,
             &option,
             self.policy,
-            error_limit,
+            transport::StreamMode::Download { error_limit },
         )
         .await?;
         let file_name = stream_resp.api_resp.file_name_by_header();

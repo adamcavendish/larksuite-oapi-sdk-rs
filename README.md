@@ -129,6 +129,7 @@ requests connect directly. WebSocket connections use their separate connector.
 | --- | --- |
 | Build a first Lark / Feishu bot | [Tutorial: build a Lark / Feishu bot](docs/tutorial-build-a-feishu-bot.md) |
 | Call a typed REST endpoint | [`examples/send_message.rs`](examples/send_message.rs) or [generated examples](examples/README.md) |
+| Start an Agent conversation and stream replies | [Agent conversations](docs/agent-conversations.md) |
 | Call an uncovered endpoint | [`examples/raw_api.rs`](examples/raw_api.rs) |
 | Find meetings and read notes | [Meeting search, notes and transcripts](docs/vc-meetings.md) |
 | Check invitation, removal and host change results | [Meeting operations](docs/vc-meetings.md#check-participant-and-host-changes) |

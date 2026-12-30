@@ -44,6 +44,17 @@ pub enum LarkError {
     #[error("token error: {0}")]
     Token(String),
 
+    /// An Agent response could not be opened, decoded or delivered.
+    #[error("Agent request failed ({reason}, HTTP {status:?}, log ID {log_id:?})")]
+    Agent {
+        /// Failure classification independent of server text.
+        reason: crate::service::agent::AgentFailure,
+        /// HTTP status if a response was received.
+        status: Option<u16>,
+        /// Platform diagnostic ID if supplied.
+        log_id: Option<String>,
+    },
+
     /// A message attachment could not be delivered as one complete file.
     #[error("IM resource download failed ({reason}, HTTP {status}, log ID {log_id:?})")]
     MessageResourceDownload {
@@ -126,6 +137,14 @@ pub enum LarkError {
 }
 
 impl LarkError {
+    /// Classify a failed Agent exchange without inspecting the response body.
+    pub fn agent_failure(&self) -> Option<&crate::service::agent::AgentFailure> {
+        match self {
+            Self::Agent { reason, .. } => Some(reason),
+            _ => None,
+        }
+    }
+
     /// Inspect a signed attachment failure without retaining the URL or body.
     pub fn mail_attachment_download_failure(
         &self,
