@@ -111,6 +111,12 @@ Both VC meeting removal methods allow a user or tenant token, matching the
 [updated kickout contract](https://github.com/larksuite/oapi-sdk-go/blob/c0b5b498/service/vc/v1/resource.go#L581).
 The pinned catalog lists only tenant tokens for this operation.
 
+IM accepts a user or tenant token for file and image downloads, merged
+forwarding and message updates. The pinned catalog lists only tenant
+tokens for these operations. Pass the original message ID to `update`.
+The SDK encodes the ID as one path segment.
+See the [Go SDK declarations](https://github.com/larksuite/oapi-sdk-go/blob/c0b5b498/service/im/v1/resource.go).
+
 Forwarding helpers are identified from their `RestRequest::new` construction,
 including method/path parameter positions and literal access-token metadata.
 Zero-argument token helpers whose entire body is a literal token vector are also

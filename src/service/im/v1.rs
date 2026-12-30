@@ -9,7 +9,7 @@ use crate::error::LarkError;
 use crate::req::{FormDataField, FormDataValue, RequestOption};
 use crate::service::common::{
     DownloadResp, DownloadStreamResp, EmptyResp, PageIteratorState, RestRequest,
-    impl_page_iterator_controls,
+    impl_page_iterator_controls, validate_path_id,
 };
 
 mod batch;
@@ -1678,14 +1678,15 @@ impl<'a> MessageResource<'a> {
         body: &UpdateMessageReqBody,
         option: &RequestOption,
     ) -> Result<UpdateMessageResp, LarkError> {
-        let path = format!("/open-apis/im/v1/messages/{message_id}");
+        validate_path_id("message_id", message_id)?;
         RestRequest::new(
             self.config,
             http::Method::PUT,
-            path,
-            vec![AccessTokenType::Tenant],
+            "/open-apis/im/v1/messages/:message_id",
+            vec![AccessTokenType::Tenant, AccessTokenType::User],
             option,
         )
+        .path_param("message_id", message_id)
         .json_body(body)?
         .send_response::<MessageRespData, UpdateMessageResp>()
         .await
@@ -1840,7 +1841,7 @@ impl<'a> MessageResource<'a> {
             self.config,
             http::Method::POST,
             "/open-apis/im/v1/messages/merge_forward",
-            vec![AccessTokenType::Tenant],
+            vec![AccessTokenType::Tenant, AccessTokenType::User],
             option,
         )
         .query("receive_id_type", receive_id_type)
@@ -2462,7 +2463,7 @@ impl<'a> FileResource<'a> {
             self.config,
             http::Method::GET,
             "/open-apis/im/v1/files/:file_key",
-            vec![AccessTokenType::Tenant],
+            vec![AccessTokenType::Tenant, AccessTokenType::User],
             option,
         )
         .path_param("file_key", file_key)
@@ -2519,7 +2520,7 @@ impl<'a> ImageResource<'a> {
             self.config,
             http::Method::GET,
             "/open-apis/im/v1/images/:image_key",
-            vec![AccessTokenType::Tenant],
+            vec![AccessTokenType::Tenant, AccessTokenType::User],
             option,
         )
         .path_param("image_key", image_key)
