@@ -365,6 +365,9 @@ impl SensitiveResource {
             .trim_end_matches('/')
             .rsplit_once("/open-apis/agent/v1/")
         {
+            if tail == "files" && method == http::Method::POST {
+                return Some(Self::Agent("/open-apis/agent/v1/files"));
+            }
             let mut parts = tail.split('/');
             if parts.next() == Some("sessions") {
                 let session = parts.next();

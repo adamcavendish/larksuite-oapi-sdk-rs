@@ -1,4 +1,4 @@
-//! Agent v1 sessions, input events and message snapshots.
+//! Agent v1 file uploads, sessions, input events and message snapshots.
 
 use serde::{Deserialize, Serialize};
 
@@ -10,9 +10,11 @@ use crate::req::RequestOption;
 use crate::resp::ApiResp;
 use crate::service::common::{RestRequest, validate_path_id, validate_user_json};
 
+mod file;
 mod history;
 mod stream;
 
+pub use file::{CreateFileReqBody, CreateFileResp, CreateFileRespData};
 pub use history::{
     DeleteSessionResp, GetSessionResp, HistoryOrder, HistoryQuery, ListSessionIterator,
     ListSessionMessageIterator, ListSessionMessageResp, ListSessionMessageRespData,
@@ -62,6 +64,8 @@ impl AgentFailure {
 
 /// Agent resources available to an authorized user.
 pub struct V1<'a> {
+    /// Upload files for use in messages.
+    pub file: FileResource<'a>,
     /// Create, inspect, rename and archive conversations.
     pub session: SessionResource<'a>,
     /// Submit input and read replies.
@@ -74,11 +78,17 @@ impl<'a> V1<'a> {
     /// Use the client's transport and authentication configuration.
     pub fn new(config: &'a Config) -> Self {
         Self {
+            file: FileResource { config },
             session: SessionResource { config },
             session_event: SessionEventResource { config },
             session_message: SessionMessageResource { config },
         }
     }
+}
+
+/// Agent file uploads.
+pub struct FileResource<'a> {
+    config: &'a Config,
 }
 
 /// Session creation, history and management.

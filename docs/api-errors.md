@@ -39,6 +39,10 @@ diagnostic ID. Add a case for this variant if you match `LarkError` exhaustively
 Existing transport errors such as rate limiting and gateway timeouts still
 apply. The application checks business failures *inside* SSE frames.
 
+[File uploads](agent-conversations.md#upload-a-file-and-send-it-in-a-message)
+also redact echoed metadata from errors. Treat raw response bodies as private.
+Reuse the upload UUID if you decide to retry after a timeout.
+
 After [archiving a session](agent-conversations.md#rename-or-archive-a-session),
 dependent calls can return platform code `404001`. The SDK preserves the code
 and diagnostic ID while redacting echoed conversation data. After a timeout
