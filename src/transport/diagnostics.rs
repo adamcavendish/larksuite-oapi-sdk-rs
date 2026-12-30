@@ -103,6 +103,10 @@ pub(crate) enum SensitiveResource {
     SparkStackTrace,
     SparkMetrics,
     SparkAnalytics,
+    SparkOverview,
+    SparkCreditUsage,
+    SparkAvailableScope,
+    SparkReleaseUpdate,
     #[cfg(feature = "ws")]
     WsBootstrap,
     #[cfg(feature = "ws")]
@@ -489,6 +493,13 @@ impl SensitiveResource {
         {
             return Some(Self::WhiteboardExport);
         }
+        if matches!(*method, http::Method::GET | http::Method::PUT)
+            && path
+                .trim_end_matches('/')
+                .ends_with("/open-apis/spark/v1/available_scope")
+        {
+            return Some(Self::SparkAvailableScope);
+        }
         if let Some((app, operation)) = path
             .trim_end_matches('/')
             .rsplit_once("/open-apis/spark/v1/apps/")
@@ -498,6 +509,15 @@ impl SensitiveResource {
             match (method, operation) {
                 (&http::Method::GET | &http::Method::DELETE, "cache") => {
                     return Some(Self::SparkCache);
+                }
+                (&http::Method::GET, "analytics/overview") => return Some(Self::SparkOverview),
+                (&http::Method::GET, "credit_usage") => return Some(Self::SparkCreditUsage),
+                (&http::Method::PUT, path)
+                    if path
+                        .strip_prefix("releases/")
+                        .is_some_and(|id| !id.is_empty() && !id.contains('/')) =>
+                {
+                    return Some(Self::SparkReleaseUpdate);
                 }
                 (&http::Method::POST, "cache/clear") => return Some(Self::SparkCacheClear),
                 (&http::Method::POST, "db_dev_init") => return Some(Self::SparkDbDevInit),
@@ -1335,6 +1355,12 @@ impl SensitiveResource {
             Self::SparkTrace => Some("/open-apis/spark/v1/apps/:app_id/trace"),
             Self::SparkStackTrace => Some("/open-apis/spark/v1/apps/:app_id/resolve_stack_trace"),
             Self::SparkMetrics => Some("/open-apis/spark/v1/apps/:app_id/query_metrics_data"),
+            Self::SparkAvailableScope => Some("/open-apis/spark/v1/available_scope"),
+            Self::SparkReleaseUpdate => {
+                Some("/open-apis/spark/v1/apps/:app_id/releases/:release_id")
+            }
+            Self::SparkOverview => Some("/open-apis/spark/v1/apps/:app_id/analytics/overview"),
+            Self::SparkCreditUsage => Some("/open-apis/spark/v1/apps/:app_id/credit_usage"),
             Self::SparkAnalytics => Some("/open-apis/spark/v1/apps/:app_id/query_analytics_data"),
             Self::CalendarSearch => {
                 Some("/open-apis/calendar/v4/calendars/:calendar_id/events/search_event")
@@ -1496,7 +1522,10 @@ impl SensitiveResource {
             Self::SparkTraceSearch | Self::SparkTrace => "Spark traces",
             Self::SparkStackTrace => "Spark stack trace",
             Self::SparkMetrics => "Spark metrics",
-            Self::SparkAnalytics => "Spark analytics",
+            Self::SparkAvailableScope => "Spark available scope",
+            Self::SparkReleaseUpdate => "Spark release update",
+            Self::SparkCreditUsage => "Spark credit usage",
+            Self::SparkAnalytics | Self::SparkOverview => "Spark analytics",
             #[cfg(feature = "ws")]
             Self::WsBootstrap => "WebSocket bootstrap",
             #[cfg(feature = "ws")]
@@ -1565,6 +1594,10 @@ impl SensitiveResource {
                 | Self::SparkStackTrace
                 | Self::SparkMetrics
                 | Self::SparkAnalytics
+                | Self::SparkOverview
+                | Self::SparkCreditUsage
+                | Self::SparkAvailableScope
+                | Self::SparkReleaseUpdate
                 | Self::BaseSchema(_)
                 | Self::BaseRecords(_)
         ) || method == http::Method::GET

@@ -50,6 +50,12 @@ impl RequestPolicy {
                 Some(SensitiveResource::AGENT_EVENTS | SensitiveResource::COWORKER_STREAM),
             )
             | (&http::Method::POST, Some(SensitiveResource::Coworker(_)))
+            | (
+                &http::Method::PUT,
+                Some(
+                    SensitiveResource::SparkAvailableScope | SensitiveResource::SparkReleaseUpdate,
+                ),
+            )
             | (&http::Method::POST, Some(SensitiveResource::AttendanceReportDelete))
             | (&http::Method::POST, Some(SensitiveResource::MINUTES_CLIP))
             | (&http::Method::POST, Some(SensitiveResource::CorehrWrite(_)))

@@ -1,7 +1,7 @@
-# Spark app listing and deletion
+# Spark apps
 
-`client.spark().app.list_with_query` filters apps visible to the calling user.
-It requires an explicit, nonempty user access token with `spark:app:read`.
+`client.spark().app.list_with_query` filters apps visible to the caller.
+Supply an explicit user or tenant access token with `spark:app:read`.
 `ListAppQuery` combines `owner_id`, `keyword`, `ownership`, `app_type`,
 `page_size`, and `page_token` in one server-side query.
 
@@ -423,9 +423,87 @@ available. Flat points may contain a single `value`, a map or list in
 and leaves gaps unfilled, so an absent error count stays distinct from a
 measured zero. Platform error `400002655` indicates a missing app container.
 
+## Read usage and AI credits
+
+Both reads accept user or tenant tokens. Use **Unix seconds** for
+`SparkUsageRange`. The end must be greater than or equal to the start.
+The [Go SDK models](https://github.com/larksuite/oapi-sdk-go/blob/c0b5b49832e017650d922c8f6f36313bbba2885c/service/spark/v1/model.go)
+represent overview counts and daily timestamps as decimal strings.
+Credit amounts and change ratios can be fractional.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+use larksuite_oapi_sdk_rs::service::spark::SparkUsageRange;
+
+# async fn usage(client: &LarkClient, id: &str, option: &RequestOption) -> Result<(), LarkError> {
+let app = client.spark().app;
+let range = SparkUsageRange::new(1717286400, 1717372800);
+let overview = app.analytics_overview(id, range, option).await?;
+let users = overview.data.and_then(|d| d.active_users);
+let credits = app.credit_usage(id, range, option).await?;
+let daily = credits.data.and_then(|d| d.points);
+# let _ = (users, daily);
+# Ok(())
+# }
+```
+
+## Manage product availability
+
+`app_available_scope` controls who can use Spark across the organization.
+Use a user token. Check the current settings before changing them.
+`AllowAll` and `DenyAll` affect everyone. For `AllowPart` and `DenyPart`,
+the SDK preserves the difference between omitted ID lists and explicit
+empty lists. An update sends one PUT. After an uncertain outcome, read
+the effective scope again before deciding whether to resubmit.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+use larksuite_oapi_sdk_rs::service::spark::{AvailableScopeMode, AvailableScopeUpdate};
+
+# async fn availability(client: &LarkClient, user: &RequestOption, approved_users: Vec<String>) -> Result<(), LarkError> {
+let scope = client.spark().app_available_scope;
+let current = scope.get(user).await?;
+# let _ = current;
+// Send only after confirming the full intended product-wide policy.
+let policy = AvailableScopeUpdate::new(AvailableScopeMode::AllowPart)
+    .user_ids(approved_users);
+scope.update(&policy, user).await?;
+# Ok(())
+# }
+```
+
+## Report an external release decision
+
+After authenticating a release webhook, take the app, release and
+`data.node_task_id` from that delivery. Identify the exact pending task
+even when a release stage runs again. Use a **tenant token** for
+`app.update_release`. A result-only update records review progress and
+keeps the node pending. A subsequent result overwrites the previous one.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+use larksuite_oapi_sdk_rs::service::spark::{ReleaseNodeResult, ReleaseNodeUpdate};
+
+# async fn progress(client: &LarkClient, app_id: &str, release_id: &str, task: &str, tenant: &RequestOption) -> Result<(), LarkError> {
+let result = ReleaseNodeResult::new()
+    .approval_url("https://review.example/tickets/42")
+    .message("Review in progress");
+let update = ReleaseNodeUpdate::new(task).result(result);
+let node = client.spark().app.update_release(app_id, release_id, &update, tenant).await?;
+let status = node.data.and_then(|d| d.node_status);
+# let _ = status;
+# Ok(())
+# }
+```
+
+For a decision, set `.action(ReleaseAction::Approve)`, `Reject` or `Cancel`.
+The SDK sends once. A node status covers only that task. Check the
+[release lifecycle](spark-app-export.md#spark-app-releases) for publication
+status or to reconcile an ambiguous outcome.
+
 ## Query app analytics
 
-Use `client.spark().app.query_analytics` with a user token that has
+Use `client.spark().app.query_analytics` with an explicit user or tenant token that has
 `spark:app:read`. Supply the online app ID and an explicit time range in
 **Unix nanoseconds**. The SDK sends decimal strings to `query_analytics_data`.
 The separate [runtime metrics](#query-runtime-metrics) endpoint uses seconds.

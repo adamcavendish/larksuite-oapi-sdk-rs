@@ -4,11 +4,12 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use super::super::require_app_reader;
 use super::series::{SeriesData, integer_timestamp};
 use super::{AppResource, required_segment};
 use crate::constants::AccessTokenType;
 use crate::req::RequestOption;
-use crate::service::common::{RestRequest, validate_user_json};
+use crate::service::common::{RestRequest, validate_json_options};
 use crate::{JsonValue, LarkError};
 
 /// A product metric for the online app.
@@ -199,7 +200,7 @@ impl From<SeriesData<SparkAnalyticsSeries, SparkAnalyticsPoint>> for SparkAnalyt
 impl_resp!(SparkAnalyticsResp, SparkAnalyticsData);
 
 impl AppResource<'_> {
-    /// Query online user or page-view analytics with a user token and
+    /// Query online user or page-view analytics with an explicit user or tenant token and
     /// `spark:app:read`. This read uses the client's standard retry policy.
     /// Timestamps are Unix nanoseconds. Results retain gaps and server order.
     pub async fn query_analytics(
@@ -207,7 +208,8 @@ impl AppResource<'_> {
         query: &SparkAnalyticsQuery<'_>,
         option: &RequestOption,
     ) -> Result<SparkAnalyticsResp, LarkError> {
-        validate_user_json(self.config, option)?;
+        require_app_reader(option)?;
+        validate_json_options(self.config, option)?;
         let app_id = required_segment("app_id", query.app_id)?;
         if query.metrics.is_empty() {
             return Err(LarkError::IllegalParam(
@@ -232,7 +234,7 @@ impl AppResource<'_> {
             self.config,
             http::Method::POST,
             "/open-apis/spark/v1/apps/:app_id/query_analytics_data",
-            vec![AccessTokenType::User],
+            vec![AccessTokenType::User, AccessTokenType::Tenant],
             option,
         )
         .path_param("app_id", app_id)

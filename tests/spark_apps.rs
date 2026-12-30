@@ -252,7 +252,7 @@ async fn list_omits_unset_filters_and_preserves_the_original_list_call() {
 }
 
 #[tokio::test]
-async fn app_operations_require_an_explicit_nonempty_user_token_without_io() {
+async fn app_operations_reject_unsupported_credentials_without_io() {
     let (addr, handle, requests) =
         mock_server_with_requests(vec![http_response(200, r#"{"code":0}"#)]).await;
     let client = client(addr);
@@ -1710,4 +1710,90 @@ mod roles {
             server.abort();
         }
     }
+}
+
+#[tokio::test]
+async fn tenant_app_listing_preserves_queries_and_product_scope_remains_user_only() {
+    use larksuite_oapi_sdk_rs::service::spark::{AvailableScopeMode, AvailableScopeUpdate};
+    let (addr,server,requests) = mock_server_with_requests(vec![
+        common::success(json!({"items":[]})),
+        common::success(json!({"items":[]})),
+        common::success(json!({"available_scope":"DENY_PART","department_ids":["dept"],"user_ids":["private-user"]})),
+        http_response(200,r#"{"code":0}"#),
+        http_response(200,r#"{"code":0}"#),
+    ]).await;
+    let api = client(addr);
+    let spark = api.spark();
+    let tenant = RequestOption {
+        tenant_access_token: Some("tenant".into()),
+        ..Default::default()
+    };
+    spark
+        .app
+        .list(&SparkPageQuery::new().page_size(2), &tenant)
+        .await
+        .unwrap();
+    spark
+        .app
+        .list_with_query(
+            &ListAppQuery::new().owner_id(" ou_owner ").page_token("x+/"),
+            &tenant,
+        )
+        .await
+        .unwrap();
+    let scope = spark.app_available_scope;
+    let partial = AvailableScopeUpdate::new(AvailableScopeMode::AllowPart)
+        .department_ids(vec![])
+        .user_ids(vec!["private-user".into()]);
+    let all = AvailableScopeUpdate::new(AvailableScopeMode::DenyAll);
+    assert!(scope.get(&tenant).await.is_err());
+    assert!(scope.update(&partial, &tenant).await.is_err());
+    assert!(
+        scope
+            .update(&all.clone().user_ids(vec!["user".into()]), &user_option())
+            .await
+            .is_err()
+    );
+    let permissions = scope.get(&user_option()).await.unwrap();
+    assert!(!format!("{permissions:?} {partial:?}").contains("private-user"));
+    let data = permissions.data.unwrap();
+    assert_eq!(data.available_scope.as_deref(), Some("DENY_PART"));
+    assert_eq!(data.department_ids.unwrap(), ["dept"]);
+    scope.update(&partial, &user_option()).await.unwrap();
+    scope.update(&all, &user_option()).await.unwrap();
+    server.abort();
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 5);
+    common::check(
+        &requests[0],
+        "GET /open-apis/spark/v1/apps?page_size=2",
+        "tenant",
+        None,
+    );
+    common::check(
+        &requests[1],
+        "GET /open-apis/spark/v1/apps?owner_id=ou_owner&page_token=x%2B%2F",
+        "tenant",
+        None,
+    );
+    common::check(
+        &requests[2],
+        "GET /open-apis/spark/v1/available_scope",
+        "apps-user",
+        None,
+    );
+    common::check(
+        &requests[3],
+        "PUT /open-apis/spark/v1/available_scope",
+        "apps-user",
+        Some(
+            json!({"available_scope":"ALLOW_PART","department_ids":[],"user_ids":["private-user"]}),
+        ),
+    );
+    common::check(
+        &requests[4],
+        "PUT /open-apis/spark/v1/available_scope",
+        "apps-user",
+        Some(json!({"available_scope":"DENY_ALL"})),
+    );
 }

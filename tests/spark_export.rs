@@ -84,7 +84,7 @@ async fn export_locators_use_exact_json_route_and_user_auth() {
 }
 
 #[tokio::test]
-async fn export_rejects_empty_locators_and_non_user_credentials_before_sending() {
+async fn export_rejects_empty_locators_and_invalid_credentials_before_sending() {
     let (addr, handle, requests) =
         mock_server_with_requests(vec![common::http_response(200, r#"{"code":0}"#)]).await;
     for locator in [
@@ -99,7 +99,7 @@ async fn export_rejects_empty_locators_and_non_user_credentials_before_sending()
     for option in [
         RequestOption::default(),
         RequestOption {
-            tenant_access_token: Some("tenant".into()),
+            app_access_token: Some("app".into()),
             ..Default::default()
         },
         RequestOption {
@@ -285,4 +285,36 @@ async fn export_error_reads_stop_at_limit_even_when_server_keeps_body_open() {
         drop(release);
         handle.await.unwrap();
     }
+}
+
+#[tokio::test]
+async fn app_export_accepts_an_explicit_tenant_token() {
+    let (addr, server, requests) = mock_server_with_requests(vec![http_response_with_headers(
+        200,
+        "Content-Type: application/zip\r\n",
+        "PK",
+    )])
+    .await;
+    let option = RequestOption {
+        tenant_access_token: Some("tenant".into()),
+        ..Default::default()
+    };
+    let mut response = client(addr)
+        .spark()
+        .app
+        .export(ExportAppLocator::AppId("app"), &option)
+        .await
+        .unwrap();
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.body.next_chunk().await.unwrap() {
+        bytes.extend_from_slice(&chunk);
+    }
+    assert_eq!(bytes, b"PK");
+    server.abort();
+    common::check(
+        &requests.lock().unwrap()[0],
+        "POST /open-apis/spark/v1/apps/export",
+        "tenant",
+        Some(serde_json::json!({"app_id":"app"})),
+    );
 }
