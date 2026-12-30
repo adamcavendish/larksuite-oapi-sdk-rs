@@ -29,7 +29,10 @@ send cancellation, recall and [folder and label creation](mail-v1-messages.md#ma
 to one POST attempt across typed, raw and compatibility requests. The same protection applies to single and batch
 [message changes](mail-v1-messages.md#change-labels-move-messages-or-send-them-to-trash)
 and [thread writes](mail-v1-threads.md), including the single-message
-`PUT` for label and folder changes. For [recall](mail-v1-messages.md#recall-a-delivered-message),
+`PUT` for label and folder changes. Typed and raw requests also limit
+[sender batches](mail-v1-messages.md#allowed-and-blocked-senders) and
+[automatic reply updates](mail-v1-messages.md#automatic-replies) to one attempt.
+For [recall](mail-v1-messages.md#recall-a-delivered-message),
 the generic response's `success()` checks the platform code only. Inspect
 `data.recall_status` for acceptance and query progress separately.
 Check the [draft outcome](mail-v1-drafts.md#submit-a-reviewed-draft)

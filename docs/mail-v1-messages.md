@@ -59,13 +59,21 @@ Treat missing details and unfamiliar codes as inconclusive.
 
 ## Mailbox folders and labels
 
-Use `client.mail().user_mailbox_folder` to list, create, update or delete
+Use `client.mail().user_mailbox_folder` to list, get, create, update or delete
 folders. Pass the mailbox address and folder ID without URL encoding.
 Each value becomes one path segment. A tenant token requires an explicit
 address. With a user token you can also use `me`. Blank IDs and the path
 segments `.` and `..` are rejected before token lookup.
 
-For `list`, pass `None` to omit `folder_type`, `Some(1)` for system folders or
+Use `user_mailbox_folder.get` with `mail:user_mailbox.folder:read` or
+`mail:user_mailbox.folder:write` to read the parent ID, type and unread message
+and thread counts. Use `user_mailbox_label.list` and `user_mailbox_label.get`
+with `mail:user_mailbox.message:readonly` or `mail:user_mailbox.message:modify`
+to read label names, colors and unread message counts. The label list has
+no pagination. Both resources accept user and tenant tokens and retain
+standard GET retries. The three reads remain available through the bridge.
+
+For the folder `list`, pass `None` to omit `folder_type`, `Some(1)` for system folders or
 `Some(2)` for user folders. Listing, updating and deleting keep the configured
 retry policy.
 
@@ -74,6 +82,78 @@ Folder and label creation each send one POST. This applies to folder
 and raw calls to either endpoint. The SDK does not resubmit the request
 after a timeout, redirect or token rejection. Check whether the folder or
 label already exists before trying again.
+
+## Allowed and blocked senders
+
+Use a user token and `me` or the mailbox address. Each `batch_create` or
+`batch_remove` accepts 1–100 entries and makes a single attempt. A successful
+response can contain individual failures, for example a conflict with the
+opposite list. Check `failed_items` on both operations. If the outcome is
+unclear, read the list before submitting another batch.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+use larksuite_oapi_sdk_rs::service::common::PageQuery;
+use larksuite_oapi_sdk_rs::service::mail::UserSenderItem;
+
+# async fn senders(client: &LarkClient, user: &RequestOption) -> Result<(), LarkError> {
+let blocked = client.mail().user_mailbox_blocked_sender;
+let rules = [
+    UserSenderItem::address("offers@example.com"),
+    UserSenderItem::domain("news.example.org"),
+];
+if let Some(batch) = blocked.batch_create("me", &rules, user).await?.data {
+    for failure in batch.failed_items {
+        // Reconcile the original sender and reason before taking action.
+#       let _ = (failure.sender, failure.reason_code);
+    }
+}
+
+let mut matches = blocked.list_by_iterator("me", Some("offers"), PageQuery::new(), user);
+while let Some(entry) = matches.next().await? {
+#   let _ = entry.sender;
+}
+# Ok(())
+# }
+```
+
+Use `user_mailbox_allow_sender` for the same operations on allowed senders.
+Pass plain addresses or domains to `batch_remove`. For one page, `list` takes
+the same arguments as `list_by_iterator`. Results are newest first. An omitted
+or empty prefix matches all entries. Set a page size of 1–100 (default 20)
+and pass the original continuation token to resume. GET retries apply.
+
+## Automatic replies
+
+Use `user_mailbox_setting` with a user token. Call `get_auto_reply` to inspect
+the current HTML, summary, inline images and last update. Enabling requires
+nonblank HTML. Unset fields stay out of the update. Use Unix milliseconds for
+the start and end, and a UTC offset in seconds. The SDK encodes these three
+numbers as strings.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+use larksuite_oapi_sdk_rs::service::mail::MailAutoReplyUpdate;
+
+# async fn reply(client: &LarkClient, user: &RequestOption) -> Result<(), LarkError> {
+let settings = client.mail().user_mailbox_setting;
+let update = MailAutoReplyUpdate::new(true)
+    .content_html("<p>I am away from the office.</p>")
+    .start_time(0) // effective immediately
+    .end_time(0)   // no end time
+    .only_send_to_tenant(true);
+let saved = settings.update_auto_reply("me", &update, user).await?;
+# let _ = saved;
+# Ok(())
+# }
+```
+
+Pass `MailAutoReplyUpdate::new(false)` to disable replies. Each update makes
+one PUT attempt without following redirects. Check the current settings after
+a timeout. For inline images, pass 1–20 original `file_key` values to
+`download_url_auto_reply_image`. Inspect both `download_urls` and
+`failed_reasons`. The SDK returns the sensitive links without fetching
+their contents. Both GET operations use the configured retry policy.
 
 ## Change labels, move messages or send them to Trash
 

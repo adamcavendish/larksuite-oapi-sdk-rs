@@ -53,7 +53,7 @@ examples, features, and coverage.
   handling blocked submissions, scheduling delivery and cancelling a send.
 - [Mail messages](mail-v1-messages.md) covers sending, per-recipient delivery
   status, recall, label and folder changes, Trash, batch reads, body decoding,
-  resumable searches and bounded attachment downloads.
+  resumable searches, bounded attachment downloads, sender lists and automatic replies.
 - [Mail v1 user-mailbox threads](mail-v1-threads.md) covers conversation reads
   and how to change labels, move or trash conversations individually or in batches.
 - [Spark app export](spark-app-export.md) covers streaming source archives,

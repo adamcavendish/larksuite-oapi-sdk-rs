@@ -127,7 +127,9 @@ event card searches and share links,
 [time suggestions, room searches and availability checks](events-and-channels.md#scheduling-meetings-and-checking-rooms),
 Contact user searches, [IM message lists and batch reads](im-chat-and-feed-groups.md#reading-messages-and-chats-in-batches),
 [attendance task queries, statistics, views and report deletion](attendance-user-tasks.md),
-[Mail folder operations and label creation](mail-v1-messages.md#mailbox-folders-and-labels),
+[Mail folder operations, label reads and label creation](mail-v1-messages.md#mailbox-folders-and-labels),
+[Mail sender lists](mail-v1-messages.md#allowed-and-blocked-senders),
+[automatic replies and image links](mail-v1-messages.md#automatic-replies),
 [Mail message changes and Trash](mail-v1-messages.md#change-labels-move-messages-or-send-them-to-trash),
 [Mail thread changes and Trash](mail-v1-threads.md),
 [Mail recall requests and progress](mail-v1-messages.md#recall-a-delivered-message),
@@ -250,8 +252,9 @@ reconnects before sending the request. The SDK omits clock error text.
 
 Exhaustive matches on `LarkError` need an arm for
 `LarkError::MailAttachmentDownload(_)`. Exhaustive patterns for
-`service::mail::V1` must allow the `user_mailbox_template_attachment` and
-`user_mailbox_draft` fields.
+`service::mail::V1` must allow the `user_mailbox_template_attachment`,
+`user_mailbox_draft`, `user_mailbox_label`, `user_mailbox_allow_sender`,
+`user_mailbox_blocked_sender` and `user_mailbox_setting` fields.
 
 Exhaustive matches on `LarkError` need an arm for
 `LarkError::MessageResourceDownload { reason, status, log_id }`. The complete
