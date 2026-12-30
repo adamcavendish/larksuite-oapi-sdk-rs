@@ -7,10 +7,11 @@ use larksuite_oapi_sdk_rs::service::common::PageQuery;
 use larksuite_oapi_sdk_rs::service::go_compatibility::GoCompatibilityEndpoint;
 use larksuite_oapi_sdk_rs::service::mail::{
     BatchGetUserMailboxMessageReqBody, BatchModifyUserMailboxThreadReqBody,
-    BatchTrashUserMailboxThreadReqBody, GetUserMailboxMessageQuery, ListUserMailboxMessageQuery,
-    MailAttachmentDownloadFailure, MailBodyDecodeFailure, MailDraftFormat, MailDraftSendOutcome,
-    MailDraftSendTime, MailMessageChanges, MailMessageFormat, MailRecallOutcome, Message,
-    SearchUserMailboxQuery, SendUserMailboxMessageReqBody,
+    BatchTrashUserMailboxThreadReqBody, Folder, GetUserMailboxMessageQuery,
+    ListUserMailboxMessageQuery, MailAttachmentDownloadFailure, MailBodyDecodeFailure,
+    MailDraftFormat, MailDraftSendOutcome, MailDraftSendTime, MailMessageChanges,
+    MailMessageFormat, MailRecallOutcome, Message, SearchUserMailboxQuery,
+    SendUserMailboxMessageReqBody,
 };
 use larksuite_oapi_sdk_rs::{
     AccessTokenType, ApiReq, LarkClient, LarkError, ReqBody, RequestOption,
@@ -517,7 +518,16 @@ async fn reject_mail_operations(client: &LarkClient, mailbox: &str, option: &Req
     }
     let mail = client.mail();
     let messages = mail.user_mailbox_message;
+    let folders = mail.user_mailbox_folder;
+    let folder = Folder::default();
     for err in [
+        folders.create(mailbox, &folder, option).await.unwrap_err(),
+        folders.list(mailbox, None, option).await.unwrap_err(),
+        folders
+            .patch(mailbox, "id", &folder, option)
+            .await
+            .unwrap_err(),
+        folders.delete(mailbox, "id", option).await.unwrap_err(),
         messages
             .list_by_query(&ListUserMailboxMessageQuery::new(mailbox), option)
             .await
@@ -568,7 +578,9 @@ async fn mail_operations_validate_identity_filters_and_bounds_before_io() {
         http::header::AUTHORIZATION,
         "Bearer override".parse().unwrap(),
     );
-    reject_mail_operations(&client, "..", &user()).await;
+    for id in ["", " ", ".", ".."] {
+        reject_mail_operations(&client, id, &user()).await;
+    }
     for option in [
         RequestOption {
             user_access_token: Some(" ".into()),
@@ -596,8 +608,18 @@ async fn mail_operations_validate_identity_filters_and_bounds_before_io() {
     let mail = client.mail();
     let messages = mail.user_mailbox_message;
     let sent = mail.user_mailbox_sent_message;
+    let managed = RequestOption::default();
+    let folders = mail.user_mailbox_folder;
     for id in ["", " ", ".", ".."] {
         for error in [
+            folders
+                .patch("a@example.com", id, &Folder::default(), &managed)
+                .await
+                .unwrap_err(),
+            folders
+                .delete("a@example.com", id, &managed)
+                .await
+                .unwrap_err(),
             sent.recall("me", id, &user()).await.unwrap_err(),
             sent.get_recall_detail("me", id, &user()).await.unwrap_err(),
         ] {
@@ -698,7 +720,7 @@ async fn mail_requests_redact_typed_raw_and_bridge_diagnostics() {
         "X-Request-Id: safe-id\r\nContent-Type: application/json\r\n",
         r#"{"code":9499,"msg":"private-echo","data":"private-bad"}"#,
     );
-    let mut replies = vec![rejected; 35 + MANAGEMENT_CALLS];
+    let mut replies = vec![rejected; 38 + MANAGEMENT_CALLS];
     let linked = success(
         json!({"download_urls":[{"attachment_id":"private-id","download_url":"https://files.invalid/?sig=private-signature"}]}),
     );
@@ -797,6 +819,20 @@ async fn mail_requests_redact_typed_raw_and_bridge_diagnostics() {
             .unwrap_err(),
     ];
     errors.extend(all_management_errors(&client, mailbox, &option).await);
+    let folders = mail.user_mailbox_folder;
+    let mut folder = Folder::default();
+    folder.name = Some("private-name".into());
+    errors.extend([
+        folders.list(mailbox, Some(2), &option).await.unwrap_err(),
+        folders
+            .patch(mailbox, "private-id/a", &folder, &option)
+            .await
+            .unwrap_err(),
+        folders
+            .delete(mailbox, "private-id/a", &option)
+            .await
+            .unwrap_err(),
+    ]);
     for endpoint in [
         GoCompatibilityEndpoint::PostMailV1UserMailboxesByUserMailboxIdMessagesByMessageIdRecall,
         GoCompatibilityEndpoint::GetMailV1UserMailboxesByUserMailboxIdMessagesByMessageIdRecall,
@@ -961,12 +997,12 @@ async fn mail_requests_redact_typed_raw_and_bridge_diagnostics() {
             .unwrap_err();
         assert!(matches!(err, LarkError::Api(e) if e.msg == "public-control"));
     }
-    assert_eq!(requests.lock().unwrap().len(), 49 + MANAGEMENT_CALLS);
+    assert_eq!(requests.lock().unwrap().len(), 52 + MANAGEMENT_CALLS);
     let captured = LOGS.lock().unwrap();
     let logs = String::from_utf8_lossy(&captured);
     assert_eq!(
         logs.matches("lark.request method=").count(),
-        49 + MANAGEMENT_CALLS
+        52 + MANAGEMENT_CALLS
     );
     assert!(!logs.contains("private-"));
     server.abort();
@@ -1235,6 +1271,8 @@ async fn mail_posts_do_not_replay_through_raw_or_compatibility_requests() {
     }
     assert_eq!(requests.lock().unwrap().len(), 4);
     for action in [
+        "folders",
+        "labels",
         "messages/send",
         "drafts",
         "drafts/a%2Fb/send",
@@ -1252,7 +1290,7 @@ async fn mail_posts_do_not_replay_through_raw_or_compatibility_requests() {
             .unwrap_err();
         assert!(matches!(err, LarkError::ServerTimeout(_)));
     }
-    assert_eq!(requests.lock().unwrap().len(), 10);
+    assert_eq!(requests.lock().unwrap().len(), 12);
     for action in [
         "drafts/other/send_preview",
         "drafts/extra/id/send",
@@ -1270,7 +1308,7 @@ async fn mail_posts_do_not_replay_through_raw_or_compatibility_requests() {
             .unwrap_err();
         assert!(matches!(err, LarkError::ServerTimeout(_)));
     }
-    assert_eq!(requests.lock().unwrap().len(), 25);
+    assert_eq!(requests.lock().unwrap().len(), 27);
     server.abort();
 }
 
@@ -1905,6 +1943,12 @@ async fn mail_management_writes_do_not_replay_and_leave_neighboring_routes_alone
         (http::Method::POST, "messages/id/modify"),
         (http::Method::PUT, "messages/more/id/modify"),
         (http::Method::PUT, "drafts/id"),
+        (http::Method::GET, "folders"),
+        (http::Method::GET, "labels"),
+        (http::Method::POST, "folders/id"),
+        (http::Method::POST, "labels/other"),
+        (http::Method::PATCH, "folders/id"),
+        (http::Method::DELETE, "folders/id"),
         (http::Method::POST, "messages/batch_get"),
         (http::Method::GET, "threads/id"),
         (http::Method::PUT, "threads/id/modify"),
@@ -1927,9 +1971,10 @@ async fn mail_management_writes_do_not_replay_and_leave_neighboring_routes_alone
     server.abort();
 }
 
-// Each write route is exercised through the typed API, Go bridge and raw API.
+// Message and thread writes use all three APIs. Folder and label creation
+// each have a raw route and either a typed method or a bridge endpoint.
 const MANAGEMENT_ROUTES: usize = 8;
-const MANAGEMENT_CALLS: usize = MANAGEMENT_ROUTES * 3;
+const MANAGEMENT_CALLS: usize = MANAGEMENT_ROUTES * 3 + 4;
 
 async fn all_management_errors(
     client: &LarkClient,
@@ -1937,7 +1982,30 @@ async fn all_management_errors(
     option: &RequestOption,
 ) -> Vec<LarkError> {
     let mut errors = Vec::from(management_errors(client, mailbox, option).await);
+    let mut folder = Folder::default();
+    folder.name = Some("private-folder".into());
+    errors.push(
+        client
+            .mail()
+            .user_mailbox_folder
+            .create(mailbox, &folder, option)
+            .await
+            .unwrap_err(),
+    );
+    let mut request = ApiReq::new(
+        http::Method::POST,
+        format!("/gateway/open-apis/mail/v1/user_mailboxes/{mailbox}/extra/../folders/"),
+    );
+    request.supported_access_token_types = vec![AccessTokenType::Tenant, AccessTokenType::User];
+    request.body = Some(ReqBody::json(&folder).unwrap());
+    errors.push(
+        client
+            .raw_request_typed::<serde_json::Value>(&request, option)
+            .await
+            .unwrap_err(),
+    );
     let endpoints = [
+        GoCompatibilityEndpoint::PostMailV1UserMailboxesByUserMailboxIdLabels,
         GoCompatibilityEndpoint::PutMailV1UserMailboxesByUserMailboxIdMessagesByMessageIdModify,
         GoCompatibilityEndpoint::PostMailV1UserMailboxesByUserMailboxIdMessagesByMessageIdTrash,
         GoCompatibilityEndpoint::PostMailV1UserMailboxesByUserMailboxIdMessagesBatchModify,
@@ -1956,10 +2024,15 @@ async fn all_management_errors(
         if meta.path.contains(":thread_id") {
             params.push(("thread_id", "private-thread/a"));
         }
-        let body = meta
-            .path
-            .ends_with("/modify")
-            .then(|| ReqBody::Json(json!({"add_folder":"private-folder"}).into()));
+        let body = if meta.path.ends_with("/labels") {
+            Some(ReqBody::Json(
+                json!({"label":{"name":"private-label"}}).into(),
+            ))
+        } else if meta.path.ends_with("/modify") {
+            Some(ReqBody::Json(json!({"add_folder":"private-folder"}).into()))
+        } else {
+            None
+        };
         errors.push(
             client
                 .go_compatibility()
@@ -2240,10 +2313,100 @@ async fn mail_writes_preserve_business_errors_on_http_success() {
     );
     let (addr, server, requests) = mock_server_with_requests(vec![rejection]).await;
     let client = client(addr);
-    for err in management_errors(&client, "me", &user()).await {
+    for err in all_management_errors(&client, "me", &user()).await {
         assert!(!format!("{err:?} {err}").contains("private-"));
         assert!(matches!(err, LarkError::Api(e) if e.code == 9191));
     }
-    assert_eq!(requests.lock().unwrap().len(), MANAGEMENT_ROUTES);
+    assert_eq!(requests.lock().unwrap().len(), MANAGEMENT_CALLS);
+    server.abort();
+}
+
+#[tokio::test]
+async fn mailbox_folders_encode_ids_once_and_preserve_the_filter_and_body() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({"folder":{"id":"private-folder","name":"private-name"}})),
+        http_response(504, ""),
+        success(json!({"items":[{"id":"private-folder","unread_message_count":0}]})),
+        success(json!({"items":[]})),
+        http_response(200, r#"{"code":0,"msg":"private-ok"}"#),
+    ])
+    .await;
+    let client = client(addr);
+    let folders = client.mail().user_mailbox_folder;
+    let mailbox = "a/b@example.com";
+    let id = "f/邮%2F";
+    let mut folder = Folder::default();
+    folder.name = Some("private-name".into());
+    folder.parent_folder_id = Some("0".into());
+    let created = folders.create(mailbox, &folder, &tenant()).await.unwrap();
+    let listed = folders.list(mailbox, Some(2), &tenant()).await.unwrap();
+    let all = folders.list("me", None, &user()).await.unwrap();
+    let patched = folders.patch(mailbox, id, &folder, &user()).await.unwrap();
+    let deleted = folders.delete(mailbox, id, &tenant()).await.unwrap();
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 6);
+    let body = json!({"name":"private-name","parent_folder_id":"0"});
+    check(
+        &requests[0],
+        "POST /open-apis/mail/v1/user_mailboxes/a%2Fb@example.com/folders",
+        "tenant",
+        Some(body.clone()),
+    );
+    for request in &requests[1..3] {
+        check(
+            request,
+            "GET /open-apis/mail/v1/user_mailboxes/a%2Fb@example.com/folders?folder_type=2",
+            "tenant",
+            None,
+        );
+    }
+    check(
+        &requests[3],
+        "GET /open-apis/mail/v1/user_mailboxes/me/folders",
+        "user",
+        None,
+    );
+    check(
+        &requests[4],
+        "PATCH /open-apis/mail/v1/user_mailboxes/a%2Fb@example.com/folders/f%2F%E9%82%AE%252F",
+        "user",
+        Some(body),
+    );
+    check(
+        &requests[5],
+        "DELETE /open-apis/mail/v1/user_mailboxes/a%2Fb@example.com/folders/f%2F%E9%82%AE%252F",
+        "tenant",
+        None,
+    );
+    assert!(
+        !format!("{folder:?} {created:?} {listed:?} {patched:?} {deleted:?}").contains("private-")
+    );
+    let created = created.data.unwrap().folder.unwrap();
+    let items = listed.data.unwrap().items;
+    assert_eq!(created.id.as_deref(), Some("private-folder"));
+    assert_eq!(items[0].unread_message_count, Some(0));
+    assert!(all.data.unwrap().items.is_empty());
+    assert!(!format!("{created:?} {items:?}").contains("private-"));
+    server.abort();
+}
+
+#[tokio::test]
+async fn raw_folder_and_label_creation_preserve_original_http_responses() {
+    let body = r#"{"code":9499,"msg":"private-echo"}"#;
+    let (addr, server, requests) = mock_server_with_requests(vec![http_response(403, body)]).await;
+    let client = client(addr);
+    for resource in ["folders", "labels"] {
+        let req = ApiReq::new(
+            http::Method::POST,
+            format!("/open-apis/mail/v1/user_mailboxes/me/{resource}"),
+        );
+        let response = client
+            .raw_request_with_token(req, AccessTokenType::User, &user())
+            .await
+            .unwrap();
+        assert_eq!(response.status_code, 403);
+        assert_eq!(response.raw_body, body.as_bytes());
+    }
+    assert_eq!(requests.lock().unwrap().len(), 2);
     server.abort();
 }

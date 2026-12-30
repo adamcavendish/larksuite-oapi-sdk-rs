@@ -25,8 +25,8 @@ the same transport behavior for its curated newer-Go-SDK endpoint set. See
 [`examples/go_compatibility_endpoint.rs`](../examples/go_compatibility_endpoint.rs).
 
 Mail limits direct sends, draft creation, draft submission, scheduled
-send cancellation and recall to one POST attempt across typed, raw and
-compatibility requests. The same protection applies to single and batch
+send cancellation, recall and [folder and label creation](mail-v1-messages.md#mailbox-folders-and-labels)
+to one POST attempt across typed, raw and compatibility requests. The same protection applies to single and batch
 [message changes](mail-v1-messages.md#change-labels-move-messages-or-send-them-to-trash)
 and [thread writes](mail-v1-threads.md), including the single-message
 `PUT` for label and folder changes. For [recall](mail-v1-messages.md#recall-a-delivered-message),
