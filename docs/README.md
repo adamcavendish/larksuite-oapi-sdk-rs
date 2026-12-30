@@ -9,6 +9,7 @@ examples, features, and coverage.
   long connection, without exposing a public callback URL.
 - [Go service and event compatibility](go-compatibility.md) covers raw
   requests, the compatibility bridge, and reproducible Go-to-Rust checks.
+- [Admin AI usage](admin-ai-usage.md) covers tenant usage logs, time units and pagination.
 - [Agent conversations](agent-conversations.md) covers file uploads, user queries,
   streaming replies, explicit resume, interruption, session management and
   message history.

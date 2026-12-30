@@ -40,6 +40,7 @@ pub(crate) enum SensitiveResource {
     MindnoteNodes,
     MinutesUpload,
     MinutesSearch,
+    AdminAiUsage,
     MinutesArtifacts,
     MinutesTranscript,
     MinutesSpeakers,
@@ -1080,6 +1081,9 @@ impl SensitiveResource {
                 return Some(Self::ContactUserSearch);
             }
             "profile/v2/user_profiles/batch_query" => return Some(Self::UserProfiles),
+            "admin/v1/ai_usage_log/query_list" if method == http::Method::POST => {
+                return Some(Self::AdminAiUsage);
+            }
             "minutes/v1/minutes/search" if method == http::Method::POST => {
                 return Some(Self::MinutesSearch);
             }
@@ -1221,6 +1225,7 @@ impl SensitiveResource {
             }
             Self::DriveQuota => Some("/open-apis/drive/v2/quota_details/:quota_detail_id"),
             Self::MindnoteNodes => Some("/open-apis/mindnote/v1/mindnotes/:mindnote_id/nodes"),
+            Self::AdminAiUsage => Some("/open-apis/admin/v1/ai_usage_log/query_list"),
             Self::MinutesSearch => Some("/open-apis/minutes/v1/minutes/search"),
             Self::MinutesUpload => Some("/open-apis/minutes/v1/minutes/upload"),
             Self::VcExport => Some("/open-apis/vc/v1/exports/download"),
@@ -1298,6 +1303,7 @@ impl SensitiveResource {
             Self::MindnoteNodes => "Mindnote nodes",
             Self::MinutesUpload => "Minutes upload",
             Self::MinutesSearch => "Minutes search",
+            Self::AdminAiUsage => "Admin AI usage logs",
             Self::VcExport => "VC export",
             Self::AcsAccessPhoto => "ACS access photo",
             Self::AcsUserFace => "ACS user face",
@@ -1404,6 +1410,7 @@ impl SensitiveResource {
                 | Self::DriveVersionWrite(_)
                 | Self::MinutesUpload
                 | Self::MinutesSearch
+                | Self::AdminAiUsage
                 | Self::CorehrSignatureFile
                 | Self::MinutesPermissionApply
                 | Self::MinutesEdit(_)

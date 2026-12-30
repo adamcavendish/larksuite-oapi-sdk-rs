@@ -152,6 +152,7 @@ Drive quota details, file title updates, new comments, Mindnote node reads and e
 [Minutes uploads](drive-files.md#generate-minutes-from-a-drive-file),
 [Minutes details, media links and viewing statistics](drive-files.md#reading-a-minutes-recording),
 [VC recording lookups](vc-meetings.md#find-a-minutes-recording),
+[Admin AI usage logs](admin-ai-usage.md),
 [Minutes searches](drive-files.md#searching-minutes),
 [AI artifact reads](drive-files.md#reading-minutes-artifacts),
 [transcript downloads and reads](drive-files.md#download-a-minutes-transcript),

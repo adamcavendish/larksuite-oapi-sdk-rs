@@ -6,6 +6,12 @@ use crate::error::LarkError;
 use crate::req::{FormDataField, RequestOption};
 use crate::service::common::{EmptyResp, PageQuery, RestRequest};
 
+mod ai_usage;
+pub use ai_usage::{
+    AiUsageLog, AiUsageLogQuery, AiUsageLogResource, AiUsageNote, BizTypeGroup,
+    QueryListAiUsageLogResp, QueryListAiUsageLogRespData,
+};
+
 // ── Domain types ──
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1788,6 +1794,8 @@ impl<'a> BadgeImageResource<'a> {
 // ── Version struct ──
 
 pub struct V1<'a> {
+    /// Read the current tenant's AI consumption records.
+    pub ai_usage_log: AiUsageLogResource<'a>,
     pub password: PasswordResource<'a>,
     pub badge: BadgeResource<'a>,
     pub badge_grant: BadgeGrantResource<'a>,
@@ -1800,6 +1808,7 @@ pub struct V1<'a> {
 impl<'a> V1<'a> {
     pub fn new(config: &'a Config) -> Self {
         Self {
+            ai_usage_log: AiUsageLogResource { config },
             password: PasswordResource { config },
             badge: BadgeResource { config },
             badge_grant: BadgeGrantResource { config },

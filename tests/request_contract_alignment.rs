@@ -7,6 +7,7 @@ use common::{
     mock_server_with_requests, success,
 };
 use larksuite_oapi_sdk_rs::service::acs::GetUserFaceQuery;
+use larksuite_oapi_sdk_rs::service::admin::AiUsageLogQuery;
 use larksuite_oapi_sdk_rs::service::attendance::{
     QueryRecordReqBody, QueryUserStatsDataReqBody, QueryUserStatsViewReqBody, QueryUserTaskQuery,
     QueryUserTaskReqBody, UpdateUserStatsViewReqBody,
@@ -1014,4 +1015,154 @@ async fn attendance_report_diagnostics_preserve_codes_and_ids_without_employee_d
     let logs = String::from_utf8(LOGS.lock().unwrap().clone()).unwrap();
     assert!(logs.contains("attendance/v1/user_stats_views/:user_stats_view_id"));
     assert!(!logs.contains("private-"), "{logs}");
+}
+
+#[tokio::test]
+async fn ai_usage_keeps_body_pagination_and_fractional_quota() {
+    let log = json!({
+        "id":"private-id","entity_type":91,"entity_id":"private-entity","department_id":"private-dept",
+        "time":1781529947123_i64,"scenario_translate":"private-detail",
+        "scenarios":[{"biz_type":"group","biz1_type":"sub","biz2_type":"leaf"}],
+        "feature_key":99,"usage_type":1,"used_quota":0.125,
+        "notes":{"key_name":"label","key_type":3,"value":"private-note"},
+        "descriptions":[{"value":"private-desc"}]
+    });
+    let cursor = "private-+/= &";
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({"items":[log],"page_token":cursor,"has_more":true})),
+        success(json!({"items":[],"has_more":false})),
+    ])
+    .await;
+    let api = client_for(addr);
+    let logs = api.admin().ai_usage_log;
+    let query = AiUsageLogQuery::new(1781529947, 1781529947);
+    let first = logs.query_list(&query, &tenant()).await.unwrap();
+    assert!(!format!("{first:?} {:?}", first.data).contains("private-"));
+    let page = first.data.unwrap();
+    assert_eq!(page.has_more, Some(true));
+    let item = page.items.unwrap().pop().unwrap();
+    assert_eq!(item.time, Some(1781529947123));
+    assert_eq!(item.used_quota, Some(0.125));
+    assert_eq!(
+        item.scenarios.unwrap()[0].biz2_type.as_deref(),
+        Some("leaf")
+    );
+    assert_eq!(item.notes.unwrap().value.as_deref(), Some("private-note"));
+    assert_eq!(
+        item.descriptions.unwrap()[0].value.as_deref(),
+        Some("private-desc")
+    );
+    let query = query
+        .page_token(page.page_token.unwrap())
+        .page_size(500)
+        .locale("ja-JP");
+    assert!(!format!("{query:?}").contains("private-"));
+    let last = logs
+        .query_list(&query, &tenant())
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    assert_eq!(last.has_more, Some(false));
+    assert!(last.items.unwrap().is_empty());
+    server.abort();
+    let sent = requests.lock().unwrap();
+    assert_eq!(sent.len(), 2);
+    let path = "POST /open-apis/admin/v1/ai_usage_log/query_list";
+    check(
+        &sent[0],
+        path,
+        "tenant",
+        Some(json!({"date_start":1781529947,"date_end":1781529947})),
+    );
+    check(
+        &sent[1],
+        path,
+        "tenant",
+        Some(
+            json!({"date_start":1781529947,"date_end":1781529947,"page_size":500,"locale":"ja-JP","page_token":cursor}),
+        ),
+    );
+}
+
+#[tokio::test]
+async fn ai_usage_rejects_bad_options_before_io_and_sanitizes_typed_and_raw_errors() {
+    let denied = http_response_with_headers(
+        403,
+        "X-Request-Id: safe-id\r\nContent-Type: application/json\r\n",
+        r#"{"code":123,"msg":"private-echo","data":"private-wrong-type"}"#,
+    );
+    let (addr, server, requests) = mock_server_with_requests(vec![denied]).await;
+    let api = client_for(addr);
+    let logs = api.admin().ai_usage_log;
+    let q = AiUsageLogQuery::new(1, 2);
+    for bad in [
+        AiUsageLogQuery::new(2, 1),
+        AiUsageLogQuery::new(-1, 2),
+        q.clone().page_size(0),
+        q.clone().page_size(501),
+        q.clone().locale("private-locale"),
+    ] {
+        let err = logs.query_list(&bad, &tenant()).await.unwrap_err();
+        assert!(matches!(err, LarkError::IllegalParam(_)));
+        assert!(!format!("{err:?}").contains("private-"));
+    }
+    let mut headers = http::HeaderMap::new();
+    headers.insert(
+        "authorization",
+        http::HeaderValue::from_static("Bearer override"),
+    );
+    let other = LarkClient::builder("app", "secret")
+        .base_url(format!("http://{addr}"))
+        .default_headers(headers.clone())
+        .build()
+        .unwrap();
+    assert!(
+        other
+            .admin()
+            .ai_usage_log
+            .query_list(&q, &tenant())
+            .await
+            .is_err()
+    );
+    for option in [
+        user(),
+        RequestOption::default(),
+        RequestOption {
+            tenant_access_token: Some(" ".into()),
+            ..Default::default()
+        },
+        RequestOption {
+            file_download: true,
+            ..tenant()
+        },
+        RequestOption {
+            headers: Some(headers),
+            ..tenant()
+        },
+    ] {
+        assert!(matches!(
+            logs.query_list(&q, &option).await,
+            Err(LarkError::IllegalParam(_))
+        ));
+    }
+    assert!(requests.lock().unwrap().is_empty());
+    let mut req = ApiReq::new(
+        http::Method::POST,
+        "/gateway/x/../open-apis/admin/v1/tmp/%2e%2e/ai_usage_log/query_list",
+    );
+    req.supported_access_token_types = vec![AccessTokenType::Tenant];
+    req.body = Some(ReqBody::json(&json!({"page_token":"private-token"})).unwrap());
+    for error in [
+        logs.query_list(&q.page_token("private-token"), &tenant())
+            .await
+            .unwrap_err(),
+        api.raw_request_typed::<serde_json::Value>(&req, &tenant())
+            .await
+            .unwrap_err(),
+    ] {
+        check_report_error(error, 123);
+    }
+    server.abort();
+    assert_eq!(requests.lock().unwrap().len(), 2);
 }
