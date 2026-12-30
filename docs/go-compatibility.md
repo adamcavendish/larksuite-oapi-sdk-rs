@@ -81,6 +81,11 @@ Rust requires a tenant token for deletion and accepts either token for the
 other three operations. The parity report shows all four differences, and
 the baseline test checks the routes and both token sets.
 
+Verification reads accept a user or tenant token through both `get` and
+`get_by_query`. The pinned catalog lists only tenant tokens for this GET.
+Verification task creation and lookup keep their existing requirements.
+See the [Go SDK declarations](https://github.com/larksuite/oapi-sdk-go/blob/c0b5b498/service/verification/v1/resource.go).
+
 Forwarding helpers are identified from their `RestRequest::new` construction,
 including method/path parameter positions and literal access-token metadata.
 Zero-argument token helpers whose entire body is a literal token vector are also

@@ -1166,3 +1166,28 @@ async fn ai_usage_rejects_bad_options_before_io_and_sanitizes_typed_and_raw_erro
     server.abort();
     assert_eq!(requests.lock().unwrap().len(), 2);
 }
+
+#[tokio::test]
+async fn verification_reads_accept_user_and_tenant_identities() {
+    use larksuite_oapi_sdk_rs::service::verification::GetVerificationQuery;
+    let (addr, server, requests) = mock_server_with_requests(vec![success(json!({})); 4]).await;
+    let client = client_for(addr);
+    let api = client.verification().verification;
+    for option in [user(), tenant()] {
+        api.get(&option).await.unwrap();
+        api.get_by_query(&GetVerificationQuery::new(), &option)
+            .await
+            .unwrap();
+    }
+    server.abort();
+    let sent = requests.lock().unwrap();
+    assert_eq!(sent.len(), 4);
+    for (req, token) in sent.iter().zip(["user", "user", "tenant", "tenant"]) {
+        check(
+            req,
+            "GET /open-apis/verification/v1/verification",
+            token,
+            None,
+        );
+    }
+}
