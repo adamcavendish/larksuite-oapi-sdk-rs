@@ -52,6 +52,7 @@ impl RequestPolicy {
             | (&http::Method::POST, Some(SensitiveResource::Coworker(_)))
             | (&http::Method::POST, Some(SensitiveResource::AttendanceReportDelete))
             | (&http::Method::POST, Some(SensitiveResource::MINUTES_CLIP))
+            | (&http::Method::POST, Some(SensitiveResource::CorehrWrite(_)))
             | (&http::Method::POST, Some(SensitiveResource::MailWrite(_)))
             | (
                 &http::Method::PUT,

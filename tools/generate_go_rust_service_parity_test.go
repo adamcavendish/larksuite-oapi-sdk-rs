@@ -256,9 +256,11 @@ func TestCurrentParityBaselineHasNoUnresolvedContracts(t *testing.T) {
 	}
 	// The catalog pins v3.12.0. Remove these token differences when it includes
 	// https://github.com/larksuite/oapi-sdk-go/blob/c0b5b498/service/attendance/v1/resource.go
+	// https://github.com/larksuite/oapi-sdk-go/blob/c0b5b498/service/corehr/v2/resource.go
 	tenant, both := []string{"Tenant"}, []string{"Tenant", "User"}
 	want := map[string]struct{ pinned, current []string }{
 		"GET /open-apis/verification/v1/verification":           {tenant, both},
+		"POST /open-apis/corehr/v2/probation/search":            {tenant, both},
 		"POST /open-apis/attendance/v1/archive_rule/del_report": {both, tenant},
 		"POST /open-apis/attendance/v1/user_stats_datas/query":  {tenant, both},
 		"POST /open-apis/attendance/v1/user_stats_views/query":  {tenant, both},

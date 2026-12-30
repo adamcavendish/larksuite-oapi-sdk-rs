@@ -15,6 +15,8 @@ examples, features, and coverage.
   message history.
 - [Coworker conversations](coworker-conversations.md) covers AI coworker
   sessions, snapshots, incremental updates and streaming assistant replies.
+- [CoreHR workflows](corehr-workflows.md) covers onboarding, severance pay,
+  department and probation searches, and related events.
 - [Cards](cards.md) covers versioned Card JSON delivery, CardKit streaming,
   published Card Builder templates, and callbacks.
 - [API errors](api-errors.md) explains raw and effective error messages,

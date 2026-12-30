@@ -3,11 +3,11 @@
   "go_catalog_sha256": "83740c5c71fba95bfe238a33c4a7510d39b89d64e9c17097d616e3b7499c6ce4",
   "summary": {
     "go_contracts": 1643,
-    "rust_direct_contracts": 1977,
+    "rust_direct_contracts": 1983,
     "go_compatibility_bridge_contracts": 195,
-    "typed_matches": 1539,
+    "typed_matches": 1538,
     "bridge_matches": 98,
-    "metadata_mismatches": 5,
+    "metadata_mismatches": 6,
     "missing_contracts": 0,
     "intentional_omissions": 1,
     "unparsed_rust_requests": 0
@@ -116,6 +116,34 @@
           "line": 3200,
           "method": "PUT",
           "path": "/open-apis/attendance/v1/user_stats_views/{}",
+          "token_types": [
+            "Tenant",
+            "User"
+          ],
+          "file_upload": false
+        }
+      ],
+      "bridge": null
+    },
+    {
+      "contract": {
+        "resource_file": "service/corehr/v2/resource.go",
+        "receiver": "probation",
+        "operation": "Search",
+        "method": "POST",
+        "path": "/open-apis/corehr/v2/probation/search",
+        "token_types": [
+          "Tenant"
+        ],
+        "file_upload": false
+      },
+      "rust": [
+        {
+          "source_file": "src/service/corehr/v2/workflows.rs",
+          "function": "search_by_query",
+          "line": 743,
+          "method": "POST",
+          "path": "/open-apis/corehr/v2/probation/search",
           "token_types": [
             "Tenant",
             "User"

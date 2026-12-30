@@ -49,6 +49,9 @@ mod guide_doctests {
     #[doc = include_str!("../docs/base-v3-views.md")]
     mod base_v3_views {}
 
+    #[doc = include_str!("../docs/corehr-workflows.md")]
+    mod corehr_workflows {}
+
     #[doc = include_str!("../docs/drive-files.md")]
     mod drive_files {}
 
