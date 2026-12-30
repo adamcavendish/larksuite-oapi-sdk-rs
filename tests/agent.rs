@@ -6,10 +6,12 @@ use std::time::Duration;
 use base64::Engine;
 use larksuite_oapi_sdk_rs::dpop::{DPoPBinding, DPoPKey};
 use larksuite_oapi_sdk_rs::service::agent::{
-    AgentFailure, CreateSessionEventReqBody, CreateSessionReqBody, Event, MessageStatus,
-    StreamOptions,
+    AgentFailure, CreateSessionEventReqBody, CreateSessionReqBody, Event, HistoryOrder,
+    HistoryQuery, MessageStatus, StreamOptions,
 };
-use larksuite_oapi_sdk_rs::{AccessTokenType, ApiReq, LarkClient, LarkError, RequestOption};
+use larksuite_oapi_sdk_rs::{
+    AccessTokenType, ApiReq, LarkClient, LarkError, ReqBody, RequestOption,
+};
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::time::timeout;
@@ -415,6 +417,24 @@ async fn invalid_credentials_inputs_and_cursor_never_reach_the_network() {
         (&overridden, user()),
     ] {
         let agent = client.agent();
+        let query = HistoryQuery::new();
+        for error in [
+            agent.session.list(&query, &option).await.unwrap_err(),
+            agent.session.get("s", &option).await.unwrap_err(),
+            agent
+                .session
+                .modify("s", "name", &option)
+                .await
+                .unwrap_err(),
+            agent.session.delete("s", &option).await.unwrap_err(),
+            agent
+                .session_message
+                .list("s", &query, &option)
+                .await
+                .unwrap_err(),
+        ] {
+            assert!(matches!(error, LarkError::IllegalParam(_)));
+        }
         assert!(matches!(
             agent.session.create(&session, &option).await,
             Err(LarkError::IllegalParam(_))
@@ -456,7 +476,30 @@ async fn invalid_credentials_inputs_and_cursor_never_reach_the_network() {
                 .is_err()
         );
     }
+    for size in [-1, 0, 101] {
+        let query = HistoryQuery::new().page_size(size);
+        assert!(agent.session.list(&query, &user()).await.is_err());
+        assert!(
+            agent
+                .session_message
+                .list("s", &query, &user())
+                .await
+                .is_err()
+        );
+    }
+    let ascending = HistoryQuery::new().order(HistoryOrder::Asc);
+    assert!(agent.session.list(&ascending, &user()).await.is_err());
     for bad in [" ", ".", ".."] {
+        assert!(agent.session.get(bad, &user()).await.is_err());
+        assert!(agent.session.modify(bad, "", &user()).await.is_err());
+        assert!(agent.session.delete(bad, &user()).await.is_err());
+        assert!(
+            agent
+                .session_message
+                .list(bad, &ascending, &user())
+                .await
+                .is_err()
+        );
         assert!(
             agent
                 .session_event
@@ -537,6 +580,8 @@ async fn writes_and_stream_opens_never_replay() {
         let send = CreateSessionEventReqBody::new("second", vec![Event::text("hi")]);
         for error in [
             agent.session.create(&session, &user()).await.unwrap_err(),
+            agent.session.modify("s", "new", &user()).await.unwrap_err(),
+            agent.session.delete("s", &user()).await.unwrap_err(),
             agent
                 .session_event
                 .create("s", &send, &user())
@@ -553,7 +598,7 @@ async fn writes_and_stream_opens_never_replay() {
             }
             assert!(!format!("{error:?} {error}").contains("private"));
         }
-        assert_eq!(requests.lock().unwrap().len(), 3);
+        assert_eq!(requests.lock().unwrap().len(), 5);
         server.abort();
     }
 }
@@ -578,7 +623,14 @@ async fn diagnostics_omit_typed_and_raw_conversations_and_keep_platform_ids() {
         "X-Request-Id: safe-id\r\nContent-Type: application/json\r\n",
         r#"{"code":123,"msg":"private-echo","data":"private-data"}"#,
     );
-    let mut replies = vec![denied; 5];
+    let history_routes = [
+        (http::Method::GET, ""),
+        (http::Method::GET, "/private-session"),
+        (http::Method::GET, "/private-session/messages"),
+        (http::Method::PATCH, "/private-session"),
+        (http::Method::DELETE, "/private-session"),
+    ];
+    let mut replies = vec![denied; 5 + 2 * history_routes.len()];
     replies.push(success(
         json!({"message":{"id":"private-id","items":"private-invalid"}}),
     ));
@@ -589,7 +641,30 @@ async fn diagnostics_omit_typed_and_raw_conversations_and_keep_platform_ids() {
     let send = CreateSessionEventReqBody::new("private-key", vec![Event::text("private-question")]);
     let mut options = StreamOptions::default();
     options.last_event_id = "private-cursor".into();
+    let query = HistoryQuery::new().page_token("private-cursor");
+    assert!(!format!("{query:?}").contains("private"));
     let mut errors = vec![
+        agent.session.list(&query, &user()).await.unwrap_err(),
+        agent
+            .session
+            .get("private-session", &user())
+            .await
+            .unwrap_err(),
+        agent
+            .session
+            .modify("private-session", "private-name", &user())
+            .await
+            .unwrap_err(),
+        agent
+            .session
+            .delete("private-session", &user())
+            .await
+            .unwrap_err(),
+        agent
+            .session_message
+            .list("private-session", &query, &user())
+            .await
+            .unwrap_err(),
         agent
             .session_event
             .create("private-session", &send, &user())
@@ -606,6 +681,19 @@ async fn diagnostics_omit_typed_and_raw_conversations_and_keep_platform_ids() {
             .await
             .unwrap_err(),
     ];
+    for (method, suffix) in history_routes {
+        let mut req = ApiReq::new(
+            method,
+            format!("/gateway/extra/../open-apis/agent/v1/tmp/%2e%2e/sessions{suffix}"),
+        );
+        req.supported_access_token_types = vec![AccessTokenType::User];
+        req.query_params.set("page_token", "private-cursor");
+        errors.push(
+            api.raw_request_typed::<serde_json::Value>(&req, &user())
+                .await
+                .unwrap_err(),
+        );
+    }
     for part in ["..", "%2e%2e"] {
         let mut req = ApiReq::new(
             http::Method::GET,
@@ -644,7 +732,7 @@ async fn diagnostics_omit_typed_and_raw_conversations_and_keep_platform_ids() {
     assert!(other.to_string().contains("public-control"));
     server.abort();
     let logs = String::from_utf8(LOGS.lock().unwrap().clone()).unwrap();
-    assert!(logs.contains("/open-apis/agent/v1/sessions/:session_id"));
+    assert!(logs.contains("/open-apis/agent/v1/sessions/:session_id/messages"));
     assert!(!logs.contains("private"), "{logs}");
 }
 
@@ -688,4 +776,238 @@ async fn stream_uses_the_resolved_target_for_a_bound_user_token() {
     let claims: serde_json::Value = serde_json::from_slice(&payload).unwrap();
     assert_eq!(claims["htu"], format!("http://{addr}/gateway"));
     assert_eq!(claims["htm"], "GET");
+}
+
+#[tokio::test]
+async fn raw_session_changes_never_replay() {
+    for response in [
+        http_response(504, "{}"),
+        http_response_with_headers(307, "Location: /redirect\r\n", ""),
+        http_response(200, r#"{"code":99991663,"msg":"private-echo"}"#),
+    ] {
+        let token_rejected = response.contains("99991663");
+        let (addr, server, requests) = mock_server_with_requests(vec![response]).await;
+        let api = client(addr);
+        for method in [http::Method::PATCH, http::Method::DELETE] {
+            let mut req = ApiReq::new(
+                method,
+                "/gateway/open-apis/agent/v1/sessions/extra/%2e%2e/s",
+            );
+            req.supported_access_token_types = vec![AccessTokenType::User];
+            if req.http_method == http::Method::PATCH {
+                req.body = Some(ReqBody::json(&json!({"name":"new"})).unwrap());
+            }
+            let error = api
+                .raw_request_typed::<serde_json::Value>(&req, &user())
+                .await
+                .unwrap_err();
+            assert!(!format!("{error:?} {error}").contains("private-"));
+            let raw = api.raw_request(&req, &user()).await;
+            if token_rejected {
+                assert!(matches!(error, LarkError::Api(e) if e.code == 99991663));
+                assert!(
+                    String::from_utf8(raw.unwrap().raw_body)
+                        .unwrap()
+                        .contains("private-echo")
+                );
+            } else {
+                assert!(raw.is_err());
+            }
+        }
+        server.abort();
+        let sent = requests.lock().unwrap();
+        assert_eq!(sent.len(), 4);
+        for (i, request) in sent.iter().enumerate() {
+            let (method, body) = if i < 2 {
+                ("PATCH", Some(json!({"name":"new"})))
+            } else {
+                ("DELETE", None)
+            };
+            check(
+                request,
+                &format!("{method} /gateway/open-apis/agent/v1/sessions/extra/%2e%2e/s"),
+                "user",
+                body,
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn sessions_keep_nested_metadata_and_distinguish_clear_from_archive() {
+    let session = json!({"id":"s/雪%","name":"private-name","status":"requires_action",
+        "created_at":"2026-12-01T00:00:00Z","updated_at":"2026-12-02T00:00:00Z"});
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({"sessions":[session],"has_more":false})),
+        success(json!({"session":session})),
+        success(json!({"session":{"name":"new"}})),
+        success(json!({"session":{"name":""}})),
+        http_response(200, r#"{"code":0}"#),
+        http_response(
+            200,
+            r#"{"code":404001,"msg":"private-archived","data":"unexpected"}"#,
+        ),
+    ])
+    .await;
+    let api = client(addr);
+    let sessions = api.agent().session;
+    let page = sessions.list(&HistoryQuery::new(), &user()).await.unwrap();
+    assert!(!format!("{page:?} {:?}", page.data).contains("private-"));
+    let summary = page.data.unwrap().sessions.unwrap().pop().unwrap();
+    assert_eq!(summary.status.as_deref(), Some("requires_action"));
+    assert!(!format!("{summary:?}").contains("private-"));
+    let id = summary.id.unwrap();
+    let detail = sessions
+        .get(&id, &user())
+        .await
+        .unwrap()
+        .data
+        .unwrap()
+        .session
+        .unwrap();
+    assert_eq!(detail.name.as_deref(), Some("private-name"));
+    assert_eq!(detail.created_at.as_deref(), Some("2026-12-01T00:00:00Z"));
+    assert_eq!(detail.updated_at.as_deref(), Some("2026-12-02T00:00:00Z"));
+    for name in ["new", ""] {
+        let changed = sessions.modify(&id, name, &user()).await.unwrap();
+        assert_eq!(
+            changed.data.unwrap().session.unwrap().name.as_deref(),
+            Some(name)
+        );
+    }
+    assert!(sessions.delete(&id, &user()).await.unwrap().success());
+    let error = sessions.get(&id, &user()).await.unwrap_err();
+    assert!(!format!("{error:?} {error}").contains("private-"));
+    assert!(matches!(error, LarkError::Api(e) if e.code == 404001));
+    server.abort();
+    let sent = requests.lock().unwrap();
+    assert_eq!(sent.len(), 6);
+    check(&sent[0], "GET /open-apis/agent/v1/sessions", "user", None);
+    let path = "/open-apis/agent/v1/sessions/s%2F%E9%9B%AA%25";
+    check(&sent[1], &format!("GET {path}"), "user", None);
+    check(
+        &sent[2],
+        &format!("PATCH {path}"),
+        "user",
+        Some(json!({"name":"new"})),
+    );
+    check(
+        &sent[3],
+        &format!("PATCH {path}"),
+        "user",
+        Some(json!({"name":""})),
+    );
+    check(&sent[4], &format!("DELETE {path}"), "user", None);
+    check(&sent[5], &format!("GET {path}"), "user", None);
+}
+
+#[tokio::test]
+async fn history_keeps_order_opaque_cursors_and_partial_replies() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({"sessions":[{"id":"s"}],"has_more":true,"page_token":"a+/= &"})),
+        success(json!({"sessions":[{"id":"s/2"},{"id":"ignored"}],"has_more":true,"page_token":"more"})),
+        success(json!({"messages":[{"id":"q","role":"user","status":"future"}],"has_more":true,"page_token":"a+/= &"})),
+        success(json!({"messages":[{"id":"a","role":"assistant","reply_id":"q","status":"in_progress","items":[{"type":"future","seq":1}]}],"has_more":false})),
+        success(json!({"messages":[],"has_more":false})),
+    ]).await;
+    let api = client(addr);
+    let agent = api.agent();
+    let option = user();
+    let query = HistoryQuery::new()
+        .order(HistoryOrder::Desc)
+        .page_size(100)
+        .page_token("seed+");
+    let mut sessions = agent.session.list_by_iterator(query, &option).limit(2);
+    assert!(requests.lock().unwrap().is_empty());
+    assert_eq!(
+        sessions.next().await.unwrap().unwrap().id.as_deref(),
+        Some("s")
+    );
+    assert_eq!(sessions.next_page_token(), Some("a+/= &"));
+    let id = sessions.next().await.unwrap().unwrap().id.unwrap();
+    assert_eq!(id, "s/2");
+    assert!(sessions.next().await.unwrap().is_none());
+    let mut messages =
+        agent
+            .session_message
+            .list_by_iterator(&id, query.order(HistoryOrder::Asc), &option);
+    let first = messages.next().await.unwrap().unwrap();
+    assert_eq!(first.status, Some(MessageStatus::Unknown("future".into())));
+    assert_eq!(messages.next_page_token(), Some("a+/= &"));
+    let reply = messages.next().await.unwrap().unwrap();
+    assert_eq!(reply.reply_id, first.id);
+    assert_eq!(reply.status, Some(MessageStatus::InProgress));
+    assert_eq!(json!(reply.items), json!([{"type":"future","seq":1}]));
+    assert!(messages.next().await.unwrap().is_none());
+    let empty = agent
+        .session_message
+        .list(&id, &HistoryQuery::new(), &option)
+        .await
+        .unwrap();
+    assert_eq!(empty.data.unwrap().messages.unwrap().len(), 0);
+    server.abort();
+    let sent = requests.lock().unwrap();
+    assert_eq!(sent.len(), 5);
+    for (request,target) in sent.iter().zip([
+        "GET /open-apis/agent/v1/sessions?order=desc&page_size=100&page_token=seed%2B",
+        "GET /open-apis/agent/v1/sessions?order=desc&page_size=100&page_token=a%2B%2F%3D+%26",
+        "GET /open-apis/agent/v1/sessions/s%2F2/messages?order=asc&page_size=100&page_token=seed%2B",
+        "GET /open-apis/agent/v1/sessions/s%2F2/messages?order=asc&page_size=100&page_token=a%2B%2F%3D+%26",
+        "GET /open-apis/agent/v1/sessions/s%2F2/messages",
+    ]) {
+        check(request,target,"user",None);
+        assert!(!request.to_lowercase().contains("last-event-id"));
+    }
+}
+
+#[tokio::test]
+async fn history_stops_on_empty_pages_and_repeated_cursors() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({"sessions":[],"has_more":true,"page_token":"another"})),
+        success(
+            json!({"messages":[{"id":"duplicate"}],"has_more":true,"page_token":"private-cursor"}),
+        ),
+    ])
+    .await;
+    let api = client(addr);
+    let agent = api.agent();
+    let option = user();
+    let mut sessions = agent.session.list_by_iterator(HistoryQuery::new(), &option);
+    assert!(sessions.next().await.unwrap().is_none());
+    assert!(sessions.next().await.unwrap().is_none());
+    let mut messages = agent.session_message.list_by_iterator(
+        "s",
+        HistoryQuery::new().page_token("private-cursor"),
+        &option,
+    );
+    let error = messages.next().await.unwrap_err();
+    assert!(!format!("{error:?} {error}").contains("private-"));
+    assert!(messages.next().await.unwrap().is_none());
+    assert_eq!(requests.lock().unwrap().len(), 2);
+    server.abort();
+}
+
+#[tokio::test]
+async fn session_reads_retain_standard_retries() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        http_response(504, "{}"),
+        success(json!({"session":{"id":"s"}})),
+    ])
+    .await;
+    let response = client(addr)
+        .agent()
+        .session
+        .get("s", &user())
+        .await
+        .unwrap();
+    assert_eq!(
+        response.data.unwrap().session.unwrap().id.as_deref(),
+        Some("s")
+    );
+    server.abort();
+    let sent = requests.lock().unwrap();
+    assert_eq!(sent.len(), 2);
+    for request in sent.iter() {
+        check(request, "GET /open-apis/agent/v1/sessions/s", "user", None);
+    }
 }

@@ -371,7 +371,21 @@ impl SensitiveResource {
                 let resource = parts.next();
                 let message = parts.next();
                 let template = match (method, session, resource, message, parts.next()) {
-                    (&http::Method::POST, None, None, None, None) => "/open-apis/agent/v1/sessions",
+                    (&http::Method::GET | &http::Method::POST, None, None, None, None) => {
+                        "/open-apis/agent/v1/sessions"
+                    }
+                    (
+                        &http::Method::GET | &http::Method::PATCH | &http::Method::DELETE,
+                        Some(id),
+                        None,
+                        None,
+                        None,
+                    ) if !id.is_empty() => "/open-apis/agent/v1/sessions/:session_id",
+                    (&http::Method::GET, Some(id), Some("messages"), None, None)
+                        if !id.is_empty() =>
+                    {
+                        "/open-apis/agent/v1/sessions/:session_id/messages"
+                    }
                     (&http::Method::POST, Some(_), Some("events"), None, None) => {
                         "/open-apis/agent/v1/sessions/:session_id/events"
                     }

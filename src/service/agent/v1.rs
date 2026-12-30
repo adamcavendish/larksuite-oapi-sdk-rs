@@ -10,7 +10,14 @@ use crate::req::RequestOption;
 use crate::resp::ApiResp;
 use crate::service::common::{RestRequest, validate_path_id, validate_user_json};
 
+mod history;
 mod stream;
+
+pub use history::{
+    DeleteSessionResp, GetSessionResp, HistoryOrder, HistoryQuery, ListSessionIterator,
+    ListSessionMessageIterator, ListSessionMessageResp, ListSessionMessageRespData,
+    ListSessionResp, ListSessionRespData, ModifySessionResp, Session, SessionData,
+};
 pub use stream::{ReplyStream, StreamEvent, StreamOptions};
 
 /// A failed Agent exchange. No conversation content or cursor is retained.
@@ -55,11 +62,11 @@ impl AgentFailure {
 
 /// Agent resources available to an authorized user.
 pub struct V1<'a> {
-    /// Create a conversation.
+    /// Create, inspect, rename and archive conversations.
     pub session: SessionResource<'a>,
     /// Submit input and read replies.
     pub session_event: SessionEventResource<'a>,
-    /// Inspect individual messages.
+    /// Read message history and individual messages.
     pub session_message: SessionMessageResource<'a>,
 }
 
@@ -74,7 +81,7 @@ impl<'a> V1<'a> {
     }
 }
 
-/// Session creation.
+/// Session creation, history and management.
 pub struct SessionResource<'a> {
     config: &'a Config,
 }
@@ -84,7 +91,7 @@ pub struct SessionEventResource<'a> {
     config: &'a Config,
 }
 
-/// Message snapshots.
+/// Message history and snapshots.
 pub struct SessionMessageResource<'a> {
     config: &'a Config,
 }
