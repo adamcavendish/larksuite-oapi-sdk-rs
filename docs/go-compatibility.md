@@ -96,6 +96,11 @@ the [updated Task contract](https://github.com/larksuite/oapi-sdk-go/blob/c0b5b4
 The pinned compatibility bridge still requires a user token for both
 searches. Use the typed methods to search with a tenant token.
 
+Compensation accepts a user or tenant token to list change reasons,
+indicators, items and plans. The pinned catalog lists only tenant tokens
+for these four reads. Other Compensation operations are unchanged.
+See the [Go SDK declarations](https://github.com/larksuite/oapi-sdk-go/blob/c0b5b498/service/compensation/v1/resource.go).
+
 Forwarding helpers are identified from their `RestRequest::new` construction,
 including method/path parameter positions and literal access-token metadata.
 Zero-argument token helpers whose entire body is a literal token vector are also
