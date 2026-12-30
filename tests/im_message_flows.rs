@@ -1279,3 +1279,93 @@ async fn attachment_diagnostics_redact_paths_validators_and_error_bodies() {
     assert!(!logs.contains("private-"));
     server.abort();
 }
+
+#[tokio::test]
+async fn im_downloads_and_message_changes_use_the_selected_identity() {
+    use larksuite_oapi_sdk_rs::service::im::v1::MergeForwardMessageReqBody;
+    let mut replies = Vec::new();
+    for _ in 0..2 {
+        replies.extend([
+            http_response(200, "file"),
+            http_response(200, "image"),
+            success(json!({})),
+            success(json!({})),
+        ]);
+    }
+    let (addr, server, requests) = mock_server_with_requests(replies).await;
+    let client = client_for(addr);
+    let im = client.im();
+    let edit = UpdateMessageReqBody {
+        msg_type: Some("text".into()),
+        content: Some(r#"{"text":"edited"}"#.into()),
+    };
+    let forward = MergeForwardMessageReqBody {
+        receive_id: Some("oc_chat".into()),
+        message_id_list: Some(vec!["first".into(), "second".into()]),
+    };
+    for option in [batch_user(), batch_tenant()] {
+        for invalid in ["", ".", ".."] {
+            assert!(matches!(
+                im.message.update(invalid, &edit, &option).await,
+                Err(LarkError::IllegalParam(_))
+            ));
+        }
+        assert_eq!(
+            im.file
+                .get("file/key", &option)
+                .await
+                .unwrap()
+                .data
+                .as_slice(),
+            b"file"
+        );
+        assert_eq!(
+            im.image
+                .get("image/key", &option)
+                .await
+                .unwrap()
+                .data
+                .as_slice(),
+            b"image"
+        );
+        im.message.update("om/id%", &edit, &option).await.unwrap();
+        im.message
+            .merge_forward("chat_id", Some("id"), &forward, &option)
+            .await
+            .unwrap();
+    }
+    server.abort();
+    let sent = requests.lock().unwrap();
+    assert_eq!(sent.len(), 8);
+    for (group, token) in sent
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(["batch-user", "batch-tenant"])
+    {
+        check(
+            &group[0],
+            "GET /open-apis/im/v1/files/file%2Fkey",
+            token,
+            None,
+        );
+        check(
+            &group[1],
+            "GET /open-apis/im/v1/images/image%2Fkey",
+            token,
+            None,
+        );
+        check(
+            &group[2],
+            "PUT /open-apis/im/v1/messages/om%2Fid%25",
+            token,
+            Some(json!(edit)),
+        );
+        check(
+            &group[3],
+            "POST /open-apis/im/v1/messages/merge_forward?receive_id_type=chat_id&uuid=id",
+            token,
+            Some(json!(forward)),
+        );
+    }
+}
