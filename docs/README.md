@@ -44,8 +44,9 @@ examples, features, and coverage.
   covers app-secret-free tenant-token exchange for marketplace applications.
 - [DPoP](dpop.md) covers opt-in proof modes for registration, OAuth, and
   resource requests, plus key stores, rotation, and clock correction.
-- [Attendance queries](attendance-user-tasks.md) covers partial results,
-  reused employee numbers and overtime shifts with shared punch IDs.
+- [Attendance queries and reports](attendance-user-tasks.md) covers partial
+  results, reused employee numbers, overtime shifts, statistics, report views
+  and deleting archived rows.
 - [Mail drafts](mail-v1-drafts.md) covers replacing and reviewing saved EML,
   handling blocked submissions, scheduling delivery and cancelling a send.
 - [Mail messages](mail-v1-messages.md) covers sending, per-recipient delivery

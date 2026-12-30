@@ -56,6 +56,8 @@ pub(crate) enum SensitiveResource {
     TaskAgent,
     MailRead(&'static str),
     MailWrite(&'static str),
+    AttendanceReportDelete,
+    AttendanceStats(&'static str),
     AttendanceTasks,
     TaskRead(&'static str),
     VcMeetingControl(&'static str),
@@ -1031,6 +1033,28 @@ impl SensitiveResource {
             "im/v2/feed_shortcuts/remove" if method == http::Method::POST => {
                 return Some(Self::ImFeed("/open-apis/im/v2/feed_shortcuts/remove"));
             }
+            "attendance/v1/archive_rule/del_report" if method == http::Method::POST => {
+                return Some(Self::AttendanceReportDelete);
+            }
+            "attendance/v1/user_stats_datas/query" if method == http::Method::POST => {
+                return Some(Self::AttendanceStats(
+                    "/open-apis/attendance/v1/user_stats_datas/query",
+                ));
+            }
+            "attendance/v1/user_stats_views/query" if method == http::Method::POST => {
+                return Some(Self::AttendanceStats(
+                    "/open-apis/attendance/v1/user_stats_views/query",
+                ));
+            }
+            _ if method == http::Method::PUT
+                && route
+                    .strip_prefix("attendance/v1/user_stats_views/")
+                    .is_some_and(|id| !id.is_empty() && !id.contains('/')) =>
+            {
+                return Some(Self::AttendanceStats(
+                    "/open-apis/attendance/v1/user_stats_views/:user_stats_view_id",
+                ));
+            }
             "attendance/v1/user_tasks/query" if method == http::Method::POST => {
                 return Some(Self::AttendanceTasks);
             }
@@ -1202,8 +1226,12 @@ impl SensitiveResource {
                 Some("/open-apis/minutes/v1/minutes/:minute_token/permissions/apply")
             }
             Self::WhiteboardExport => Some("/open-apis/board/v1/whiteboards/:whiteboard_id/export"),
+            Self::AttendanceReportDelete => {
+                Some("/open-apis/attendance/v1/archive_rule/del_report")
+            }
             Self::AttendanceTasks => Some("/open-apis/attendance/v1/user_tasks/query"),
             Self::Agent(template)
+            | Self::AttendanceStats(template)
             | Self::CalendarFreeBusy(template)
             | Self::CalendarEvent(template)
             | Self::DriveSecureLabel(template)
@@ -1269,6 +1297,8 @@ impl SensitiveResource {
             Self::TaskAgent => "Task agent",
             Self::MailRead(_) => "Mail read",
             Self::MailWrite(_) => "Mail write",
+            Self::AttendanceReportDelete => "Attendance report deletion",
+            Self::AttendanceStats(_) => "Attendance statistics",
             Self::AttendanceTasks => "Attendance task query",
             Self::TaskRead(_) => "Task read",
             Self::VcRead(_) => "VC meeting or note",
@@ -1341,6 +1371,8 @@ impl SensitiveResource {
                 | Self::ImRead(_)
                 | Self::MailRead(_)
                 | Self::MailWrite(_)
+                | Self::AttendanceReportDelete
+                | Self::AttendanceStats(_)
                 | Self::AttendanceTasks
                 | Self::TaskRead(_)
                 | Self::VcRead(_)

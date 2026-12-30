@@ -52,3 +52,72 @@ Existing `record.query` and `record.query_by_query` callers can read the
 same `user_task_results`, `invalid_user_ids` and `unauthorized_user_ids`
 fields. The older `user_datas`, `invalid_user_id_list` and
 `unauthorized_user_id_list` fields only reflect legacy responses.
+
+## Read statistics and update views
+
+`user_stats_data.query`, `user_stats_view.query` and `user_stats_view.update`
+accept a user or tenant token. The separate `user_stats_field.query` method
+still requires a tenant token. Set `user_id` to the operator whose report
+settings apply and `user_ids` to the employees in the report.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+use larksuite_oapi_sdk_rs::service::attendance::QueryUserStatsDataReqBody;
+
+# async fn report(client: &LarkClient, option: &RequestOption) -> Result<(), LarkError> {
+let body = QueryUserStatsDataReqBody {
+    stats_type: Some("month".into()),
+    start_date: Some(20261201),
+    end_date: Some(20261231),
+    user_id: Some("E1000".into()),
+    user_ids: Some(vec!["E1001".into(), "E1002".into()]),
+    current_group_only: Some(false),
+    ..Default::default()
+};
+let response = client.attendance().user_stats_data.query(&body, "employee_no", option).await?;
+if let Some(data) = response.data {
+    if !data.invalid_user_list.is_empty() {
+        // Mark the report as incomplete before using data.user_datas.
+    }
+}
+# Ok(())
+# }
+```
+
+Both view methods return the view in `data.view`. Pass the original view ID
+to `update`. The SDK encodes it as one path segment, so `v/7` becomes `v%2F7`.
+
+## Delete archived report rows
+
+**Compatibility change.** Both deletion methods require a tenant token.
+Use an explicit tenant token or let the client obtain one. A user token
+or custom `Authorization` header fails before the request is sent.
+
+The existing `archive_rule.del_report(&body, option)` omits the
+`employee_type` query parameter. To specify `employee_id` or `employee_no`,
+use the same identifier type for the operator and all employees.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+
+# async fn delete_rows(client: &LarkClient, tenant: &RequestOption) -> Result<(), LarkError> {
+let body = serde_json::json!({
+    "month": "202612",
+    "archive_rule_id": "1",
+    "operator_id": "E1000",
+    "user_ids": ["E1001"]
+});
+client.attendance().archive_rule
+    .del_report_with_employee_type(&body, "employee_no", tenant).await?;
+# Ok(())
+# }
+```
+
+The SDK sends the deletion POST at most once per call, including through
+`raw_request_typed` and `raw_request`. It does not follow redirects or replay
+the deletion after a token rejection. After a timeout, check which rows
+remain before resubmitting. A second deletion could remove reimported rows.
+
+Raw callers declare their own token types. Use `AccessTokenType::Tenant` for
+deletion. Treat returned raw bodies as private even when SDK diagnostics
+are redacted.
