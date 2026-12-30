@@ -9,6 +9,7 @@ use crate::error::LarkError;
 use crate::req::{FormDataField, ReqBody, RequestOption};
 use crate::service::common::{
     DownloadResp, DownloadStreamResp, JsonResp, PageQuery, RestRequest, parse_v2,
+    validate_authorization, validate_json_options,
 };
 use crate::service::go_compatibility::{GoCompatibility, GoCompatibilityEndpoint};
 use serde::Serialize;
@@ -22,6 +23,7 @@ mod ddl_changes;
 mod env_var;
 mod features;
 mod lark_integration;
+mod management;
 mod openapi_key;
 mod page_source;
 mod release;
@@ -46,6 +48,13 @@ pub use env_var::{
     SparkEnvVarPage, SparkEnvironment,
 };
 pub use lark_integration::*;
+pub use management::{
+    AppAvailableScopeResource, AvailableScopeData, AvailableScopeMode, AvailableScopeResp,
+    AvailableScopeUpdate, ReleaseAction, ReleaseNodeResult, ReleaseNodeUpdate,
+    SparkAnalyticsOverview, SparkAnalyticsOverviewResp, SparkCreditUsage, SparkCreditUsagePoint,
+    SparkCreditUsageResp, SparkOverviewMetric, SparkUsageRange, UpdateAppReleaseData,
+    UpdateAppReleaseResp, UpdateAvailableScopeResp,
+};
 pub use openapi_key::*;
 pub use page_source::*;
 pub use release::*;
@@ -105,6 +114,16 @@ pub type CreateAppReleaseResp = JsonResp;
 pub type ListAppReleaseResp = JsonResp;
 
 const EMPTY_PARAMS: [(&str, &str); 0] = [];
+
+// Existing Spark reads must not silently switch to a managed tenant identity.
+fn require_app_reader(option: &RequestOption) -> Result<(), LarkError> {
+    if crate::transport::explicit_user_or_tenant_token(option).is_none_or(|t| t.trim().is_empty()) {
+        return Err(LarkError::IllegalParam(
+            "an explicit user or tenant access token is required".into(),
+        ));
+    }
+    Ok(())
+}
 
 pub(super) fn require_app_user(option: &RequestOption) -> Result<(), LarkError> {
     if option
@@ -182,20 +201,9 @@ impl<'a> SparkPageQuery<'a> {
         self.page.page_token = value.into();
         self
     }
-
-    fn as_pairs(&self) -> Vec<(&'static str, String)> {
-        let mut pairs = Vec::new();
-        if let Some(page_size) = self.page.page_size {
-            pairs.push(("page_size", page_size.to_string()));
-        }
-        if let Some(page_token) = self.page.page_token {
-            pairs.push(("page_token", page_token.to_string()));
-        }
-        pairs
-    }
 }
 
-/// Server-side filters for apps visible to the calling user.
+/// Server-side filters for apps visible to the caller.
 ///
 /// All fields are optional. An explicit owner must be a nonempty `ou_` open ID;
 /// surrounding whitespace is trimmed before validation and sending.
@@ -246,27 +254,6 @@ impl<'a> ListAppQuery<'a> {
     pub fn app_type(mut self, value: impl Into<Option<&'a str>>) -> Self {
         self.app_type = value.into();
         self
-    }
-
-    fn as_pairs(&self) -> Result<Vec<(&'static str, String)>, LarkError> {
-        let owner_id = self.owner_id.map(str::trim);
-        if owner_id.is_some_and(|owner| !owner.starts_with("ou_")) {
-            return Err(LarkError::IllegalParam(
-                "owner_id must be an open ID starting with ou_".into(),
-            ));
-        }
-        let mut pairs = SparkPageQuery { page: self.page }.as_pairs();
-        for (key, value) in [
-            ("owner_id", owner_id),
-            ("keyword", self.keyword),
-            ("ownership", self.ownership),
-            ("app_type", self.app_type),
-        ] {
-            if let Some(value) = value {
-                pairs.push((key, value.to_string()));
-            }
-        }
-        Ok(pairs)
     }
 }
 
@@ -1007,7 +994,7 @@ impl<'a> AppResource<'a> {
         .await
     }
 
-    /// Stream app source using user credentials with `spark:app:read`.
+    /// Stream app source using an explicit user or tenant token with `spark:app:read`.
     ///
     /// Only 2xx responses marked `application/zip`, `application/octet-stream`,
     /// `application/x-zip-compressed`, `binary/octet-stream`, or
@@ -1026,21 +1013,14 @@ impl<'a> AppResource<'a> {
                 LarkError::IllegalParam("app export locator must not be empty".into()).into(),
             );
         }
-        if option
-            .user_access_token
-            .as_deref()
-            .is_none_or(|token| token.trim().is_empty())
-        {
-            return Err(
-                LarkError::IllegalParam("app export requires a user access token".into()).into(),
-            );
-        }
+        require_app_reader(option)?;
+        validate_authorization(self.config, option)?;
         const ERROR_LIMIT: usize = 4096;
         let mut response = RestRequest::new(
             self.config,
             http::Method::POST,
             "/open-apis/spark/v1/apps/export",
-            vec![AccessTokenType::User],
+            vec![AccessTokenType::User, AccessTokenType::Tenant],
             option,
         )
         .json_body(&locator)?
@@ -1137,18 +1117,17 @@ impl<'a> AppResource<'a> {
         query: &SparkPageQuery<'_>,
         option: &RequestOption,
     ) -> Result<ListAppResp, LarkError> {
-        GoCompatibility::new(self.config)
-            .request_json(
-                GoCompatibilityEndpoint::GetSparkV1Apps,
-                EMPTY_PARAMS,
-                query.as_pairs(),
-                None,
-                option,
-            )
-            .await
+        self.list_with_query(
+            &ListAppQuery {
+                page: query.page,
+                ..Default::default()
+            },
+            option,
+        )
+        .await
     }
 
-    /// List visible apps using server-side filters and a user token with
+    /// List visible apps using server-side filters and an explicit user or tenant token with
     /// `spark:app:read`. Pagination and complete response fields are preserved.
     /// An explicitly blank or non-`ou_` owner is rejected before sending.
     pub async fn list_with_query(
@@ -1156,16 +1135,28 @@ impl<'a> AppResource<'a> {
         query: &ListAppQuery<'_>,
         option: &RequestOption,
     ) -> Result<ListAppResp, LarkError> {
-        require_app_user(option)?;
-        GoCompatibility::new(self.config)
-            .request_json(
-                GoCompatibilityEndpoint::GetSparkV1Apps,
-                EMPTY_PARAMS,
-                query.as_pairs()?,
-                None,
-                option,
-            )
-            .await
+        require_app_reader(option)?;
+        validate_json_options(self.config, option)?;
+        let owner_id = query.owner_id.map(str::trim);
+        if owner_id.is_some_and(|owner| !owner.starts_with("ou_")) {
+            return Err(LarkError::IllegalParam(
+                "owner_id must be an open ID starting with ou_".into(),
+            ));
+        }
+        RestRequest::new(
+            self.config,
+            http::Method::GET,
+            "/open-apis/spark/v1/apps",
+            vec![AccessTokenType::User, AccessTokenType::Tenant],
+            option,
+        )
+        .page_query(query.page)
+        .query("owner_id", owner_id)
+        .query("keyword", query.keyword)
+        .query("ownership", query.ownership)
+        .query("app_type", query.app_type)
+        .send_json()
+        .await
     }
 
     /// Delete a caller-selected app using its real `app_` ID and a user token.
@@ -1876,6 +1867,8 @@ impl<'a> DirectoryUserResource<'a> {
 pub struct V1<'a> {
     pub session: SessionResource<'a>,
     pub app: AppResource<'a>,
+    /// Product-wide usage permissions.
+    pub app_available_scope: AppAvailableScopeResource<'a>,
     pub db_sync: DbSyncResource<'a>,
     pub db_audit: DbAuditResource<'a>,
     /// Runtime cache entries for a Spark application.
@@ -1901,6 +1894,7 @@ impl<'a> V1<'a> {
         Self {
             session: SessionResource { config },
             app: AppResource { config },
+            app_available_scope: AppAvailableScopeResource { config },
             db_sync: DbSyncResource { config },
             db_audit: DbAuditResource { config },
             cache: CacheResource { config },

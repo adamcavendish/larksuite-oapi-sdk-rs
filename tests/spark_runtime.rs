@@ -342,9 +342,14 @@ async fn invalid_filters_ids_and_credentials_fail_before_transport() {
             app.get_trace("app", "trace", &option).await.unwrap_err(),
             app.resolve_stack_trace(&stack, &option).await.unwrap_err(),
             app.query_metrics(&metrics, &option).await.unwrap_err(),
-            app.query_analytics(&analytics, &option).await.unwrap_err(),
         ] {
             assert!(matches!(err, LarkError::IllegalParam(_)));
+        }
+        if option.tenant_access_token.is_none() {
+            assert!(matches!(
+                app.query_analytics(&analytics, &option).await,
+                Err(LarkError::IllegalParam(_))
+            ));
         }
     }
     let option = user();
@@ -1584,4 +1589,81 @@ mod cache {
         assert!(!logs.contains("private-"));
         server.abort();
     }
+}
+
+#[tokio::test]
+async fn app_usage_uses_seconds_and_query_analytics_keeps_nanoseconds_for_tenants() {
+    use larksuite_oapi_sdk_rs::service::spark::SparkUsageRange;
+    let (addr,server,requests)=mock_server_with_requests(vec![
+        success(json!({"active_users":{"value":"10","prev_value":"20","diff":"-10","ratio":-0.5},"signups":{"value":"0"}})),
+        success(json!({"total":1.75,"total_enterprise":1,"total_personal":0.75,"points":[
+            {"timestamp":"1717286400","credit_usage":1.75,"credit_usage_enterprise":1,"credit_usage_personal":0.75}]})),
+        success(json!({"points":[]})),
+    ]).await;
+    let api = client(addr);
+    let app = api.spark().app;
+    let tenant = RequestOption {
+        tenant_access_token: Some("tenant".into()),
+        ..Default::default()
+    };
+    let range = SparkUsageRange::new(1717286400, 1717372800);
+    assert!(app.analytics_overview("..", range, &user()).await.is_err());
+    assert!(
+        app.credit_usage("app", SparkUsageRange::new(10, 9), &tenant)
+            .await
+            .is_err()
+    );
+    let overview = app
+        .analytics_overview("a/b%中", range, &user())
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    let users = overview.active_users.unwrap();
+    assert_eq!(users.value.as_deref(), Some("10"));
+    assert_eq!(users.prev_value.as_deref(), Some("20"));
+    assert_eq!(users.diff.as_deref(), Some("-10"));
+    assert_eq!(users.ratio, Some(-0.5));
+    assert!(overview.page_views.is_none());
+    let credits = app
+        .credit_usage("a/b", SparkUsageRange::new(0, 0), &tenant)
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    assert_eq!(credits.total, Some(1.75));
+    assert_eq!(credits.total_enterprise, Some(1.0));
+    let days = credits.points.unwrap();
+    assert_eq!(days[0].timestamp.as_deref(), Some("1717286400"));
+    assert_eq!(days[0].credit_usage_personal, Some(0.75));
+    let query = SparkAnalyticsQuery::new(
+        "a/b",
+        &[SparkAnalyticsMetric::PageView],
+        1_000_000_000,
+        2_000_000_000,
+    );
+    app.query_analytics(&query, &tenant).await.unwrap();
+    server.abort();
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    check(
+        &requests[0],
+        "GET /open-apis/spark/v1/apps/a%2Fb%25%E4%B8%AD/analytics/overview?end_time=1717372800&start_time=1717286400",
+        "spark-user",
+        None,
+    );
+    check(
+        &requests[1],
+        "GET /open-apis/spark/v1/apps/a%2Fb/credit_usage?end_time=0&start_time=0",
+        "tenant",
+        None,
+    );
+    check(
+        &requests[2],
+        "POST /open-apis/spark/v1/apps/a%2Fb/query_analytics_data",
+        "tenant",
+        Some(
+            json!({"metric_types":["PAGE_VIEW"],"start_timestamp_ns":"1000000000","end_timestamp_ns":"2000000000","time_aggregation_unit":"DAY","need_pack_lack_point":false}),
+        ),
+    );
 }

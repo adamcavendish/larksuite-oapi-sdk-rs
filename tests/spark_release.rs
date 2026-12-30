@@ -358,3 +358,159 @@ async fn create_release_keeps_the_http_status_of_a_non_json_error() {
     assert_eq!(requests.lock().unwrap().len(), 1);
     handle.abort();
 }
+
+#[tokio::test]
+async fn tenant_can_record_progress_or_decide_one_pending_release_node() {
+    use larksuite_oapi_sdk_rs::service::spark::{
+        ReleaseAction, ReleaseNodeResult, ReleaseNodeUpdate,
+    };
+    let (addr,server,requests)=mock_server_with_requests(vec![
+        common::success(json!({"app_id":"app/1","release_id":"r?#","node_task_id":"evt","node":"build","node_status":"PENDING",
+            "result":{"approval_url":"https://review.example/private"}})),
+        common::success(json!({"node_status":"APPROVED"})),
+    ]).await;
+    let api = client(addr);
+    let app = api.spark().app;
+    let tenant = RequestOption {
+        tenant_access_token: Some("tenant".into()),
+        ..Default::default()
+    };
+    let progress = ReleaseNodeUpdate::new("evt")
+        .result(ReleaseNodeResult::new().approval_url("https://review.example/private"));
+    assert!(
+        app.update_release("app", "release", &progress, &user_option())
+            .await
+            .is_err()
+    );
+    for invalid in [
+        ReleaseNodeUpdate::new("evt"),
+        ReleaseNodeUpdate::new(" ").action(ReleaseAction::Cancel),
+        ReleaseNodeUpdate::new("evt")
+            .result(ReleaseNodeResult::new().approval_url("file:///private")),
+        ReleaseNodeUpdate::new("evt").result(ReleaseNodeResult::new().operator("x".repeat(129))),
+        ReleaseNodeUpdate::new("evt").result(ReleaseNodeResult::new().message("x".repeat(1025))),
+    ] {
+        assert!(matches!(
+            app.update_release("app", "release", &invalid, &tenant)
+                .await,
+            Err(LarkError::IllegalParam(_))
+        ));
+    }
+    let response = app
+        .update_release("app/1", "r?#", &progress, &tenant)
+        .await
+        .unwrap();
+    assert!(!format!("{response:?} {progress:?}").contains("private"));
+    let data = response.data.unwrap();
+    assert_eq!(data.node_status.as_deref(), Some("PENDING"));
+    assert_eq!(
+        data.result.unwrap().approval_url.as_deref(),
+        Some("https://review.example/private")
+    );
+    let approve = ReleaseNodeUpdate::new("evt")
+        .action(ReleaseAction::Approve)
+        .result(
+            ReleaseNodeResult::new()
+                .operator("reviewer")
+                .message("done"),
+        );
+    let data = app
+        .update_release("app/1", "r?#", &approve, &tenant)
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    assert_eq!(data.node_status.as_deref(), Some("APPROVED"));
+    server.abort();
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    let path = "PUT /open-apis/spark/v1/apps/app%2F1/releases/r%3F%23";
+    common::check(
+        &requests[0],
+        path,
+        "tenant",
+        Some(
+            json!({"node_task_id":"evt","result":{"approval_url":"https://review.example/private"}}),
+        ),
+    );
+    common::check(
+        &requests[1],
+        path,
+        "tenant",
+        Some(
+            json!({"node_task_id":"evt","action":"approve","result":{"operator":"reviewer","message":"done"}}),
+        ),
+    );
+}
+
+#[tokio::test]
+async fn scope_and_release_updates_never_replay_and_redact_diagnostics() {
+    use larksuite_oapi_sdk_rs::service::spark::{
+        AvailableScopeMode, AvailableScopeUpdate, ReleaseAction, ReleaseNodeUpdate,
+    };
+    use larksuite_oapi_sdk_rs::{AccessTokenType, ApiReq};
+    let tenant = RequestOption {
+        tenant_access_token: Some("tenant".into()),
+        ..Default::default()
+    };
+    for response in [
+        http_response(504, "{}"),
+        http_response_with_headers(307, "Location: /redirect\r\n", ""),
+        http_response_with_headers(
+            403,
+            "X-Request-Id: safe-id\r\nContent-Type: application/json\r\n",
+            r#"{"code":123,"msg":"private"}"#,
+        ),
+    ] {
+        let (addr, server, requests) = mock_server_with_requests(vec![response.clone()]).await;
+        let api = LarkClient::builder("app", "secret")
+            .base_url(format!("http://{addr}"))
+            .max_retries(3)
+            .build()
+            .unwrap();
+        let spark = api.spark();
+        let body = ReleaseNodeUpdate::new("private").action(ReleaseAction::Reject);
+        let scope = AvailableScopeUpdate::new(AvailableScopeMode::DenyPart)
+            .user_ids(vec!["private".into()]);
+        let mut errors = vec![
+            spark
+                .app
+                .update_release("private", "private", &body, &tenant)
+                .await
+                .unwrap_err(),
+            spark
+                .app_available_scope
+                .update(&scope, &user_option())
+                .await
+                .unwrap_err(),
+        ];
+        for (path, kind, option) in [
+            ("available_scope", AccessTokenType::User, user_option()),
+            (
+                "apps/private/releases/private",
+                AccessTokenType::Tenant,
+                tenant.clone(),
+            ),
+        ] {
+            let mut request = ApiReq::new(
+                http::Method::PUT,
+                format!("/gateway/open-apis/spark/v1/{path}"),
+            );
+            request.supported_access_token_types = vec![kind];
+            errors.push(
+                api.raw_request_typed::<Value>(&request, &option)
+                    .await
+                    .unwrap_err(),
+            );
+        }
+        for error in errors {
+            assert!(!format!("{error} {error:?}").contains("private"));
+            if response.contains("safe-id") {
+                assert!(matches!(&error,LarkError::Api(e) if e.code==123));
+                assert!(error.to_string().contains("safe-id"));
+            }
+        }
+        assert_eq!(requests.lock().unwrap().len(), 4);
+        server.abort();
+    }
+}

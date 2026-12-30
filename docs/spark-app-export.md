@@ -1,7 +1,7 @@
 # Spark app source export
 
 `client.spark().app.export` streams `POST /open-apis/spark/v1/apps/export`.
-It requires a user access token with `spark:app:read`. This is app source
+It requires an explicit user or tenant token with `spark:app:read`. This is app source
 export, not Spark storage-file download.
 
 ```rust,no_run
@@ -148,6 +148,8 @@ authorization or availability. For environment creation and recovery, see the
 status is `pending` or `publishing` and the approval node reports `PENDING`.
 Use `online_url` as the published URL once the release status is `finished`.
 The application owns polling and any decision to resubmit a release.
+External review systems can [report progress or decide a pending node](spark-apps.md#report-an-external-release-decision)
+through `update_release` with a tenant token.
 
 When upgrading from 0.3.13, read fields such as `detail.status` and
 `detail.current_node_info` from `get_release(...).await?.data`. Access the

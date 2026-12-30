@@ -101,6 +101,12 @@ indicators, items and plans. The pinned catalog lists only tenant tokens
 for these four reads. Other Compensation operations are unchanged.
 See the [Go SDK declarations](https://github.com/larksuite/oapi-sdk-go/blob/c0b5b498/service/compensation/v1/resource.go).
 
+Spark app listing, source export and analytics queries accept user and tenant
+tokens following the [current Go resources](https://github.com/larksuite/oapi-sdk-go/blob/c0b5b49832e017650d922c8f6f36313bbba2885c/service/spark/v1/resource.go).
+Both typed list methods use the current contract. The generated v3.12.0
+bridge retains the older user-only list contract. The pinned catalog
+predates source export and analytics queries.
+
 Forwarding helpers are identified from their `RestRequest::new` construction,
 including method/path parameter positions and literal access-token metadata.
 Zero-argument token helpers whose entire body is a literal token vector are also
