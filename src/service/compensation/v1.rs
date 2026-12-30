@@ -717,7 +717,7 @@ impl<'a> PlanResource<'a> {
             self.config,
             http::Method::GET,
             "/open-apis/compensation/v1/plans",
-            vec![AccessTokenType::Tenant],
+            vec![AccessTokenType::Tenant, AccessTokenType::User],
             option,
         )
         .query("page_size", page_size)
@@ -786,7 +786,7 @@ impl ChangeReasonResource<'_> {
             self.config,
             http::Method::GET,
             "/open-apis/compensation/v1/change_reasons",
-            vec![AccessTokenType::Tenant],
+            vec![AccessTokenType::Tenant, AccessTokenType::User],
             option,
         )
         .query("page_size", page_size)
@@ -813,7 +813,7 @@ impl IndicatorResource<'_> {
             self.config,
             http::Method::GET,
             "/open-apis/compensation/v1/indicators",
-            vec![AccessTokenType::Tenant],
+            vec![AccessTokenType::Tenant, AccessTokenType::User],
             option,
         )
         .query("page_size", page_size)
@@ -840,7 +840,7 @@ impl ItemResource<'_> {
             self.config,
             http::Method::GET,
             "/open-apis/compensation/v1/items",
-            vec![AccessTokenType::Tenant],
+            vec![AccessTokenType::Tenant, AccessTokenType::User],
             option,
         )
         .query("page_size", page_size)

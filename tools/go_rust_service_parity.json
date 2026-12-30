@@ -5,9 +5,9 @@
     "go_contracts": 1643,
     "rust_direct_contracts": 1983,
     "go_compatibility_bridge_contracts": 195,
-    "typed_matches": 1536,
+    "typed_matches": 1532,
     "bridge_matches": 100,
-    "metadata_mismatches": 6,
+    "metadata_mismatches": 10,
     "missing_contracts": 0,
     "intentional_omissions": 1,
     "unparsed_rust_requests": 0
@@ -116,6 +116,118 @@
           "line": 3200,
           "method": "PUT",
           "path": "/open-apis/attendance/v1/user_stats_views/{}",
+          "token_types": [
+            "Tenant",
+            "User"
+          ],
+          "file_upload": false
+        }
+      ],
+      "bridge": null
+    },
+    {
+      "contract": {
+        "resource_file": "service/compensation/v1/resource.go",
+        "receiver": "changeReason",
+        "operation": "List",
+        "method": "GET",
+        "path": "/open-apis/compensation/v1/change_reasons",
+        "token_types": [
+          "Tenant"
+        ],
+        "file_upload": false
+      },
+      "rust": [
+        {
+          "source_file": "src/service/compensation/v1.rs",
+          "function": "list",
+          "line": 785,
+          "method": "GET",
+          "path": "/open-apis/compensation/v1/change_reasons",
+          "token_types": [
+            "Tenant",
+            "User"
+          ],
+          "file_upload": false
+        }
+      ],
+      "bridge": null
+    },
+    {
+      "contract": {
+        "resource_file": "service/compensation/v1/resource.go",
+        "receiver": "indicator",
+        "operation": "List",
+        "method": "GET",
+        "path": "/open-apis/compensation/v1/indicators",
+        "token_types": [
+          "Tenant"
+        ],
+        "file_upload": false
+      },
+      "rust": [
+        {
+          "source_file": "src/service/compensation/v1.rs",
+          "function": "list",
+          "line": 812,
+          "method": "GET",
+          "path": "/open-apis/compensation/v1/indicators",
+          "token_types": [
+            "Tenant",
+            "User"
+          ],
+          "file_upload": false
+        }
+      ],
+      "bridge": null
+    },
+    {
+      "contract": {
+        "resource_file": "service/compensation/v1/resource.go",
+        "receiver": "item",
+        "operation": "List",
+        "method": "GET",
+        "path": "/open-apis/compensation/v1/items",
+        "token_types": [
+          "Tenant"
+        ],
+        "file_upload": false
+      },
+      "rust": [
+        {
+          "source_file": "src/service/compensation/v1.rs",
+          "function": "list",
+          "line": 839,
+          "method": "GET",
+          "path": "/open-apis/compensation/v1/items",
+          "token_types": [
+            "Tenant",
+            "User"
+          ],
+          "file_upload": false
+        }
+      ],
+      "bridge": null
+    },
+    {
+      "contract": {
+        "resource_file": "service/compensation/v1/resource.go",
+        "receiver": "plan",
+        "operation": "List",
+        "method": "GET",
+        "path": "/open-apis/compensation/v1/plans",
+        "token_types": [
+          "Tenant"
+        ],
+        "file_upload": false
+      },
+      "rust": [
+        {
+          "source_file": "src/service/compensation/v1.rs",
+          "function": "list",
+          "line": 716,
+          "method": "GET",
+          "path": "/open-apis/compensation/v1/plans",
           "token_types": [
             "Tenant",
             "User"

@@ -1191,3 +1191,45 @@ async fn verification_reads_accept_user_and_tenant_identities() {
         );
     }
 }
+
+#[tokio::test]
+async fn compensation_lists_preserve_identity_and_pagination() {
+    let (addr, server, requests) =
+        mock_server_with_requests(vec![success(json!({"items":[]})); 8]).await;
+    let client = client_for(addr);
+    let api = client.compensation();
+    for option in [user(), tenant()] {
+        api.change_reason
+            .list(Some(10), Some("next"), &option)
+            .await
+            .unwrap();
+        api.indicator
+            .list(Some(10), Some("next"), &option)
+            .await
+            .unwrap();
+        api.item
+            .list(Some(10), Some("next"), &option)
+            .await
+            .unwrap();
+        api.plan
+            .list(Some(10), Some("next"), &option)
+            .await
+            .unwrap();
+    }
+    server.abort();
+    let sent = requests.lock().unwrap();
+    assert_eq!(sent.len(), 8);
+    for (page, token) in sent.as_chunks::<4>().0.iter().zip(["user", "tenant"]) {
+        for (req, path) in page
+            .iter()
+            .zip(["change_reasons", "indicators", "items", "plans"])
+        {
+            check(
+                req,
+                &format!("GET /open-apis/compensation/v1/{path}?page_size=10&page_token=next"),
+                token,
+                None,
+            );
+        }
+    }
+}
