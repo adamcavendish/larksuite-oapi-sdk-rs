@@ -10,7 +10,7 @@ examples, features, and coverage.
 - [Go service and event compatibility](go-compatibility.md) covers raw
   requests, the compatibility bridge, and reproducible Go-to-Rust checks.
 - [Agent conversations](agent-conversations.md) covers user queries, streaming
-  replies, explicit resume, interruption and status checks.
+  replies, explicit resume, interruption, session management and message history.
 - [Cards](cards.md) covers versioned Card JSON delivery, CardKit streaming,
   published Card Builder templates, and callbacks.
 - [API errors](api-errors.md) explains raw and effective error messages,

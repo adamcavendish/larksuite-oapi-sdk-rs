@@ -5,6 +5,12 @@ Agent enabled and the user must have access. These methods follow the
 [Go v3.16.0 resources](https://github.com/larksuite/oapi-sdk-go/blob/v3.16.0/service/agent/v1/resource.go)
 and [conversation example](https://github.com/larksuite/oapi-sdk-go/tree/v3.16.0/sample/agent).
 
+The [Go conversation example](https://github.com/larksuite/oapi-sdk-go/blob/v3.16.0/sample/agent/README.md)
+lists the following scopes for its workflow. For the additional
+[history](#find-a-session-and-read-its-history) and
+[session management](#rename-or-archive-a-session) methods, check the
+permissions for each endpoint in the Open Platform console.
+
 | Method | Scope | Result |
 | --- | --- | --- |
 | `session.create` | `doubao:session:write` | Session ID and any accepted initial queries |
@@ -130,3 +136,76 @@ A reply can finish before the interrupt takes effect. Terminal statuses
 are `Completed`, `Failed` and `Cancelled`. Preserve unknown states for
 inspection. Message reads use the client's ordinary retry policy without
 automatic polling. Treat raw responses, message items and cursors as private.
+
+## Find a session and read its history
+
+Use `session.list` to find sessions the app created for the user. The first
+page lists the most recently updated sessions. Use `session.get` to read
+current metadata under `data.session`. Creation returns the ID directly
+under `data.id`.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+use larksuite_oapi_sdk_rs::service::agent::{HistoryOrder, HistoryQuery};
+
+# async fn history(client: &LarkClient, option: &RequestOption) -> Result<(), LarkError> {
+let agent = client.agent();
+let query = HistoryQuery::new().page_size(25);
+let mut sessions = agent.session.list_by_iterator(query, option);
+while let Some(session) = sessions.next().await? {
+    let Some(id) = session.id else { continue };
+    let snapshot = agent.session.get(&id, option).await?;
+    let current = snapshot.data.and_then(|data| data.session);
+    let oldest_first = query.order(HistoryOrder::Asc);
+    let mut history = agent.session_message.list_by_iterator(&id, oldest_first, option).limit(50);
+    while let Some(message) = history.next().await? {
+        // Match each assistant reply to the user query using reply_id.
+        let query_id = message.reply_id.as_deref();
+#       let _ = query_id;
+    }
+#   let _ = current;
+    break;
+}
+# Ok(())
+# }
+```
+
+For one page, call `session.list(&query, option)` or
+`session_message.list(id, &query, option)`. Both omit unset parameters. The
+default page size is 20 and the maximum is 100. Sessions support descending
+order only. Messages default to newest first by creation time. Queries and
+replies count separately. In-progress replies contain only finalized items.
+
+When `has_more` is true, pass the exact `page_token` to `query.page_token(token)`
+with the same user, filters and order. Keep this cursor separate from the
+SSE event ID. Iterators fetch on demand and stop on an empty page. A repeated
+continuation fails before yielding a duplicate page. A positive `limit` caps
+items across pages. The next page token skips any unread items buffered from
+the current page, so checkpoint only after processing a whole page.
+
+## Rename or archive a session
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+
+# async fn manage(client: &LarkClient, option: &RequestOption, id: &str, archive: bool) -> Result<(), LarkError> {
+let sessions = client.agent().session;
+if archive {
+    sessions.delete(id, option).await?;
+} else {
+    let response = sessions.modify(id, "Trip notes", option).await?;
+    let renamed = response.data.and_then(|data| data.session);
+#   let _ = renamed;
+}
+# Ok(())
+# }
+```
+
+Pass an empty string to `modify` to clear the name. `delete` archives the
+session. It disappears from lists and dependent requests can return platform
+code `404001`. Successful archival can omit `data`.
+
+The SDK sends each rename or archive request at most once, including through
+`raw_request` and `raw_request_typed`. It does not follow redirects for these
+writes. After a timeout, check the current state before deciding to retry.
+Ordinary reads retain the client's retry policy.

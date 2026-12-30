@@ -41,7 +41,10 @@ impl RequestPolicy {
         let sensitive = SensitiveResource::for_request(config, req);
         // Apply single-attempt policies to raw and compatibility calls as well.
         let replay = match (&req.http_method, sensitive) {
-            (&http::Method::POST, Some(SensitiveResource::Agent(_)))
+            (
+                &http::Method::POST | &http::Method::PATCH | &http::Method::DELETE,
+                Some(SensitiveResource::Agent(_)),
+            )
             | (&http::Method::GET, Some(SensitiveResource::AGENT_EVENTS))
             | (&http::Method::POST, Some(SensitiveResource::AttendanceReportDelete))
             | (&http::Method::POST, Some(SensitiveResource::MailWrite(_)))
