@@ -54,6 +54,8 @@ pub(crate) enum SensitiveResource {
     AcsUserFace,
     CorehrFile,
     CorehrSignatureFile,
+    CorehrRead(&'static str),
+    CorehrWrite(&'static str),
     MinutesPermissionApply,
     MinutesRead(&'static str),
     MinutesEdit(&'static str),
@@ -705,6 +707,47 @@ impl SensitiveResource {
                 .and_then(|(_, tail)| tail.strip_suffix(action))
                 .is_some_and(|id| !id.is_empty() && !id.contains('/'))
         };
+        if let Some((_, tail)) = resource_path.rsplit_once("/open-apis/corehr/v2/") {
+            match (method, tail) {
+                (&http::Method::GET, "onboarding_flows") => {
+                    return Some(Self::CorehrRead("/open-apis/corehr/v2/onboarding_flows"));
+                }
+                (&http::Method::POST, "departments/search") => {
+                    return Some(Self::CorehrRead("/open-apis/corehr/v2/departments/search"));
+                }
+                (&http::Method::POST, "probation/search") => {
+                    return Some(Self::CorehrRead("/open-apis/corehr/v2/probation/search"));
+                }
+                (&http::Method::POST, "severance_pays/query") => {
+                    return Some(Self::CorehrRead(
+                        "/open-apis/corehr/v2/severance_pays/query",
+                    ));
+                }
+                (&http::Method::POST, "severance_pays/edit") => {
+                    return Some(Self::CorehrWrite(
+                        "/open-apis/corehr/v2/severance_pays/edit",
+                    ));
+                }
+                (&http::Method::POST, "severance_pays/submit") => {
+                    return Some(Self::CorehrWrite(
+                        "/open-apis/corehr/v2/severance_pays/submit",
+                    ));
+                }
+                (&http::Method::POST, "severance_pays/revoke") => {
+                    return Some(Self::CorehrWrite(
+                        "/open-apis/corehr/v2/severance_pays/revoke",
+                    ));
+                }
+                (&http::Method::POST, _)
+                    if matches_id("/open-apis/corehr/v2/pre_hires/", "/add_or_remove_approver") =>
+                {
+                    return Some(Self::CorehrWrite(
+                        "/open-apis/corehr/v2/pre_hires/:pre_hire_id/add_or_remove_approver",
+                    ));
+                }
+                _ => {}
+            }
+        }
         let meetings = "/open-apis/vc/v1/meetings/";
         if method == http::Method::PATCH {
             if matches_id(meetings, "/invite") {
@@ -1344,6 +1387,8 @@ impl SensitiveResource {
             Self::AttendanceTasks => Some("/open-apis/attendance/v1/user_tasks/query"),
             Self::Agent(template)
             | Self::Coworker(template)
+            | Self::CorehrRead(template)
+            | Self::CorehrWrite(template)
             | Self::AttendanceStats(template)
             | Self::CalendarFreeBusy(template)
             | Self::CalendarEvent(template)
@@ -1398,6 +1443,7 @@ impl SensitiveResource {
             Self::VcExport => "VC export",
             Self::AcsAccessPhoto => "ACS access photo",
             Self::AcsUserFace => "ACS user face",
+            Self::CorehrRead(_) | Self::CorehrWrite(_) => "CoreHR workflow",
             Self::CorehrFile => "CoreHR file",
             Self::CorehrSignatureFile => "CoreHR signature file",
             Self::MinutesArtifacts => "Minutes artifacts",
@@ -1504,6 +1550,8 @@ impl SensitiveResource {
                 | Self::MinutesUpload
                 | Self::MinutesSearch
                 | Self::AdminAiUsage
+                | Self::CorehrRead(_)
+                | Self::CorehrWrite(_)
                 | Self::CorehrSignatureFile
                 | Self::MinutesPermissionApply
                 | Self::MinutesEdit(_)

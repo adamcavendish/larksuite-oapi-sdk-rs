@@ -357,6 +357,19 @@ pub struct P2PreHireOnboardingTaskChangedV2 {
     pub flow_info: Option<OnboardingFlow>,
 }
 
+/// Fields changed on a pre-hire. The wire key is `prehire_id`.
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct P2PreHireUpdatedV2 {
+    /// Updated pre-hire record identifier.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prehire_id: Option<String>,
+    /// Names of the fields that changed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub field_changes: Vec<String>,
+}
+redacted_debug!(P2PreHireUpdatedV2);
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct P2ProbationUpdatedV2 {
@@ -464,6 +477,56 @@ pub struct P2ProcessCommentInfoUpdatedV2 {
     pub type_: Option<i32>,
 }
 
+/// Calculation progress for a severance application.
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct P2SeverancePayCalculateStatusUpdateV2 {
+    /// Tenant identifier.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tenant_id: Option<String>,
+    /// Severance application identifier.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub severance_pay_id: Option<String>,
+    /// Approval process identifier.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub process_id: Option<String>,
+    /// Employment ID of the affected employee.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub employment_id: Option<String>,
+    /// Feishu user identifier.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_user_id: Option<String>,
+    /// Calculation state. Values 1 to 4 indicate pending, running, complete or expired.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub calculate_status: Option<i32>,
+}
+redacted_debug!(P2SeverancePayCalculateStatusUpdateV2);
+
+/// Approval status of a severance application.
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct P2SeverancePayStatusUpdateV2 {
+    /// Tenant identifier.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tenant_id: Option<String>,
+    /// Severance application identifier.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub severance_pay_id: Option<String>,
+    /// Approval process identifier.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub process_id: Option<String>,
+    /// Employment ID of the affected employee.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub employment_id: Option<String>,
+    /// Feishu user identifier.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_user_id: Option<String>,
+    /// Approval state. Values 1 to 4 indicate pending, approved, rejected or withdrawn.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<i32>,
+}
+redacted_debug!(P2SeverancePayStatusUpdateV2);
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct P2SignatureFileStatusUpdatedV2 {
@@ -552,6 +615,8 @@ event_handlers! {
         : "corehr.position.updated_v2",
     on_p2_corehr_pre_hire_onboarding_task_changed_v2 => P2PreHireOnboardingTaskChangedV2
         : "corehr.pre_hire.onboarding_task_changed_v2",
+    on_p2_corehr_pre_hire_updated_v2 => P2PreHireUpdatedV2
+        : "corehr.pre_hire.updated_v2",
     on_p2_corehr_probation_updated_v2 => P2ProbationUpdatedV2
         : "corehr.probation.updated_v2",
     on_p2_corehr_process_approver_updated_v2 => P2ProcessApproverUpdatedV2
@@ -566,6 +631,10 @@ event_handlers! {
         : "corehr.process.updated_v2",
     on_p2_corehr_process_comment_info_updated_v2 => P2ProcessCommentInfoUpdatedV2
         : "corehr.process_comment_info.updated_v2",
+    on_p2_corehr_severance_pay_calculate_status_update_v2 => P2SeverancePayCalculateStatusUpdateV2
+        : "corehr.severance_pay.calculate_status_update_v2",
+    on_p2_corehr_severance_pay_status_update_v2 => P2SeverancePayStatusUpdateV2
+        : "corehr.severance_pay.status_update_v2",
     on_p2_corehr_signature_file_status_updated_v2 => P2SignatureFileStatusUpdatedV2
         : "corehr.signature_file.status_updated_v2",
 }

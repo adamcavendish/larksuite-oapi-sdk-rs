@@ -205,3 +205,62 @@ fn corehr_v2_event_structs_accept_empty_and_null_payloads() {
     assert!(pre_hire.onboarding_flow_change.is_none());
     assert!(pre_hire.flow_info.is_none());
 }
+
+#[tokio::test]
+async fn onboarding_and_severance_events_reach_separate_typed_handlers() {
+    use larksuite_oapi_sdk_rs::event::{EventDispatcher, EventReq};
+    use serde_json::json;
+    use std::sync::{Arc, Mutex};
+
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let hires = seen.clone();
+    let calculations = seen.clone();
+    let approvals = seen.clone();
+    let dispatcher = EventDispatcher::new("", "")
+        .on_p2_corehr_pre_hire_updated_v2(move |event| {
+            assert_eq!(event.prehire_id.as_deref(), Some("private-hire"));
+            assert_eq!(event.field_changes, ["name"]);
+            assert!(!format!("{event:?}").contains("private"));
+            hires.lock().unwrap().push("hire");
+            async { Ok(()) }
+        })
+        .on_p2_corehr_severance_pay_calculate_status_update_v2(move |event| {
+            assert_eq!(event.calculate_status, Some(3));
+            assert_eq!(event.target_user_id.as_deref(), Some("private-user"));
+            assert!(!format!("{event:?}").contains("private"));
+            calculations.lock().unwrap().push("calculation");
+            async { Ok(()) }
+        })
+        .on_p2_corehr_severance_pay_status_update_v2(move |event| {
+            assert_eq!(event.status, Some(2));
+            assert_eq!(event.severance_pay_id.as_deref(), Some("private-pay"));
+            assert!(!format!("{event:?}").contains("private"));
+            approvals.lock().unwrap().push("approval");
+            async { Ok(()) }
+        });
+    for (event_type, event) in [
+        (
+            "corehr.pre_hire.updated_v2",
+            json!({"prehire_id":"private-hire","field_changes":["name"]}),
+        ),
+        (
+            "corehr.severance_pay.calculate_status_update_v2",
+            json!({"target_user_id":"private-user","calculate_status":3}),
+        ),
+        (
+            "corehr.severance_pay.status_update_v2",
+            json!({"severance_pay_id":"private-pay","status":2}),
+        ),
+    ] {
+        let body = json!({"schema":"2.0","header":{"event_id":event_type,"event_type":event_type},"event":event});
+        let response = dispatcher
+            .handle(EventReq {
+                headers: Default::default(),
+                request_uri: "/events".into(),
+                body: serde_json::to_vec(&body).unwrap(),
+            })
+            .await;
+        assert_eq!(response.status_code, 200);
+    }
+    assert_eq!(*seen.lock().unwrap(), ["hire", "calculation", "approval"]);
+}

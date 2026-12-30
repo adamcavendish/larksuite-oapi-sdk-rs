@@ -143,6 +143,7 @@ Contact user searches, [IM message lists and batch reads](im-chat-and-feed-group
 [OKR comments](okr-comments.md), [personal flags](im-chat-and-feed-groups.md#personal-flags),
 [feed shortcuts](im-chat-and-feed-groups.md#feed-shortcuts), personal profile queries,
 [VC exports, ACS photos and CoreHR file downloads](file-downloads.md),
+[CoreHR onboarding, severance pay, department and probation searches](corehr-workflows.md),
 [Drive file history and downloads](drive-files.md#file-history-and-version-downloads),
 [Drive root folder lookups, Wiki moves to Drive and Wiki task reads](drive-files.md#moving-from-wiki-to-drive),
 [Wiki space and node deletions](drive-files.md#deleting-wiki-nodes-and-spaces),
@@ -189,7 +190,7 @@ Task agent writes, [Base v3 schema reads](base-v3-schema.md),
 [Base v3 record](base-v3-records.md) methods `batch_get`, `list_history`,
 `create`, `update`, `batch_create`, `batch_update` and `batch_delete`. SDK logs use
 path templates for the Calendar, Contact, IM, OKR, Profile, Drive, Wiki, Mindnote, Minutes,
-Board, VC, Spark and Base routes listed here and for Task searches and related
+Board, VC, CoreHR, Spark and Base routes listed here and for Task searches and related
 task reads to protect path IDs, names and document tokens.
 These protections also apply to raw requests, including paths with literal
 or percent-encoded dot segments.

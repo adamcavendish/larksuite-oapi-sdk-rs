@@ -78,8 +78,13 @@ methods follow the [Go SDK update in #264](https://github.com/larksuite/oapi-sdk
 The pinned v3.12.0 catalog still allows user tokens for archive report deletion
 and requires tenant tokens to query statistics or read and update views.
 Rust requires a tenant token for deletion and accepts either token for the
-other three operations. The parity report shows all four differences, and
-the baseline test checks the routes and both token sets.
+other three operations.
+
+[CoreHR probation search](corehr-workflows.md) also follows the
+[updated Go contract](https://github.com/larksuite/oapi-sdk-go/blob/c0b5b498/service/corehr/v2/resource.go#L4156-L4162).
+The pinned catalog requires a tenant token. Rust also accepts a user token.
+The parity report lists the differences and the baseline test checks each
+route and both token sets.
 
 Verification reads accept a user or tenant token through both `get` and
 `get_by_query`. The pinned catalog lists only tenant tokens for this GET.

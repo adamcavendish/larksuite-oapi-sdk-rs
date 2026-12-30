@@ -9,6 +9,9 @@ use crate::service::common::{
 };
 use crate::transport::SensitiveResource;
 
+mod workflows;
+pub use workflows::*;
+
 // ── Generic response data types ───────────────────────────────────────────────
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -29,6 +32,12 @@ pub struct ListData {
     pub has_more: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total: Option<i64>,
+    /// Matching departments reported by department search.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_count: Option<i64>,
+    /// Whether the service rejects exporting this search result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reject_export: Option<bool>,
 }
 
 macro_rules! recent_change_data {
@@ -198,7 +207,7 @@ impl_resp_v2!(
     QueryTimelineDepartmentV2Resp,
     QueryTimelineDepartmentV2RespData
 );
-impl_resp_v2!(SearchDepartmentV2Resp, ListData);
+impl_resp_v2!(SearchDepartmentV2Resp, ListData, redacted);
 impl_resp_v2!(TreeDepartmentV2Resp, TreeDepartmentV2RespData);
 // draft
 impl_resp_v2!(GetDraftV2Resp, GetDraftV2RespData);
@@ -326,7 +335,7 @@ impl_resp_v2!(
 );
 // probation
 impl_resp_v2!(EnableDisableAssessmentProbationV2Resp, ());
-impl_resp_v2!(SearchProbationV2Resp, ListData);
+impl_resp_v2!(SearchProbationV2Resp, ListData, redacted);
 impl_resp_v2!(SubmitProbationV2Resp, SubmitProbationV2RespData);
 impl_resp_v2!(WithdrawProbationV2Resp, ());
 impl_resp_v2!(
@@ -3995,6 +4004,8 @@ pub struct V2<'a> {
     pub location: LocationV2Resource<'a>,
     pub location_address: LocationAddressV2Resource<'a>,
     pub offboarding: OffboardingV2Resource<'a>,
+    /// List tenant onboarding flows.
+    pub onboarding_flow: OnboardingFlowV2Resource<'a>,
     pub pathway: PathwayV2Resource<'a>,
     pub person: PersonV2Resource<'a>,
     pub position: PositionV2Resource<'a>,
@@ -4013,6 +4024,8 @@ pub struct V2<'a> {
     pub process_revoke: ProcessRevokeV2Resource<'a>,
     pub process_withdraw: ProcessWithdrawV2Resource<'a>,
     pub report_detail_row: ReportDetailRowV2Resource<'a>,
+    /// Manage involuntary offboarding compensation.
+    pub severance_pay: SeverancePayV2Resource<'a>,
     pub signature_file: SignatureFileV2Resource<'a>,
     pub signature_node: SignatureNodeV2Resource<'a>,
     pub signature_template: SignatureTemplateV2Resource<'a>,
@@ -4052,6 +4065,7 @@ impl<'a> V2<'a> {
             location: LocationV2Resource { config },
             location_address: LocationAddressV2Resource { config },
             offboarding: OffboardingV2Resource { config },
+            onboarding_flow: OnboardingFlowV2Resource { config },
             pathway: PathwayV2Resource { config },
             person: PersonV2Resource { config },
             position: PositionV2Resource { config },
@@ -4070,6 +4084,7 @@ impl<'a> V2<'a> {
             process_revoke: ProcessRevokeV2Resource { config },
             process_withdraw: ProcessWithdrawV2Resource { config },
             report_detail_row: ReportDetailRowV2Resource { config },
+            severance_pay: SeverancePayV2Resource { config },
             signature_file: SignatureFileV2Resource { config },
             signature_node: SignatureNodeV2Resource { config },
             signature_template: SignatureTemplateV2Resource { config },
@@ -4778,13 +4793,6 @@ impl DepartmentV2Resource<'_> {
         QueryTimelineDepartmentV2Resp,
         QueryTimelineDepartmentV2RespData,
         "/open-apis/corehr/v2/departments/query_timeline"
-    );
-    post_method_with_tokens!(
-        search,
-        SearchDepartmentV2Resp,
-        ListData,
-        "/open-apis/corehr/v2/departments/search",
-        vec![AccessTokenType::Tenant, AccessTokenType::User]
     );
     post_method_with_tokens!(
         tree,
@@ -5723,12 +5731,6 @@ impl ProbationV2Resource<'_> {
         crate::JsonValue,
         (),
         "/open-apis/corehr/v2/probation/enable_disable_assessment"
-    );
-    post_method!(
-        search,
-        SearchProbationV2Resp,
-        ListData,
-        "/open-apis/corehr/v2/probation/search"
     );
     post_method!(
         submit,
