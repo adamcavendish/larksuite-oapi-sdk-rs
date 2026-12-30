@@ -28,9 +28,10 @@ body is empty or non-JSON. On a successful HTTP response with no business error,
 invalid response data normally returns `LarkError::Json`. Sensitive requests
 use the error handling described below.
 
-## Agent conversations
+## Agent and Coworker conversations
 
-[Agent v1](agent-conversations.md) preserves numeric platform rejections as
+[Agent v1](agent-conversations.md) and
+[Coworker v1](coworker-conversations.md) preserve numeric platform rejections as
 `LarkError::Api`, including JSON errors returned instead of an event stream.
 Use `error.agent_failure()` to distinguish invalid data, unexpected HTTP
 status or media type, interrupted reads, event size limits and open, idle or

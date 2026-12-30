@@ -7,6 +7,7 @@ use http::header::{ACCEPT, CONTENT_TYPE, HeaderValue};
 use tokio::time::{Instant, timeout_at};
 
 use super::{AgentFailure, SessionEventResource};
+use crate::config::Config;
 use crate::constants::AccessTokenType;
 use crate::error::LarkError;
 use crate::req::RequestOption;
@@ -59,7 +60,7 @@ pub struct StreamEvent {
 }
 redacted_debug!(StreamEvent);
 
-/// An open Agent reply. Drop it or call [Self::close] to stop receiving.
+/// An open Agent or Coworker reply. Drop it or call [Self::close] to stop receiving.
 #[must_use]
 pub struct ReplyStream {
     response: ApiResp,
@@ -84,6 +85,55 @@ impl SessionEventResource<'_> {
         validate_user_json(self.config, option)?;
         validate_path_id("session_id", session_id)?;
         validate_path_id("message_id", query_message_id)?;
+        let request = options.request_option(self.config, option)?;
+        let request = RestRequest::new(
+            self.config,
+            http::Method::GET,
+            "/open-apis/agent/v1/sessions/:session_id/events/:message_id",
+            vec![AccessTokenType::User],
+            &request,
+        )
+        .path_param("session_id", session_id)
+        .path_param("message_id", query_message_id);
+        ReplyStream::open(request, options, SensitiveResource::AGENT_EVENTS).await
+    }
+}
+
+impl StreamOptions {
+    pub(crate) fn request_option(
+        &self,
+        config: &Config,
+        option: &RequestOption,
+    ) -> Result<RequestOption, LarkError> {
+        let mut request = option.clone();
+        let headers = request.headers.get_or_insert_default();
+        if config.default_headers().contains_key("last-event-id")
+            || headers.contains_key("last-event-id")
+        {
+            return Err(LarkError::IllegalParam(
+                "set Last-Event-ID only through StreamOptions".into(),
+            ));
+        }
+        headers.insert(ACCEPT, HeaderValue::from_static("text/event-stream"));
+        let cursor = &self.last_event_id;
+        if !cursor.is_empty() {
+            let mut value = HeaderValue::from_bytes(cursor.as_bytes())
+                .ok()
+                .filter(|_| cursor.len() <= 8192)
+                .ok_or_else(|| LarkError::IllegalParam("invalid Last-Event-ID".into()))?;
+            value.set_sensitive(true);
+            headers.insert("last-event-id", value);
+        }
+        Ok(request)
+    }
+}
+
+impl ReplyStream {
+    pub(crate) async fn open(
+        request: RestRequest<'_>,
+        options: &StreamOptions,
+        resource: SensitiveResource,
+    ) -> Result<Self, LarkError> {
         if options.max_event_bytes == 0
             || options.open_timeout.is_zero()
             || options.idle_timeout.is_zero()
@@ -97,40 +147,9 @@ impl SessionEventResource<'_> {
         let deadline = start
             .checked_add(options.total_timeout)
             .ok_or_else(|| LarkError::IllegalParam("invalid total timeout".into()))?;
-        let mut request = option.clone();
-        let headers = request.headers.get_or_insert_default();
-        if self.config.default_headers().contains_key("last-event-id")
-            || headers.contains_key("last-event-id")
-        {
-            return Err(LarkError::IllegalParam(
-                "set Last-Event-ID only through StreamOptions".into(),
-            ));
-        }
-        headers.insert(ACCEPT, HeaderValue::from_static("text/event-stream"));
-        let cursor = &options.last_event_id;
-        if !cursor.is_empty() {
-            let mut value = HeaderValue::from_bytes(cursor.as_bytes())
-                .ok()
-                .filter(|_| cursor.len() <= 8192)
-                .ok_or_else(|| LarkError::IllegalParam("invalid Last-Event-ID".into()))?;
-            value.set_sensitive(true);
-            headers.insert("last-event-id", value);
-        }
-
         let open = async {
-            let response = RestRequest::new(
-                self.config,
-                http::Method::GET,
-                "/open-apis/agent/v1/sessions/:session_id/events/:message_id",
-                vec![AccessTokenType::User],
-                &request,
-            )
-            .without_replay()
-            .path_param("session_id", session_id)
-            .path_param("message_id", query_message_id)
-            .send_event_stream()
-            .await?;
-            check_response(response).await
+            let response = request.without_replay().send_event_stream().await?;
+            check_response(response, resource).await
         };
         let wait = options.open_timeout.min(options.total_timeout);
         let StreamResp { api_resp, body } =
@@ -146,14 +165,17 @@ impl SessionEventResource<'_> {
             response: api_resp,
             body: Some(body),
             pending: Bytes::new(),
-            parser: Parser::new(options.max_event_bytes, cursor.clone()),
+            parser: Parser::new(options.max_event_bytes, options.last_event_id.clone()),
             deadline,
             idle_timeout: options.idle_timeout,
         })
     }
 }
 
-async fn check_response(mut response: StreamResp) -> Result<StreamResp, LarkError> {
+async fn check_response(
+    mut response: StreamResp,
+    resource: SensitiveResource,
+) -> Result<StreamResp, LarkError> {
     let api = &mut response.api_resp;
     let mut types = api.header.get_all(CONTENT_TYPE).iter();
     let media = types
@@ -181,7 +203,7 @@ async fn check_response(mut response: StreamResp) -> Result<StreamResp, LarkErro
             api.raw_body.extend_from_slice(&chunk);
         }
         if let Err(error @ LarkError::Api(_)) = api.decode_json::<serde::de::IgnoredAny>() {
-            return Err(SensitiveResource::AGENT_EVENTS.redact_error(api, error));
+            return Err(resource.redact_error(api, error));
         }
     }
     let reason = if success {

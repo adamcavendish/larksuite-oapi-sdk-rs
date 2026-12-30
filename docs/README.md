@@ -13,6 +13,8 @@ examples, features, and coverage.
 - [Agent conversations](agent-conversations.md) covers file uploads, user queries,
   streaming replies, explicit resume, interruption, session management and
   message history.
+- [Coworker conversations](coworker-conversations.md) covers AI coworker
+  sessions, snapshots, incremental updates and streaming assistant replies.
 - [Cards](cards.md) covers versioned Card JSON delivery, CardKit streaming,
   published Card Builder templates, and callbacks.
 - [API errors](api-errors.md) explains raw and effective error messages,
