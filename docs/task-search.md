@@ -1,6 +1,9 @@
 # Search tasks and task lists
 
-Use `client.task_v2()` with an explicit `RequestOption::user_access_token`.
+Use `client.task_v2()` with a user token or a tenant token for task and
+task list searches. When token management is enabled, omitting the token
+searches as the tenant. Pass an explicit user token for personal searches.
+Related tasks always require an explicit user token.
 These reads use the configured retry policy. A rejected user token never
 falls back to tenant credentials.
 
@@ -89,7 +92,7 @@ let resume = pages.next_page_token().map(str::to_owned);
 
 Both `search_pages` methods and `list_related_pages` fetch one page per
 `next()`. An empty page can have a continuation. Save `next_page_token()`
-and pass it through `PageQuery` with the same filters and user to resume.
+and pass it through `PageQuery` with the same filters and identity to resume.
 A failed fetch keeps the cursor for retry. If `has_more` is true but the
 cursor is missing, empty or repeated, traversal stops with
 `LarkError::MissingPageToken` or `LarkError::RepeatedPageToken`.
