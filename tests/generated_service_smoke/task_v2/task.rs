@@ -481,7 +481,82 @@ async fn search_retries_failed_page_and_stops_on_invalid_continuations() {
 }
 
 #[tokio::test]
-async fn user_only_task_reads_reject_invalid_requests_before_io() {
+async fn tenant_searches_keep_related_tasks_user_only() {
+    let (addr, server, requests) = mock_server_with_requests(vec![success(json!({})); 2]).await;
+    let client = client_for(addr);
+    let api = client.task_v2();
+    let tenant = RequestOption {
+        tenant_access_token: Some("tenant".into()),
+        ..Default::default()
+    };
+    assert!(matches!(
+        api.task
+            .list_related(&ListRelatedTaskV2Query::new(), &tenant)
+            .await,
+        Err(LarkError::IllegalParam(_))
+    ));
+    api.task
+        .search(&SearchTaskV2Query::new().query("work"), &tenant)
+        .await
+        .unwrap();
+    api.tasklist
+        .search(&SearchTasklistV2Query::new().query("work"), &tenant)
+        .await
+        .unwrap();
+    server.abort();
+    let sent = requests.lock().unwrap();
+    assert_eq!(sent.len(), 2);
+    for (req, resource) in sent.iter().zip(["tasks", "tasklists"]) {
+        check(
+            req,
+            &format!("POST /open-apis/task/v2/{resource}/search"),
+            "tenant",
+            Some(json!({"query":"work"})),
+        );
+    }
+}
+
+#[tokio::test]
+async fn task_searches_share_a_managed_tenant_token() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        http_response(
+            200,
+            r#"{"code":0,"tenant_access_token":"managed","expire":7200}"#,
+        ),
+        success(json!({})),
+        success(json!({})),
+    ])
+    .await;
+    let client = LarkClient::builder("app", "secret")
+        .base_url(format!("http://{addr}"))
+        .build()
+        .unwrap();
+    let api = client.task_v2();
+    let option = RequestOption::default();
+    api.task
+        .search(&SearchTaskV2Query::new().query("work"), &option)
+        .await
+        .unwrap();
+    api.tasklist
+        .search(&SearchTasklistV2Query::new().query("work"), &option)
+        .await
+        .unwrap();
+    server.abort();
+    let sent = requests.lock().unwrap();
+    assert_eq!(sent.len(), 3);
+    assert!(sent[0].starts_with("POST /open-apis/auth/v3/tenant_access_token/internal "));
+    for (req, resource) in sent[1..].iter().zip(["tasks", "tasklists"]) {
+        check(
+            req,
+            &format!("POST /open-apis/task/v2/{resource}/search"),
+            "managed",
+            Some(json!({"query":"work"})),
+        );
+    }
+}
+
+#[tokio::test]
+async fn task_reads_reject_invalid_requests_before_io() {
     let (addr, _server, requests) = mock_server_with_requests(vec![success(json!({}))]).await;
     let client = LarkClient::builder("app", "secret")
         .base_url(format!("http://{addr}"))
@@ -501,7 +576,7 @@ async fn user_only_task_reads_reject_invalid_requests_before_io() {
     let list = SearchTasklistV2Query::new().query("work");
     let related = ListRelatedTaskV2Query::new();
     for (client, option) in [
-        (&client, RequestOption::default()),
+        (&client_for(addr), RequestOption::default()),
         (
             &client,
             RequestOption {
@@ -512,7 +587,7 @@ async fn user_only_task_reads_reject_invalid_requests_before_io() {
         (
             &client,
             RequestOption {
-                tenant_access_token: Some("tenant".into()),
+                tenant_access_token: Some(" ".into()),
                 ..Default::default()
             },
         ),

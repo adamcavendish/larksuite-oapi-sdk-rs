@@ -91,6 +91,11 @@ Verification reads accept a user or tenant token through both `get` and
 Verification task creation and lookup keep their existing requirements.
 See the [Go SDK declarations](https://github.com/larksuite/oapi-sdk-go/blob/c0b5b498/service/verification/v1/resource.go).
 
+Typed [Task searches](task-search.md) accept user and tenant tokens under
+the [updated Task contract](https://github.com/larksuite/oapi-sdk-go/blob/c0b5b498/service/task/v2/resource.go#L1133).
+The pinned compatibility bridge still requires a user token for both
+searches. Use the typed methods to search with a tenant token.
+
 Forwarding helpers are identified from their `RestRequest::new` construction,
 including method/path parameter positions and literal access-token metadata.
 Zero-argument token helpers whose entire body is a literal token vector are also

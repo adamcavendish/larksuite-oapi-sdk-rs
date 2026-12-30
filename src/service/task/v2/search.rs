@@ -1,4 +1,4 @@
-//! User-scoped Task v2 searches and related tasks.
+//! Task v2 searches and user-scoped related tasks.
 
 use serde::{Deserialize, Serialize};
 
@@ -6,7 +6,9 @@ use super::{TaskV2ListData, TaskV2Resource, TasklistV2Resource};
 use crate::constants::AccessTokenType;
 use crate::error::LarkError;
 use crate::req::RequestOption;
-use crate::service::common::{PageQuery, RestRequest, validate_user_json};
+use crate::service::common::{
+    PageQuery, RestRequest, validate_user_json, validate_user_or_tenant_json,
+};
 use crate::service::search_cursor::{SearchCursor, continuation};
 use crate::service::search_filter::{TimeRange, validate_page};
 
@@ -298,14 +300,14 @@ fn validate_id_type(value: Option<&str>) -> Result<(), LarkError> {
 }
 
 impl TaskV2Resource<'_> {
-    /// Search with a user token and `task:task:read`. Normal request retries
+    /// Search with a user or tenant token and `task:task:read`. Normal request retries
     /// apply. Each call reads one page without fetching individual tasks.
     pub async fn search(
         &self,
         query: &SearchTaskV2Query<'_>,
         option: &RequestOption,
     ) -> Result<SearchTaskV2Resp, LarkError> {
-        validate_user_json(self.config, option)?;
+        validate_user_or_tenant_json(self.config, option)?;
         validate_id_type(query.user_id_type)?;
         validate_search(query.query, query.filter.is_some(), query.page)?;
         if let Some(filter) = query.filter {
@@ -323,7 +325,7 @@ impl TaskV2Resource<'_> {
             self.config,
             http::Method::POST,
             "/open-apis/task/v2/tasks/search",
-            vec![AccessTokenType::User],
+            vec![AccessTokenType::User, AccessTokenType::Tenant],
             option,
         )
         .page_query(query.page)
@@ -374,14 +376,14 @@ impl TaskV2Resource<'_> {
 }
 
 impl TasklistV2Resource<'_> {
-    /// Search with a user token and `task:tasklist:read`. Normal request retries
+    /// Search with a user or tenant token and `task:tasklist:read`. Normal request retries
     /// apply. Each call reads one page without fetching individual lists.
     pub async fn search(
         &self,
         query: &SearchTasklistV2Query<'_>,
         option: &RequestOption,
     ) -> Result<SearchTasklistV2Resp, LarkError> {
-        validate_user_json(self.config, option)?;
+        validate_user_or_tenant_json(self.config, option)?;
         validate_id_type(query.user_id_type)?;
         validate_search(query.query, query.filter.is_some(), query.page)?;
         if query.query.chars().count() > 50 {
@@ -401,7 +403,7 @@ impl TasklistV2Resource<'_> {
             self.config,
             http::Method::POST,
             "/open-apis/task/v2/tasklists/search",
-            vec![AccessTokenType::User],
+            vec![AccessTokenType::User, AccessTokenType::Tenant],
             option,
         )
         .page_query(query.page)
@@ -415,7 +417,7 @@ impl TasklistV2Resource<'_> {
 macro_rules! task_pages {
     ($pages:ident, $resource:ident, $start:ident, $read:ident, $query:ident, $response:ident) => {
         impl<'a> $resource<'a> {
-            /// Start a lazy traversal with the same filters, user and optional initial cursor.
+            /// Start a lazy traversal with the same filters, identity and optional initial cursor.
             pub fn $start<'b>(&self, query: $query<'b>, option: &'b RequestOption) -> $pages<'b>
             where
                 'a: 'b,
