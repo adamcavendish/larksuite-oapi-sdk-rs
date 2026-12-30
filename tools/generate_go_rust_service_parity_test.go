@@ -258,6 +258,7 @@ func TestCurrentParityBaselineHasNoUnresolvedContracts(t *testing.T) {
 	// https://github.com/larksuite/oapi-sdk-go/blob/c0b5b498/service/attendance/v1/resource.go
 	tenant, both := []string{"Tenant"}, []string{"Tenant", "User"}
 	want := map[string]struct{ pinned, current []string }{
+		"GET /open-apis/verification/v1/verification":           {tenant, both},
 		"POST /open-apis/attendance/v1/archive_rule/del_report": {both, tenant},
 		"POST /open-apis/attendance/v1/user_stats_datas/query":  {tenant, both},
 		"POST /open-apis/attendance/v1/user_stats_views/query":  {tenant, both},

@@ -204,7 +204,7 @@ impl<'a> VerificationResource<'a> {
             self.config,
             http::Method::GET,
             "/open-apis/verification/v1/verification",
-            vec![AccessTokenType::Tenant],
+            vec![AccessTokenType::Tenant, AccessTokenType::User],
             option,
         )
         .send_response::<VerificationData, GetVerificationResp>()
