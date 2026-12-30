@@ -135,6 +135,7 @@ examples, features, and coverage.
   recordings by keyword, creator, participant or creation time.
 - [Reading Minutes artifacts](drive-files.md#reading-minutes-artifacts) covers
   summaries, chapters, to-do IDs, keywords and transcript text.
+- [Create a Minutes clip](drive-files.md#create-a-minutes-clip) covers time ranges and asynchronous generation.
 - [Editing Minutes](drive-files.md#editing-minutes) shows how to change a title,
   replace an AI summary and edit to-dos with a user token.
 - [Transcript edits](drive-files.md#editing-a-minutes-transcript) covers speaker

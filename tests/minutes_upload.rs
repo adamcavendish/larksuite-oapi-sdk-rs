@@ -5,7 +5,7 @@ use common::{
 };
 use larksuite_oapi_sdk_rs::service::go_compatibility::GoCompatibilityEndpoint;
 use larksuite_oapi_sdk_rs::service::minutes::{
-    GetTranscriptQuery, MinuteMediaData, MinuteStatisticsData, MinutesInfoData,
+    ClipRange, GetTranscriptQuery, MinuteMediaData, MinuteStatisticsData, MinutesInfoData,
     RequestedPermission, SearchMinutesQuery, TodoOperation, UploadMinutesRespData, WordReplacement,
 };
 use larksuite_oapi_sdk_rs::service::vc::{
@@ -2431,4 +2431,162 @@ async fn recording_and_minutes_reads_protect_typed_and_raw_diagnostics() {
     }
     assert!(!logs.contains("private-"));
     server.abort();
+}
+
+#[tokio::test]
+async fn clip_preserves_intervals_as_decimal_strings_and_returns_the_original_link() {
+    let url = "https://sample.feishu.cn/minutes/obclip?from=private-link#start";
+    let reply = success(json!({"minute_url":url}));
+    let (addr, server, requests) = mock_server_with_requests(vec![reply.clone(), reply]).await;
+    let sdk = client(addr);
+    let ranges = [
+        ClipRange::new(0, 1001).unwrap(),
+        ClipRange::new(900, 3400).unwrap(),
+    ];
+    for title in [None, Some("private-title")] {
+        let response = sdk
+            .minutes()
+            .minutes
+            .clip("source", &ranges, title, &user())
+            .await
+            .unwrap();
+        assert!(!format!("{response:?} {:?}", response.data).contains("private-"));
+        let clip = response.data.unwrap();
+        assert_eq!(clip.minute_url.as_deref(), Some(url));
+        assert_eq!(clip.minute_token().as_deref(), Some("obclip"));
+    }
+    server.abort();
+    let sent = requests.lock().unwrap();
+    assert_eq!(sent.len(), 2);
+    let mut body = json!({"time_ranges":[{"start_time":"0","end_time":"1001"},{"start_time":"900","end_time":"3400"}]});
+    let path = "POST /open-apis/minutes/v1/minutes/source/clip";
+    check(&sent[0], path, "user", Some(body.clone()));
+    body["title"] = json!("private-title");
+    check(&sent[1], path, "user", Some(body));
+}
+
+#[tokio::test]
+async fn clip_requires_valid_ranges_source_and_user_before_io() {
+    for (start, end) in [(1, 0), (0, 1000), (100, 100), (u64::MAX, 1)] {
+        assert!(ClipRange::new(start, end).is_err());
+    }
+    let (addr, server, requests) = mock_server_with_requests(vec![success(json!({}))]).await;
+    let sdk = client(addr);
+    let minutes = sdk.minutes().minutes;
+    let ranges = [ClipRange::new(1, 2000).unwrap()];
+    assert!(minutes.clip("source", &[], None, &user()).await.is_err());
+    for token in ["", ".", "..", "x/y", "x%2F"] {
+        assert!(minutes.clip(token, &ranges, None, &user()).await.is_err());
+    }
+    let mut headers = http::HeaderMap::new();
+    headers.insert(
+        "authorization",
+        http::HeaderValue::from_static("Bearer override"),
+    );
+    let other = LarkClient::builder("app", "secret")
+        .base_url(format!("http://{addr}"))
+        .default_headers(headers.clone())
+        .build()
+        .unwrap();
+    assert!(
+        other
+            .minutes()
+            .minutes
+            .clip("source", &ranges, None, &user())
+            .await
+            .is_err()
+    );
+    for option in [
+        RequestOption::default(),
+        RequestOption {
+            tenant_access_token: Some("tenant".into()),
+            ..Default::default()
+        },
+        RequestOption {
+            user_access_token: Some(" ".into()),
+            ..Default::default()
+        },
+        RequestOption {
+            headers: Some(headers),
+            ..user()
+        },
+        RequestOption {
+            file_download: true,
+            ..user()
+        },
+    ] {
+        assert!(matches!(
+            minutes.clip("source", &ranges, None, &option).await,
+            Err(LarkError::IllegalParam(_))
+        ));
+    }
+    server.abort();
+    assert!(requests.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn clip_redacts_rejections_and_never_replays_typed_or_raw_submissions() {
+    for (reply, code) in [
+        (http_response(504, "{}"), None),
+        (
+            http_response_with_headers(307, "Location: /redirect\r\n", ""),
+            None,
+        ),
+        (
+            http_response_with_headers(
+                403,
+                "X-Request-Id: safe-id\r\nContent-Type: application/json\r\n",
+                r#"{"code":123,"msg":"private-echo","data":"private-data"}"#,
+            ),
+            Some(123),
+        ),
+        (
+            http_response_with_headers(
+                200,
+                "X-Request-Id: safe-id\r\nContent-Type: application/json\r\n",
+                r#"{"code":99991663,"msg":"private-echo","data":"private-data"}"#,
+            ),
+            Some(99991663),
+        ),
+    ] {
+        let (addr, server, requests) = mock_server_with_requests(vec![reply]).await;
+        let sdk = client(addr);
+        let mut req = ApiReq::new(
+            http::Method::POST,
+            "/gateway/extra/../open-apis/minutes/v1/minutes/other/%2e%2e/private-source/clip",
+        );
+        req.supported_access_token_types = vec![AccessTokenType::User];
+        req.body=Some(ReqBody::json(&json!({"title":"private-title","time_ranges":[{"start_time":"0","end_time":"2000"}]})).unwrap());
+        for err in [
+            sdk.minutes()
+                .minutes
+                .clip(
+                    "private-source",
+                    &[ClipRange::new(0, 2000).unwrap()],
+                    Some("private-title"),
+                    &user(),
+                )
+                .await
+                .unwrap_err(),
+            sdk.raw_request_typed::<Value>(&req, &user())
+                .await
+                .unwrap_err(),
+        ] {
+            assert!(!format!("{err} {err:?}").contains("private-"));
+            if let Some(code) = code {
+                assert!(err.to_string().contains("safe-id"));
+                assert!(matches!(err, LarkError::Api(e) if e.code == code));
+            }
+        }
+        let raw = sdk.raw_request(&req, &user()).await;
+        if code == Some(99991663) {
+            assert!(
+                String::from_utf8(raw.unwrap().raw_body)
+                    .unwrap()
+                    .contains("private-echo")
+            );
+        }
+        server.abort();
+        assert_eq!(requests.lock().unwrap().len(), 3);
+    }
 }

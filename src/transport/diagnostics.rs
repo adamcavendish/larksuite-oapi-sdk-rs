@@ -332,6 +332,8 @@ fn base_schema_template(tail: &str) -> Option<&'static str> {
 }
 
 impl SensitiveResource {
+    pub(super) const MINUTES_CLIP: Self =
+        Self::MinutesEdit("/open-apis/minutes/v1/minutes/:minute_token/clip");
     pub(crate) const AGENT_EVENTS: Self = Self::Agent(AGENT_STREAM);
 
     pub(crate) const VC_SET_HOST: Self =
@@ -798,6 +800,7 @@ impl SensitiveResource {
                             "/open-apis/minutes/v1/minutes/:minute_token/summary",
                         ));
                     }
+                    (&http::Method::POST, "clip") => return Some(Self::MINUTES_CLIP),
                     (&http::Method::POST, "todo") => {
                         return Some(Self::MinutesEdit(
                             "/open-apis/minutes/v1/minutes/:minute_token/todo",
