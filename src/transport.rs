@@ -39,10 +39,11 @@ pub(crate) struct RequestPolicy {
 impl RequestPolicy {
     pub(crate) fn for_request(config: &Config, req: &ApiReq) -> Self {
         let sensitive = SensitiveResource::for_request(config, req);
-        // Include raw and compatibility submissions without changing draft PUT or DELETE.
+        // Apply single-attempt policies to raw and compatibility calls as well.
         let replay = match (&req.http_method, sensitive) {
             (&http::Method::POST, Some(SensitiveResource::Agent(_)))
             | (&http::Method::GET, Some(SensitiveResource::AGENT_EVENTS))
+            | (&http::Method::POST, Some(SensitiveResource::AttendanceReportDelete))
             | (&http::Method::POST, Some(SensitiveResource::MailWrite(_)))
             | (
                 &http::Method::PUT,

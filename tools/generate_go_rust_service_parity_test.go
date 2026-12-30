@@ -254,8 +254,34 @@ func TestCurrentParityBaselineHasNoUnresolvedContracts(t *testing.T) {
 	if report.SchemaVersion != 3 {
 		t.Fatalf("schema version = %d, want 3", report.SchemaVersion)
 	}
-	if report.Summary.MetadataMismatches != 0 || report.Summary.MissingContracts != 0 || report.Summary.UnparsedRustRequests != 0 {
+	// The catalog pins v3.12.0. Remove these token differences when it includes
+	// https://github.com/larksuite/oapi-sdk-go/blob/c0b5b498/service/attendance/v1/resource.go
+	tenant, both := []string{"Tenant"}, []string{"Tenant", "User"}
+	want := map[string]struct{ pinned, current []string }{
+		"POST /open-apis/attendance/v1/archive_rule/del_report": {both, tenant},
+		"POST /open-apis/attendance/v1/user_stats_datas/query":  {tenant, both},
+		"POST /open-apis/attendance/v1/user_stats_views/query":  {tenant, both},
+		"PUT /open-apis/attendance/v1/user_stats_views/{}":      {tenant, both},
+	}
+	if report.Summary.MetadataMismatches != len(want) || report.Summary.MissingContracts != 0 || report.Summary.UnparsedRustRequests != 0 {
 		t.Fatalf("parity summary = %#v", report.Summary)
+	}
+	for _, diff := range report.MetadataMismatches {
+		pinned := diff.Contract
+		route := routeKey(pinned.Method, pinned.Path)
+		tokens, ok := want[route]
+		if !ok || len(diff.Rust) != 1 || len(diff.Bridge) != 0 || pinned.FileUpload ||
+			!equalTokenTypes(pinned.TokenTypes, tokens.pinned) {
+			t.Fatalf("unexpected metadata mismatch: %#v", diff)
+		}
+		rust := diff.Rust[0]
+		if routeKey(rust.Method, rust.Path) != route || rust.FileUpload || !equalTokenTypes(rust.TokenTypes, tokens.current) {
+			t.Fatalf("unexpected Rust contract: %#v", rust)
+		}
+		delete(want, route)
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing token differences: %#v", want)
 	}
 	if report.Summary.IntentionalOmissions != 1 || len(report.IntentionalOmissions) != 1 {
 		t.Fatalf("intentional omissions = %#v", report.IntentionalOmissions)

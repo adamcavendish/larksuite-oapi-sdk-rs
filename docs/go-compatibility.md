@@ -70,6 +70,14 @@ request templates.
 It is a deterministic request-contract baseline, not a generator for Rust
 resource implementations.
 
+Four [attendance report](attendance-user-tasks.md#read-statistics-and-update-views)
+methods follow the [Go SDK update in #264](https://github.com/larksuite/oapi-sdk-go/blob/c0b5b498/service/attendance/v1/resource.go).
+The pinned v3.12.0 catalog still allows user tokens for archive report deletion
+and requires tenant tokens to query statistics or read and update views.
+Rust requires a tenant token for deletion and accepts either token for the
+other three operations. The parity report shows all four differences, and
+the baseline test checks the routes and both token sets.
+
 Forwarding helpers are identified from their `RestRequest::new` construction,
 including method/path parameter positions and literal access-token metadata.
 Zero-argument token helpers whose entire body is a literal token vector are also

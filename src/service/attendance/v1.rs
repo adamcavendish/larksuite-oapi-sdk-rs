@@ -5,7 +5,8 @@ use crate::constants::AccessTokenType;
 use crate::error::LarkError;
 use crate::req::{FormDataField, RequestOption};
 use crate::service::common::{
-    DownloadResp, EmptyResp, PageQuery, RestRequest, validate_user_or_tenant_json,
+    DownloadResp, EmptyResp, FromV2Response, PageQuery, RestRequest, validate_path_id,
+    validate_tenant_json, validate_user_or_tenant_json,
 };
 
 // ── Domain types ──
@@ -608,7 +609,7 @@ pub struct QueryUserSettingRespData {
     pub user_settings: Vec<ResponseUserSetting>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct QueryUserStatsDataRespData {
     #[serde(default)]
@@ -616,6 +617,7 @@ pub struct QueryUserStatsDataRespData {
     #[serde(default)]
     pub invalid_user_list: Vec<String>,
 }
+redacted_debug!(QueryUserStatsDataRespData);
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -624,19 +626,21 @@ pub struct QueryUserStatsFieldRespData {
     pub user_stats_field: Option<UserStatsField>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct QueryUserStatsViewRespData {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub view: Option<UserStatsView>,
 }
+redacted_debug!(QueryUserStatsViewRespData);
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct UpdateUserStatsViewRespData {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub view: Option<UserStatsView>,
 }
+redacted_debug!(UpdateUserStatsViewRespData);
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -1401,7 +1405,7 @@ pub struct ResponseUserSetting {
     pub face_key_update_time: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct UserStatsData {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1411,6 +1415,7 @@ pub struct UserStatsData {
     #[serde(default)]
     pub datas: Vec<UserStatsDataCell>,
 }
+redacted_debug!(UserStatsData);
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -1462,7 +1467,7 @@ pub struct UserStatsField {
     pub fields: Vec<Field>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct UserStatsView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1474,6 +1479,7 @@ pub struct UserStatsView {
     #[serde(default)]
     pub items: Vec<Item>,
 }
+redacted_debug!(UserStatsView);
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -2267,10 +2273,14 @@ impl_resp_v2!(GetUserFlowResp, GetUserFlowRespData);
 impl_resp_v2!(QueryUserFlowResp, QueryUserFlowRespData);
 impl_resp_v2!(ModifyUserSettingResp, ModifyUserSettingRespData);
 impl_resp_v2!(QueryUserSettingResp, QueryUserSettingRespData);
-impl_resp_v2!(QueryUserStatsDataResp, QueryUserStatsDataRespData);
+impl_resp_v2!(QueryUserStatsDataResp, QueryUserStatsDataRespData, redacted);
 impl_resp_v2!(QueryUserStatsFieldResp, QueryUserStatsFieldRespData);
-impl_resp_v2!(QueryUserStatsViewResp, QueryUserStatsViewRespData);
-impl_resp_v2!(UpdateUserStatsViewResp, UpdateUserStatsViewRespData);
+impl_resp_v2!(QueryUserStatsViewResp, QueryUserStatsViewRespData, redacted);
+impl_resp_v2!(
+    UpdateUserStatsViewResp,
+    UpdateUserStatsViewRespData,
+    redacted
+);
 impl_resp_v2!(QueryUserTaskResp, QueryUserTaskRespData, redacted);
 impl_resp_v2!(CreateUserTaskRemedyResp, CreateUserTaskRemedyRespData);
 impl_resp_v2!(QueryUserTaskRemedyResp, QueryUserTaskRemedyRespData);
@@ -2279,7 +2289,7 @@ impl_resp_v2!(
     QueryUserAllowedRemedysUserTaskRemedyRespData
 );
 impl_resp_v2!(ProcessApprovalInfoResp, ProcessApprovalInfoRespData);
-impl_resp_v2!(DelReportArchiveRuleResp, ());
+impl_resp_v2!(DelReportArchiveRuleResp, (), redacted);
 impl_resp_v2!(ListArchiveRuleResp, ListArchiveRuleRespData);
 impl_resp_v2!(UploadFileResp, UploadFileRespData);
 impl_resp_v2!(ListUserGroupResp, ListUserGroupRespData);
@@ -2427,7 +2437,7 @@ pub struct QueryUserSettingReqBody {
     pub user_ids: Option<Vec<String>>,
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Clone, Default, Serialize)]
 pub struct QueryUserStatsDataReqBody {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub locale: Option<String>,
@@ -2446,6 +2456,7 @@ pub struct QueryUserStatsDataReqBody {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub user_id: Option<String>,
 }
+redacted_debug!(QueryUserStatsDataReqBody);
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct QueryUserStatsFieldReqBody {
@@ -2459,7 +2470,7 @@ pub struct QueryUserStatsFieldReqBody {
     pub end_date: Option<i32>,
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Clone, Default, Serialize)]
 pub struct QueryUserStatsViewReqBody {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub locale: Option<String>,
@@ -2468,12 +2479,14 @@ pub struct QueryUserStatsViewReqBody {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub user_id: Option<String>,
 }
+redacted_debug!(QueryUserStatsViewReqBody);
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Clone, Default, Serialize)]
 pub struct UpdateUserStatsViewReqBody {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub view: Option<UserStatsView>,
 }
+redacted_debug!(UpdateUserStatsViewReqBody);
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct QueryUserTaskReqBody {
@@ -2603,21 +2616,57 @@ impl<'a> ArchiveRuleResource<'a> {
         .await
     }
 
+    /// Delete archived report rows once with a tenant token, omitting `employee_type`.
+    /// Check the result before resubmitting after a timeout.
     pub async fn del_report(
         &self,
         body: &impl Serialize,
         option: &RequestOption,
     ) -> Result<DelReportArchiveRuleResp, LarkError> {
-        RestRequest::new(
+        self.delete_rows(body, None, option).await
+    }
+
+    /// Delete archived report rows once with a tenant token. Use `employee_id` or
+    /// `employee_no` for both `operator_id` and `user_ids` in the request body.
+    pub async fn del_report_with_employee_type(
+        &self,
+        body: &impl Serialize,
+        employee_type: &str,
+        option: &RequestOption,
+    ) -> Result<DelReportArchiveRuleResp, LarkError> {
+        if !matches!(employee_type, "employee_id" | "employee_no") {
+            return Err(LarkError::IllegalParam(
+                "expected employee_id or employee_no".into(),
+            ));
+        }
+        self.delete_rows(body, Some(employee_type), option).await
+    }
+
+    async fn delete_rows(
+        &self,
+        body: &impl Serialize,
+        employee_type: Option<&str>,
+        option: &RequestOption,
+    ) -> Result<DelReportArchiveRuleResp, LarkError> {
+        validate_tenant_json(self.config, option)?;
+        // A successful deletion has no payload. Accept an empty object as well as null or omission.
+        let (api_resp, code_error, data) = RestRequest::new(
             self.config,
             http::Method::POST,
             "/open-apis/attendance/v1/archive_rule/del_report",
-            vec![AccessTokenType::Tenant, AccessTokenType::User],
+            vec![AccessTokenType::Tenant],
             option,
         )
+        .without_replay()
+        .query("employee_type", employee_type)
         .json_body(body)?
-        .send_v2_response::<(), DelReportArchiveRuleResp>()
-        .await
+        .send_v2::<serde::de::IgnoredAny>()
+        .await?;
+        Ok(DelReportArchiveRuleResp::from_v2_response(
+            api_resp,
+            code_error,
+            data.map(|_| ()),
+        ))
     }
 
     pub async fn list(
@@ -3048,22 +3097,36 @@ impl<'a> UserSettingResource2<'a> {
     }
 }
 
+fn validate_employee_request(
+    config: &Config,
+    employee_type: &str,
+    option: &RequestOption,
+) -> Result<(), LarkError> {
+    validate_user_or_tenant_json(config, option)?;
+    if employee_type.trim().is_empty() {
+        return Err(LarkError::IllegalParam("employee_type is required".into()));
+    }
+    Ok(())
+}
+
 pub struct UserStatsDataResource<'a> {
     config: &'a Config,
 }
 
 impl<'a> UserStatsDataResource<'a> {
+    /// Query attendance statistics with a user or tenant token. Check `invalid_user_list` for partial results.
     pub async fn query(
         &self,
         body: &QueryUserStatsDataReqBody,
         employee_type: &str,
         option: &RequestOption,
     ) -> Result<QueryUserStatsDataResp, LarkError> {
+        validate_employee_request(self.config, employee_type, option)?;
         RestRequest::new(
             self.config,
             http::Method::POST,
             "/open-apis/attendance/v1/user_stats_datas/query",
-            vec![AccessTokenType::Tenant],
+            vec![AccessTokenType::Tenant, AccessTokenType::User],
             option,
         )
         .query("employee_type", employee_type)
@@ -3103,17 +3166,19 @@ pub struct UserStatsViewResource<'a> {
 }
 
 impl<'a> UserStatsViewResource<'a> {
+    /// Read report columns with a user or tenant token.
     pub async fn query(
         &self,
         body: &QueryUserStatsViewReqBody,
         employee_type: &str,
         option: &RequestOption,
     ) -> Result<QueryUserStatsViewResp, LarkError> {
+        validate_employee_request(self.config, employee_type, option)?;
         RestRequest::new(
             self.config,
             http::Method::POST,
             "/open-apis/attendance/v1/user_stats_views/query",
-            vec![AccessTokenType::Tenant],
+            vec![AccessTokenType::Tenant, AccessTokenType::User],
             option,
         )
         .query("employee_type", employee_type)
@@ -3122,6 +3187,7 @@ impl<'a> UserStatsViewResource<'a> {
         .await
     }
 
+    /// Update report columns with a user or tenant token. Pass the original, unencoded view ID.
     pub async fn update(
         &self,
         user_stats_view_id: &str,
@@ -3129,14 +3195,16 @@ impl<'a> UserStatsViewResource<'a> {
         employee_type: &str,
         option: &RequestOption,
     ) -> Result<UpdateUserStatsViewResp, LarkError> {
-        let path = format!("/open-apis/attendance/v1/user_stats_views/{user_stats_view_id}");
+        validate_path_id("user_stats_view_id", user_stats_view_id)?;
+        validate_employee_request(self.config, employee_type, option)?;
         RestRequest::new(
             self.config,
             http::Method::PUT,
-            path,
-            vec![AccessTokenType::Tenant],
+            "/open-apis/attendance/v1/user_stats_views/:user_stats_view_id",
+            vec![AccessTokenType::Tenant, AccessTokenType::User],
             option,
         )
+        .path_param("user_stats_view_id", user_stats_view_id)
         .query("employee_type", employee_type)
         .json_body(body)?
         .send_v2_response::<UpdateUserStatsViewRespData, UpdateUserStatsViewResp>()
@@ -3215,10 +3283,7 @@ fn task_request<'a>(
     employee_type: &str,
     option: &'a RequestOption,
 ) -> Result<RestRequest<'a>, LarkError> {
-    validate_user_or_tenant_json(config, option)?;
-    if employee_type.trim().is_empty() {
-        return Err(LarkError::IllegalParam("employee_type is required".into()));
-    }
+    validate_employee_request(config, employee_type, option)?;
     Ok(RestRequest::new(
         config,
         http::Method::POST,

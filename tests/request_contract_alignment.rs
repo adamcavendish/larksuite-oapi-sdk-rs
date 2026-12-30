@@ -1,18 +1,23 @@
 mod common;
 
+use std::sync::Mutex;
+
 use common::{
     check, http_response, http_response_with_headers, mock_server_with_binary_responses,
     mock_server_with_requests, success,
 };
 use larksuite_oapi_sdk_rs::service::acs::GetUserFaceQuery;
 use larksuite_oapi_sdk_rs::service::attendance::{
-    QueryRecordReqBody, QueryUserTaskQuery, QueryUserTaskReqBody,
+    QueryRecordReqBody, QueryUserStatsDataReqBody, QueryUserStatsViewReqBody, QueryUserTaskQuery,
+    QueryUserTaskReqBody, UpdateUserStatsViewReqBody,
 };
 use larksuite_oapi_sdk_rs::service::common::DownloadResp;
 use larksuite_oapi_sdk_rs::{
-    AccessTokenType, ApiReq, FormDataBuilder, LarkClient, LarkError, RequestOption,
+    AccessTokenType, ApiReq, FormDataBuilder, LarkClient, LarkError, ReqBody, RequestOption,
 };
 use serde_json::json;
+use tracing_subscriber::fmt::MakeWriter;
+use tracing_subscriber::fmt::writer::MakeWriterExt;
 
 fn client_for(addr: std::net::SocketAddr) -> LarkClient {
     LarkClient::builder("test_app_id", "test_secret")
@@ -241,7 +246,6 @@ async fn download_credentials_and_ids_are_checked_before_io() {
 
 #[tokio::test]
 async fn download_errors_keep_diagnostic_ids_and_redact_typed_and_raw_requests() {
-    use tracing_subscriber::fmt::MakeWriter;
     static LOGS: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(Vec::new());
     let guard = tracing::subscriber::set_default(
         tracing_subscriber::fmt()
@@ -548,4 +552,466 @@ async fn attendance_rejects_invalid_inputs_before_io_and_redacts_platform_errors
         Some(json!(body)),
     );
     server.abort();
+}
+
+const DELETE_REPORT: &str = "/open-apis/attendance/v1/archive_rule/del_report";
+
+fn report_rows() -> serde_json::Value {
+    json!({"month":"202612","operator_id":"private-manager","archive_rule_id":"private-rule","user_ids":["private-employee"]})
+}
+
+fn check_report_error(error: LarkError, code: i64) {
+    assert!(!format!("{error:?} {error}").contains("private-"));
+    let LarkError::Api(error) = error else {
+        panic!("expected platform rejection")
+    };
+    assert_eq!(error.code, code);
+    assert_eq!(error.error.unwrap().log_id.as_deref(), Some("safe-id"));
+}
+
+fn report_request() -> ApiReq {
+    let mut req = ApiReq::new(http::Method::POST, DELETE_REPORT);
+    req.supported_access_token_types = vec![AccessTokenType::Tenant];
+    req.query_params.set("employee_type", "employee_no");
+    req.body = Some(ReqBody::json(&report_rows()).unwrap());
+    req
+}
+
+#[tokio::test]
+async fn attendance_report_deletion_never_replays_across_typed_and_raw_requests() {
+    for (status, response) in [
+        (504, http_response(504, "{}")),
+        (
+            307,
+            http_response_with_headers(307, "Location: /other\r\n", ""),
+        ),
+        (
+            200,
+            http_response(200, r#"{"code":99991663,"msg":"expired"}"#),
+        ),
+    ] {
+        let (addr, server, requests) = mock_server_with_requests(vec![response]).await;
+        let api = LarkClient::builder("app", "secret")
+            .base_url(format!("http://{addr}"))
+            .max_retries(3)
+            .build()
+            .unwrap();
+        let req = report_request();
+        let typed = api
+            .attendance()
+            .archive_rule
+            .del_report(&report_rows(), &tenant())
+            .await
+            .unwrap_err();
+        let decoded = api
+            .raw_request_typed::<serde_json::Value>(&req, &tenant())
+            .await
+            .unwrap_err();
+        let raw = api.raw_request(&req, &tenant()).await;
+        server.abort();
+        let sent = requests.lock().unwrap();
+        assert_eq!(sent.len(), 3, "status {status}");
+        check(
+            &sent[0],
+            &format!("POST {DELETE_REPORT}"),
+            "tenant",
+            Some(report_rows()),
+        );
+        for request in &sent[1..] {
+            check(
+                request,
+                &format!("POST {DELETE_REPORT}?employee_type=employee_no"),
+                "tenant",
+                Some(report_rows()),
+            );
+        }
+        if status == 200 {
+            for error in [typed, decoded] {
+                assert!(matches!(error, LarkError::Api(err) if err.code == 99991663));
+            }
+            assert!(
+                String::from_utf8(raw.unwrap().raw_body)
+                    .unwrap()
+                    .contains("expired")
+            );
+        } else {
+            assert!(raw.is_err());
+        }
+    }
+}
+
+#[tokio::test]
+async fn attendance_report_stats_support_both_identities_and_encode_view_ids() {
+    let stats = success(
+        json!({"user_datas":[{"user_id":"employee","datas":[{"code":"days","value":"5"}]}],"invalid_user_list":["unavailable"]}),
+    );
+    let view = success(
+        json!({"view":{"view_id":"v/7","user_id":"manager","items":[{"code":"days","title":"Days"}]}}),
+    );
+    for (option, token) in [(user(), "user"), (tenant(), "tenant")] {
+        let (addr, server, requests) =
+            mock_server_with_requests(vec![stats.clone(), view.clone(), view.clone()]).await;
+        let api = client_for(addr);
+        let attendance = api.attendance();
+        let body = QueryUserStatsDataReqBody {
+            user_id: Some("manager".into()),
+            user_ids: Some(vec!["employee".into()]),
+            need_history: Some(false),
+            current_group_only: Some(false),
+            ..Default::default()
+        };
+        let result = attendance
+            .user_stats_data
+            .query(&body, "employee_no", &option)
+            .await
+            .unwrap()
+            .data
+            .unwrap();
+        assert_eq!(result.invalid_user_list, ["unavailable"]);
+        assert_eq!(result.user_datas[0].datas[0].value.as_deref(), Some("5"));
+        let query = QueryUserStatsViewReqBody {
+            user_id: Some("manager".into()),
+            ..Default::default()
+        };
+        let current = attendance
+            .user_stats_view
+            .query(&query, "employee_no", &option)
+            .await
+            .unwrap()
+            .data
+            .unwrap()
+            .view
+            .unwrap();
+        assert_eq!(current.items[0].title.as_deref(), Some("Days"));
+        let update = UpdateUserStatsViewReqBody {
+            view: Some(current),
+        };
+        let updated = attendance
+            .user_stats_view
+            .update("v/7?#%", &update, "employee_no", &option)
+            .await
+            .unwrap();
+        assert_eq!(
+            updated.data.unwrap().view.unwrap().view_id.as_deref(),
+            Some("v/7")
+        );
+        server.abort();
+        let sent = requests.lock().unwrap();
+        assert_eq!(sent.len(), 3);
+        check(
+            &sent[0],
+            "POST /open-apis/attendance/v1/user_stats_datas/query?employee_type=employee_no",
+            token,
+            Some(
+                json!({"user_id":"manager","user_ids":["employee"],"need_history":false,"current_group_only":false}),
+            ),
+        );
+        check(
+            &sent[1],
+            "POST /open-apis/attendance/v1/user_stats_views/query?employee_type=employee_no",
+            token,
+            Some(json!({"user_id":"manager"})),
+        );
+        check(
+            &sent[2],
+            "PUT /open-apis/attendance/v1/user_stats_views/v%2F7%3F%23%25?employee_type=employee_no",
+            token,
+            Some(
+                json!({"view":{"user_id":"manager","view_id":"v/7","items":[{"code":"days","title":"Days","child_items":[]}]}}),
+            ),
+        );
+    }
+}
+
+#[tokio::test]
+async fn attendance_report_employee_type_is_optional_and_only_in_the_url() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        http_response(200, r#"{"code":0}"#),
+        success(json!({})),
+        success(json!(null)),
+    ])
+    .await;
+    let api = client_for(addr);
+    let rules = api.attendance().archive_rule;
+    let body = report_rows();
+    assert!(rules.del_report(&body, &tenant()).await.unwrap().success());
+    for kind in ["employee_id", "employee_no"] {
+        let response = rules
+            .del_report_with_employee_type(&body, kind, &tenant())
+            .await
+            .unwrap();
+        assert!(response.success());
+    }
+    server.abort();
+    let sent = requests.lock().unwrap();
+    assert_eq!(sent.len(), 3);
+    for (request, suffix) in sent.iter().zip([
+        "",
+        "?employee_type=employee_id",
+        "?employee_type=employee_no",
+    ]) {
+        check(
+            request,
+            &format!("POST {DELETE_REPORT}{suffix}"),
+            "tenant",
+            Some(report_rows()),
+        );
+    }
+}
+
+#[tokio::test]
+async fn attendance_report_deletion_uses_managed_tenant_once_even_on_token_rejection() {
+    let token = http_response(
+        200,
+        r#"{"code":0,"tenant_access_token":"managed","expire":7200}"#,
+    );
+    let rejected = http_response_with_headers(
+        401,
+        "Content-Type: application/json\r\nX-Request-Id: safe-id\r\n",
+        r#"{"code":99991663,"msg":"private-echo"}"#,
+    );
+    let (addr, server, requests) = mock_server_with_requests(vec![token, rejected]).await;
+    let api = LarkClient::builder("report-app", "secret")
+        .base_url(format!("http://{addr}"))
+        .build()
+        .unwrap();
+    let rules = api.attendance().archive_rule;
+    for option in [
+        user(),
+        RequestOption {
+            user_access_token: Some("user".into()),
+            ..tenant()
+        },
+    ] {
+        assert!(matches!(
+            rules.del_report(&report_rows(), &option).await,
+            Err(LarkError::IllegalParam(_))
+        ));
+    }
+    assert!(requests.lock().unwrap().is_empty());
+    let error = rules
+        .del_report_with_employee_type(&report_rows(), "employee_no", &RequestOption::default())
+        .await
+        .unwrap_err();
+    server.abort();
+    check_report_error(error, 99991663);
+    let sent = requests.lock().unwrap();
+    assert_eq!(sent.len(), 2);
+    assert!(sent[0].starts_with("POST /open-apis/auth/v3/tenant_access_token/internal "));
+    check(
+        &sent[1],
+        &format!("POST {DELETE_REPORT}?employee_type=employee_no"),
+        "managed",
+        Some(report_rows()),
+    );
+}
+
+#[tokio::test]
+async fn attendance_report_rejects_invalid_identity_and_parameters_before_io() {
+    let (addr, server, requests) = mock_server_with_requests(vec![success(json!({}))]).await;
+    let api = client_for(addr);
+    let mut headers = http::HeaderMap::new();
+    headers.insert(
+        "authorization",
+        http::HeaderValue::from_static("Bearer override"),
+    );
+    let overridden = LarkClient::builder("app", "secret")
+        .base_url(format!("http://{addr}"))
+        .default_headers(headers.clone())
+        .build()
+        .unwrap();
+    for (client, option) in [
+        (&api, RequestOption::default()),
+        (
+            &api,
+            RequestOption {
+                tenant_access_token: Some(" ".into()),
+                ..Default::default()
+            },
+        ),
+        (
+            &api,
+            RequestOption {
+                user_access_token: Some(" ".into()),
+                ..Default::default()
+            },
+        ),
+        (
+            &api,
+            RequestOption {
+                file_download: true,
+                ..tenant()
+            },
+        ),
+        (
+            &api,
+            RequestOption {
+                headers: Some(headers),
+                ..tenant()
+            },
+        ),
+        (&overridden, tenant()),
+    ] {
+        let a = client.attendance();
+        for error in [
+            a.archive_rule
+                .del_report(&report_rows(), &option)
+                .await
+                .unwrap_err(),
+            a.user_stats_data
+                .query(&Default::default(), "employee_id", &option)
+                .await
+                .unwrap_err(),
+            a.user_stats_view
+                .query(&Default::default(), "employee_id", &option)
+                .await
+                .unwrap_err(),
+            a.user_stats_view
+                .update("id", &Default::default(), "employee_id", &option)
+                .await
+                .unwrap_err(),
+        ] {
+            assert!(matches!(error, LarkError::IllegalParam(_)));
+        }
+    }
+    let a = api.attendance();
+    for id in [" ", ".", ".."] {
+        assert!(matches!(
+            a.user_stats_view
+                .update(id, &Default::default(), "employee_no", &tenant())
+                .await,
+            Err(LarkError::IllegalParam(_))
+        ));
+    }
+    for kind in [" ", "unknown"] {
+        assert!(matches!(
+            a.archive_rule
+                .del_report_with_employee_type(&report_rows(), kind, &tenant())
+                .await,
+            Err(LarkError::IllegalParam(_))
+        ));
+    }
+    assert!(
+        a.user_stats_view
+            .query(&Default::default(), " ", &user())
+            .await
+            .is_err()
+    );
+    assert!(
+        a.user_stats_data
+            .query(&Default::default(), " ", &tenant())
+            .await
+            .is_err()
+    );
+    assert!(
+        a.user_stats_view
+            .update("view", &Default::default(), " ", &user())
+            .await
+            .is_err()
+    );
+    assert!(requests.lock().unwrap().is_empty());
+    server.abort();
+}
+
+#[tokio::test]
+async fn attendance_report_diagnostics_preserve_codes_and_ids_without_employee_data() {
+    static LOGS: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+    let test_thread = std::thread::current().id();
+    tracing::subscriber::set_global_default(
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(
+                (|| LOGS.make_writer())
+                    .with_filter(move |_| std::thread::current().id() == test_thread),
+            )
+            .finish(),
+    )
+    .unwrap();
+    let rejected = http_response_with_headers(
+        403,
+        "Content-Type: application/json\r\nX-Request-Id: safe-id\r\n",
+        r#"{"code":123,"msg":"private-echo","data":"private-data"}"#,
+    );
+    let mut responses = vec![rejected; 8];
+    responses.push(success(json!({"view":{"user_id":"private-manager"}})));
+    responses.push(http_response(200, r#"{"code":456,"msg":"neighbor"}"#));
+    let (addr, server, _) = mock_server_with_requests(responses).await;
+    let api = LarkClient::builder("app", "secret")
+        .base_url(format!("http://{addr}"))
+        .log_req_at_debug()
+        .build()
+        .unwrap();
+    let a = api.attendance();
+    let data = QueryUserStatsDataReqBody {
+        user_id: Some("private-manager".into()),
+        ..Default::default()
+    };
+    let view = QueryUserStatsViewReqBody {
+        user_id: Some("private-manager".into()),
+        ..Default::default()
+    };
+    let mut errors = vec![
+        a.archive_rule
+            .del_report(&report_rows(), &tenant())
+            .await
+            .unwrap_err(),
+        a.user_stats_data
+            .query(&data, "employee_id", &user())
+            .await
+            .unwrap_err(),
+        a.user_stats_view
+            .query(&view, "employee_id", &user())
+            .await
+            .unwrap_err(),
+        a.user_stats_view
+            .update(
+                "private-view",
+                &Default::default(),
+                "employee_no",
+                &tenant(),
+            )
+            .await
+            .unwrap_err(),
+    ];
+    for (method, path) in [
+        (http::Method::POST, "archive_rule/del_report"),
+        (http::Method::POST, "user_stats_datas/query"),
+        (http::Method::POST, "user_stats_views/query"),
+        (http::Method::PUT, "user_stats_views/private-view"),
+    ] {
+        let mut req = report_request();
+        req.http_method = method;
+        req.api_path = format!("/gateway/extra/../open-apis/attendance/v1/ignored/%2e%2e/{path}");
+        errors.push(
+            api.raw_request_typed::<serde_json::Value>(&req, &tenant())
+                .await
+                .unwrap_err(),
+        );
+    }
+    for err in errors {
+        check_report_error(err, 123);
+    }
+    let response = a
+        .user_stats_view
+        .query(&view, "employee_no", &tenant())
+        .await
+        .unwrap();
+    assert!(!format!("{response:?} {view:?} {data:?}").contains("private-"));
+    assert_eq!(
+        response.data.unwrap().view.unwrap().user_id.as_deref(),
+        Some("private-manager")
+    );
+    let mut req = report_request();
+    req.api_path.push_str("/other");
+    req.body = None;
+    let error = api
+        .raw_request_typed::<serde_json::Value>(&req, &tenant())
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("neighbor"));
+    server.abort();
+    let logs = String::from_utf8(LOGS.lock().unwrap().clone()).unwrap();
+    assert!(logs.contains("attendance/v1/user_stats_views/:user_stats_view_id"));
+    assert!(!logs.contains("private-"), "{logs}");
 }
