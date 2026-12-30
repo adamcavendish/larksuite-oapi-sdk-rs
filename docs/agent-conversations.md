@@ -2,10 +2,11 @@
 
 Use `client.agent()` with an explicit user access token. The app must have
 Agent enabled and the user must have access. These methods follow the
-[Go v3.16.0 resources](https://github.com/larksuite/oapi-sdk-go/blob/v3.16.0/service/agent/v1/resource.go)
-and [conversation example](https://github.com/larksuite/oapi-sdk-go/tree/v3.16.0/sample/agent).
+[Go Agent v1 resources](https://github.com/larksuite/oapi-sdk-go/blob/c0b5b49832e017650d922c8f6f36313bbba2885c/service/agent/v1/resource.go)
+and [conversation example](https://github.com/larksuite/oapi-sdk-go/tree/c0b5b49832e017650d922c8f6f36313bbba2885c/sample/agent),
+including the [multipart filename fix](https://github.com/larksuite/oapi-sdk-go/commit/b6a41e150fd5ad80853ec13340564f4f21af3c2b).
 
-The [Go conversation example](https://github.com/larksuite/oapi-sdk-go/blob/v3.16.0/sample/agent/README.md)
+The [Go conversation example](https://github.com/larksuite/oapi-sdk-go/blob/c0b5b49832e017650d922c8f6f36313bbba2885c/sample/agent/README.md)
 lists the following scopes for its workflow. For the additional
 [history](#find-a-session-and-read-its-history) and
 [session management](#rename-or-archive-a-session) methods, check the
@@ -13,6 +14,7 @@ permissions for each endpoint in the Open Platform console.
 
 | Method | Scope | Result |
 | --- | --- | --- |
+| `file.create` | `doubao:file:write` | File URI for a message content block |
 | `session.create` | `doubao:session:write` | Session ID and any accepted initial queries |
 | `session_event.create` | `doubao:session.event:write` | User query or interrupted assistant snapshot |
 | `session_event.stream` | `doubao:session.event:read` | One live server-sent event (SSE) stream |
@@ -73,6 +75,46 @@ To submit the first turn during creation, use
 `create.initial_events(vec![Event::text("Hello")])` and take the user query
 from the creation response's `messages`. Omit the separate submission.
 An empty initial batch creates an empty session.
+
+## Upload a file and send it in a message
+
+Provide nonempty bytes and a bare filename with an extension matching the
+contents. PNG, JPG, JPEG, WebP and GIF files can be up to 20 MiB. Other files
+can be up to 100 MiB. The SDK checks the effective extension for these limits.
+The service determines the content type and permitted extensions.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::{LarkClient, RequestOption};
+use larksuite_oapi_sdk_rs::service::agent::{CreateFileReqBody, CreateSessionEventReqBody, Event};
+
+# async fn attach(client: &LarkClient, option: &RequestOption, session_id: &str) -> Result<(), Box<dyn std::error::Error>> {
+let agent = client.agent();
+let upload = CreateFileReqBody::new(
+    uuid::Uuid::new_v4().to_string(), "report.txt", b"April sales increased.".to_vec(),
+).filename("April report.txt");
+let uri = agent.file.create(upload, option).await?
+    .data.and_then(|file| file.uri).ok_or("missing file URI")?;
+
+let message = Event::Message {
+    contents: vec![
+        serde_json::json!({"type":"text","text":"Summarize this report."}).into(),
+        serde_json::json!({"type":"file","uri":uri}).into(),
+    ],
+};
+let batch = CreateSessionEventReqBody::new(uuid::Uuid::new_v4().to_string(), vec![message]);
+agent.session_event.create(session_id, &batch, option).await?;
+# Ok(())
+# }
+```
+
+The optional `filename` form field overrides the name for the service while
+preserving the original name on the binary part. Omit the setter to leave
+out the field. Passing `""` sends an empty field. Use the returned URI unchanged
+as a private file reference. Agent does not support downloading the file.
+
+Uploads are sent once, including through `raw_request` and `raw_request_typed`.
+If you retry an upload after an uncertain outcome, reconstruct the request with
+the same UUID, names and bytes. Use a separate UUID for the message.
 
 ## Resume a stream
 

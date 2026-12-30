@@ -6,11 +6,11 @@ use std::time::Duration;
 use base64::Engine;
 use larksuite_oapi_sdk_rs::dpop::{DPoPBinding, DPoPKey};
 use larksuite_oapi_sdk_rs::service::agent::{
-    AgentFailure, CreateSessionEventReqBody, CreateSessionReqBody, Event, HistoryOrder,
-    HistoryQuery, MessageStatus, StreamOptions,
+    AgentFailure, CreateFileReqBody, CreateSessionEventReqBody, CreateSessionReqBody, Event,
+    HistoryOrder, HistoryQuery, MessageStatus, StreamOptions,
 };
 use larksuite_oapi_sdk_rs::{
-    AccessTokenType, ApiReq, LarkClient, LarkError, ReqBody, RequestOption,
+    AccessTokenType, ApiReq, FormDataBuilder, LarkClient, LarkError, ReqBody, RequestOption,
 };
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
@@ -20,7 +20,7 @@ use tracing_subscriber::fmt::writer::MakeWriterExt;
 
 use common::{
     check, http_response, http_response_with_headers, mock_server_with_gated_chunked_body,
-    mock_server_with_requests, success,
+    mock_server_with_requests, read_request_parts, success,
 };
 
 const SSE: &str = "Content-Type: text/event-stream; charset=utf-8\r\n";
@@ -38,6 +38,95 @@ fn user() -> RequestOption {
     RequestOption {
         user_access_token: Some("user".into()),
         ..Default::default()
+    }
+}
+
+fn upload() -> CreateFileReqBody {
+    CreateFileReqBody::new("private-key", "private.txt", b"private-content".to_vec())
+}
+
+fn raw_upload() -> ApiReq {
+    let mut req = ApiReq::new(
+        http::Method::POST,
+        "/gateway/open-apis/agent/v1/extra/%2e%2e/files",
+    );
+    req.supported_access_token_types = vec![AccessTokenType::User];
+    req.body = Some(
+        FormDataBuilder::new()
+            .field("uuid", "private-key")
+            .file(
+                "file",
+                "private.txt",
+                b"private-content".to_vec(),
+                None::<String>,
+            )
+            .into_body(),
+    );
+    req
+}
+
+#[tokio::test]
+async fn file_upload_preserves_bytes_and_independent_filename_fields() {
+    let data = b"\x00\xff\r\n";
+    for (part, name) in [
+        ("original.txt", None),
+        ("original.txt", Some("")),
+        ("original.txt", Some("报告.txt")),
+        ("unknown-file", Some("report.txt")),
+    ] {
+        let mut upload = CreateFileReqBody::new("private-key", part, data.to_vec());
+        if let Some(name) = name {
+            upload = upload.filename(name);
+        }
+        assert!(!format!("{upload:?}").contains("private"));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api = client(listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let request = read_request_parts(&mut BufReader::new(&mut stream))
+                .await
+                .unwrap();
+            stream.write_all(success(json!({
+                "uri":"private-uri/a+b%20", "filename":"private.txt", "content_type":"text/plain",
+                "category":"future", "size":4, "sha256":"private-hash", "created_at":"2026-12-30T10:00:00Z"
+            })).as_bytes()).await.unwrap();
+            request
+        });
+        let response = api.agent().file.create(upload, &user()).await.unwrap();
+        let (headers, body) = server.await.unwrap();
+        assert!(!format!("{response:?}").contains("private"));
+        let file = response.data.unwrap();
+        assert!(!format!("{file:?}").contains("private"));
+        assert_eq!(file.uri.as_deref(), Some("private-uri/a+b%20"));
+        assert_eq!(file.filename.as_deref(), Some("private.txt"));
+        assert_eq!(file.content_type.as_deref(), Some("text/plain"));
+        assert_eq!(file.category.as_deref(), Some("future"));
+        assert_eq!(file.size, Some(4));
+        assert_eq!(file.sha256.as_deref(), Some("private-hash"));
+        assert_eq!(file.created_at.as_deref(), Some("2026-12-30T10:00:00Z"));
+        assert!(headers.starts_with("POST /open-apis/agent/v1/files HTTP/1.1\r\n"));
+        assert!(headers.contains("authorization: Bearer user\r\n"));
+        let boundary = headers
+            .lines()
+            .find_map(|line| line.strip_prefix("content-type: multipart/form-data; boundary="))
+            .unwrap()
+            .trim_matches('"');
+        let text = String::from_utf8_lossy(&body);
+        assert_eq!(
+            text.matches(&format!("--{boundary}")).count(),
+            3 + usize::from(name.is_some())
+        );
+        assert!(text.contains("name=\"uuid\"\r\n\r\nprivate-key\r\n"));
+        if let Some(name) = name {
+            assert!(text.contains(&format!("name=\"filename\"\r\n\r\n{name}\r\n")));
+        } else {
+            assert!(!text.contains("name=\"filename\""));
+        }
+        assert!(text.contains(&format!("name=\"file\"; filename=\"{part}\"")));
+        let mut ending = b"\r\n\r\n".to_vec();
+        ending.extend_from_slice(data);
+        ending.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+        assert!(body.ends_with(&ending));
     }
 }
 
@@ -419,6 +508,7 @@ async fn invalid_credentials_inputs_and_cursor_never_reach_the_network() {
         let agent = client.agent();
         let query = HistoryQuery::new();
         for error in [
+            agent.file.create(upload(), &option).await.unwrap_err(),
             agent.session.list(&query, &option).await.unwrap_err(),
             agent.session.get("s", &option).await.unwrap_err(),
             agent
@@ -456,6 +546,21 @@ async fn invalid_credentials_inputs_and_cursor_never_reach_the_network() {
         ));
     }
     let agent = api.agent();
+    for body in [
+        CreateFileReqBody::new(" ", "a.txt", vec![1]),
+        CreateFileReqBody::new("key", "a.txt", vec![]),
+        CreateFileReqBody::new("key", "../private.txt", vec![1]).filename("a.txt"),
+        CreateFileReqBody::new("key", "private\".txt", vec![1]),
+        CreateFileReqBody::new("key", "private\r\n.txt", vec![1]),
+        CreateFileReqBody::new("key", "private", vec![1]),
+        upload().filename("private\\a.txt"),
+        upload().filename("private\0.txt"),
+        upload().filename("private."),
+    ] {
+        let error = agent.file.create(body, &user()).await.unwrap_err();
+        assert!(matches!(error, LarkError::IllegalParam(_)));
+        assert!(!format!("{error:?}").contains("private"));
+    }
     assert!(
         agent
             .session
@@ -579,6 +684,7 @@ async fn writes_and_stream_opens_never_replay() {
         let session = CreateSessionReqBody::new("first");
         let send = CreateSessionEventReqBody::new("second", vec![Event::text("hi")]);
         for error in [
+            agent.file.create(upload(), &user()).await.unwrap_err(),
             agent.session.create(&session, &user()).await.unwrap_err(),
             agent.session.modify("s", "new", &user()).await.unwrap_err(),
             agent.session.delete("s", &user()).await.unwrap_err(),
@@ -598,7 +704,7 @@ async fn writes_and_stream_opens_never_replay() {
             }
             assert!(!format!("{error:?} {error}").contains("private"));
         }
-        assert_eq!(requests.lock().unwrap().len(), 5);
+        assert_eq!(requests.lock().unwrap().len(), 6);
         server.abort();
     }
 }
@@ -630,7 +736,7 @@ async fn diagnostics_omit_typed_and_raw_conversations_and_keep_platform_ids() {
         (http::Method::PATCH, "/private-session"),
         (http::Method::DELETE, "/private-session"),
     ];
-    let mut replies = vec![denied; 5 + 2 * history_routes.len()];
+    let mut replies = vec![denied; 7 + 2 * history_routes.len()];
     replies.push(success(
         json!({"message":{"id":"private-id","items":"private-invalid"}}),
     ));
@@ -644,6 +750,10 @@ async fn diagnostics_omit_typed_and_raw_conversations_and_keep_platform_ids() {
     let query = HistoryQuery::new().page_token("private-cursor");
     assert!(!format!("{query:?}").contains("private"));
     let mut errors = vec![
+        agent.file.create(upload(), &user()).await.unwrap_err(),
+        api.raw_request_typed::<serde_json::Value>(&raw_upload(), &user())
+            .await
+            .unwrap_err(),
         agent.session.list(&query, &user()).await.unwrap_err(),
         agent
             .session
@@ -779,7 +889,7 @@ async fn stream_uses_the_resolved_target_for_a_bound_user_token() {
 }
 
 #[tokio::test]
-async fn raw_session_changes_never_replay() {
+async fn raw_agent_writes_never_replay() {
     for response in [
         http_response(504, "{}"),
         http_response_with_headers(307, "Location: /redirect\r\n", ""),
@@ -788,11 +898,12 @@ async fn raw_session_changes_never_replay() {
         let token_rejected = response.contains("99991663");
         let (addr, server, requests) = mock_server_with_requests(vec![response]).await;
         let api = client(addr);
-        for method in [http::Method::PATCH, http::Method::DELETE] {
-            let mut req = ApiReq::new(
-                method,
-                "/gateway/open-apis/agent/v1/sessions/extra/%2e%2e/s",
-            );
+        let path = "/gateway/open-apis/agent/v1/sessions/extra/%2e%2e/s";
+        for mut req in [
+            ApiReq::new(http::Method::PATCH, path),
+            ApiReq::new(http::Method::DELETE, path),
+            raw_upload(),
+        ] {
             req.supported_access_token_types = vec![AccessTokenType::User];
             if req.http_method == http::Method::PATCH {
                 req.body = Some(ReqBody::json(&json!({"name":"new"})).unwrap());
@@ -816,8 +927,12 @@ async fn raw_session_changes_never_replay() {
         }
         server.abort();
         let sent = requests.lock().unwrap();
-        assert_eq!(sent.len(), 4);
-        for (i, request) in sent.iter().enumerate() {
+        assert_eq!(sent.len(), 6);
+        for request in &sent[4..] {
+            assert!(request.starts_with("POST /gateway/open-apis/agent/v1/extra/%2e%2e/files "));
+            assert!(request.contains("private-content"));
+        }
+        for (i, request) in sent[..4].iter().enumerate() {
             let (method, body) = if i < 2 {
                 ("PATCH", Some(json!({"name":"new"})))
             } else {
