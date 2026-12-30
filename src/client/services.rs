@@ -21,6 +21,7 @@ impl LarkClient {
     service_accessor!(auth, auth, v3, V3);
     service_accessor!(authen, authen, v1, V1);
     service_accessor!(bitable, bitable, v1, V1);
+    service_accessor!(bot_v3, bot, v3, V3);
     service_accessor!(bot_v4, bot, v4, V4);
     service_accessor!(calendar, calendar, v4, V4);
     service_accessor!(contact, contact, v3, V3);

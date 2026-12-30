@@ -1,3 +1,6 @@
+use std::sync::{Arc, Mutex};
+
+use larksuite_oapi_sdk_rs::event::{EventDispatcher, EventReq};
 use larksuite_oapi_sdk_rs::events::application::{
     P2ApplicationAppVersionAuditV6, P2ApplicationAppVersionPublishApplyV6, P2ApplicationBotMenuV6,
     P2ApplicationCreatedV6, P2ApplicationFeedbackCreatedV6, P2ApplicationFeedbackUpdatedV6,
@@ -236,4 +239,54 @@ fn application_event_structs_accept_empty_and_null_payloads() {
         .unwrap();
     assert!(publish.operator_id.is_none());
     assert!(publish.online_version.is_none());
+}
+
+#[tokio::test]
+async fn bot_menu_clicks_accept_decimal_strings_without_changing_numeric_timestamp_units() {
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let captured = received.clone();
+    let dispatcher = EventDispatcher::new("", "").on_p2_application_bot_menu_v6(move |event| {
+        let captured = captured.clone();
+        async move {
+            assert_eq!(event.event_key.as_deref(), Some("start_eval"));
+            assert_eq!(
+                event.operator.as_ref().unwrap().open_id(),
+                Some("ou_operator")
+            );
+            captured.lock().unwrap().push(event.timestamp);
+            Ok(())
+        }
+    });
+    for (id, timestamp) in [
+        ("string", serde_json::json!("1776409469001")),
+        ("number", serde_json::json!(1694592375)),
+        ("null", serde_json::Value::Null),
+    ] {
+        let body = serde_json::json!({
+            "schema":"2.0",
+            "header":{"event_id":id,"event_type":"application.bot.menu_v6"},
+            "event":{"event_key":"start_eval","timestamp":timestamp,"operator":{"operator_id":{"open_id":"ou_operator"}}}
+        });
+        let response = dispatcher
+            .handle(EventReq {
+                headers: Default::default(),
+                body: serde_json::to_vec(&body).unwrap(),
+                request_uri: "/events".into(),
+            })
+            .await;
+        assert_eq!(response.status_code, 200);
+    }
+    assert_eq!(
+        *received.lock().unwrap(),
+        [Some(1_776_409_469_001), Some(1_694_592_375), None]
+    );
+    for invalid in ["private-invalid", "9223372036854775808"] {
+        let err = serde_json::from_value::<P2ApplicationBotMenuV6>(
+            serde_json::json!({"timestamp":invalid}),
+        )
+        .unwrap_err();
+        assert!(!err.to_string().contains(invalid));
+    }
+    let empty: P2ApplicationBotMenuV6 = serde_json::from_value(serde_json::json!({})).unwrap();
+    assert_eq!(empty.timestamp, None);
 }

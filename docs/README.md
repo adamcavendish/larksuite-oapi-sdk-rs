@@ -41,6 +41,8 @@ examples, features, and coverage.
   to search by keyword, open IDs and contact filters with a user token.
 - [Personal profiles](../src/service/contact/v3/profiles.rs) shows how to
   request personal statuses and signatures with a user token.
+- [Per-user bot menus](bot-menus.md) covers menu actions, nested items,
+  user ID types and click events.
 - [IM chats and feed groups](im-chat-and-feed-groups.md) covers group and message
   searches, batch reads, attachment downloads, bot and folder lookups,
   personal flags, feed shortcuts, chat preferences, group rules, and membership changes.
