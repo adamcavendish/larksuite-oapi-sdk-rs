@@ -777,6 +777,40 @@ fn host_change() -> SetHostMeetingReqBody {
 }
 
 #[tokio::test]
+async fn participant_removal_accepts_a_user_token_with_or_without_results() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({})),
+        success(json!({"kickout_results":[{"id":"a","result":0}]})),
+    ])
+    .await;
+    let client = client_for(addr);
+    let meeting = client.vc().meeting;
+    meeting
+        .kickout("m", removal(), None, &user())
+        .await
+        .unwrap();
+    let response = meeting
+        .kickout_with_results("m", removal(), None, &user())
+        .await
+        .unwrap();
+    assert_eq!(
+        response.data.unwrap().kickout_results.unwrap()[0].result,
+        Some(0)
+    );
+    server.abort();
+    let sent = requests.lock().unwrap();
+    assert_eq!(sent.len(), 2);
+    for req in sent.iter() {
+        check(
+            req,
+            "POST /open-apis/vc/v1/meetings/m/kickout",
+            "user",
+            Some(json!({"kickout_users":[{"id":"a","user_type":1},{"id":"b","user_type":1}]})),
+        );
+    }
+}
+
+#[tokio::test]
 async fn meeting_operations_keep_individual_results_in_server_order() {
     let (addr, server, requests) = mock_server_with_requests(vec![
         success(json!({"invite_results": [
@@ -1130,7 +1164,15 @@ async fn meeting_operations_validate_users_and_credentials_before_io() {
     ));
     assert!(matches!(
         managed_meeting
-            .kickout_with_results("m", removal(), None, &user)
+            .kickout_with_results(
+                "m",
+                removal(),
+                None,
+                &RequestOption {
+                    user_access_token: Some(" ".into()),
+                    ..Default::default()
+                }
+            )
             .await,
         Err(LarkError::IllegalParam(_))
     ));

@@ -265,6 +265,7 @@ func TestCurrentParityBaselineHasNoUnresolvedContracts(t *testing.T) {
 		"GET /open-apis/compensation/v1/indicators":             {tenant, both},
 		"GET /open-apis/compensation/v1/items":                  {tenant, both},
 		"GET /open-apis/compensation/v1/plans":                  {tenant, both},
+		"POST /open-apis/vc/v1/meetings/{}/kickout":             {tenant, both},
 		"POST /open-apis/attendance/v1/archive_rule/del_report": {both, tenant},
 		"POST /open-apis/attendance/v1/user_stats_datas/query":  {tenant, both},
 		"POST /open-apis/attendance/v1/user_stats_views/query":  {tenant, both},

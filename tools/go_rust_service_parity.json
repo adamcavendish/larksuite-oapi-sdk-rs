@@ -5,9 +5,9 @@
     "go_contracts": 1643,
     "rust_direct_contracts": 1989,
     "go_compatibility_bridge_contracts": 195,
-    "typed_matches": 1532,
+    "typed_matches": 1531,
     "bridge_matches": 100,
-    "metadata_mismatches": 10,
+    "metadata_mismatches": 11,
     "missing_contracts": 0,
     "intentional_omissions": 1,
     "unparsed_rust_requests": 0
@@ -256,6 +256,34 @@
           "line": 743,
           "method": "POST",
           "path": "/open-apis/corehr/v2/probation/search",
+          "token_types": [
+            "Tenant",
+            "User"
+          ],
+          "file_upload": false
+        }
+      ],
+      "bridge": null
+    },
+    {
+      "contract": {
+        "resource_file": "service/vc/v1/resource.go",
+        "receiver": "meeting",
+        "operation": "Kickout",
+        "method": "POST",
+        "path": "/open-apis/vc/v1/meetings/:meeting_id/kickout",
+        "token_types": [
+          "Tenant"
+        ],
+        "file_upload": false
+      },
+      "rust": [
+        {
+          "source_file": "src/service/vc/v1/meeting_operations.rs",
+          "function": "kickout_request",
+          "line": 225,
+          "method": "POST",
+          "path": "/open-apis/vc/v1/meetings/{}/kickout",
           "token_types": [
             "Tenant",
             "User"

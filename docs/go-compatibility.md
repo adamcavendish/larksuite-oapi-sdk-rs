@@ -107,6 +107,10 @@ Both typed list methods use the current contract. The generated v3.12.0
 bridge retains the older user-only list contract. The pinned catalog
 predates source export and analytics queries.
 
+Both VC meeting removal methods allow a user or tenant token, matching the
+[updated kickout contract](https://github.com/larksuite/oapi-sdk-go/blob/c0b5b498/service/vc/v1/resource.go#L581).
+The pinned catalog lists only tenant tokens for this operation.
+
 Forwarding helpers are identified from their `RestRequest::new` construction,
 including method/path parameter positions and literal access-token metadata.
 Zero-argument token helpers whose entire body is a literal token vector are also
