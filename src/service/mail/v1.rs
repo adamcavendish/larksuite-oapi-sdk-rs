@@ -10,10 +10,13 @@ use crate::service::common::{
 
 mod attachments;
 mod drafts;
+mod labels;
 mod message_actions;
 mod messages;
 mod search;
+mod senders;
 mod sent_messages;
+mod settings;
 
 pub use attachments::{
     DownloadUrlUserMailboxTemplateAttachmentResp, DownloadUrlUserMailboxTemplateAttachmentRespData,
@@ -24,6 +27,10 @@ pub use drafts::{
     MailDraftActionResp, MailDraftData, MailDraftFormat, MailDraftPages, MailDraftResp,
     MailDraftSendOutcome, MailDraftSendTime, SendUserMailboxDraftResp,
     SendUserMailboxDraftRespData, UserMailboxDraftResource,
+};
+pub use labels::{
+    GetUserMailboxLabelResp, GetUserMailboxLabelRespData, Label, ListUserMailboxLabelResp,
+    ListUserMailboxLabelRespData, UserMailboxLabelResource,
 };
 pub use message_actions::{MailMessageActionResp, MailMessageChanges};
 pub use messages::{
@@ -36,11 +43,36 @@ pub use search::{
     MailSearchItem, MailSearchMeta, MailSearchPages, SearchUserMailboxQuery, SearchUserMailboxResp,
     SearchUserMailboxRespData,
 };
+pub use senders::{
+    ListUserSenderIterator, ListUserSenderResp, ListUserSenderRespData, MailSenderBatchData,
+    MailSenderBatchResp, UserMailboxSenderResource, UserSenderFailedItem, UserSenderItem,
+    UserSenderRecord,
+};
 pub use sent_messages::{
     GetRecallDetailUserMailboxSentMessageResp, GetRecallDetailUserMailboxSentMessageRespData,
     MailRecallOutcome, RecallDetailItem, RecallUserMailboxSentMessageResp,
     RecallUserMailboxSentMessageRespData, UserMailboxSentMessageResource,
 };
+
+pub use settings::{
+    MailAutoReplyData, MailAutoReplyImageData, MailAutoReplyImageResp, MailAutoReplyResp,
+    MailAutoReplyUpdate, UserMailboxAutoReplyImage, UserMailboxSettingResource,
+};
+
+fn personal_mail_request<'a>(
+    config: &'a Config,
+    method: http::Method,
+    path: &'static str,
+    mailbox: &str,
+    option: &'a RequestOption,
+) -> Result<RestRequest<'a>, LarkError> {
+    validate_user_json(config, option)?;
+    validate_path_id("user_mailbox_id", mailbox)?;
+    Ok(
+        RestRequest::new(config, method, path, vec![AccessTokenType::User], option)
+            .path_param("user_mailbox_id", mailbox),
+    )
+}
 
 // Mail actions can return an empty object, null or no data field.
 // Decode the platform envelope before discarding the action payload.
@@ -2630,6 +2662,20 @@ pub struct UserMailboxMessageAttachmentResource<'a> {
 
 // ── UserMailboxFolder resource ──
 
+/// Folder metadata returned by a lookup.
+#[derive(Clone, Deserialize)]
+#[non_exhaustive]
+pub struct GetUserMailboxFolderRespData {
+    /// Folder hierarchy, type and unread counts.
+    pub folder: Option<ResponseFolder>,
+}
+redacted_debug!(GetUserMailboxFolderRespData);
+impl_resp_v2!(
+    GetUserMailboxFolderResp,
+    GetUserMailboxFolderRespData,
+    redacted
+);
+
 /// Manage folders with a user or tenant token. Pass the original mailbox
 /// address or use `me` with a user token. The SDK encodes each ID once.
 pub struct UserMailboxFolderResource<'a> {
@@ -2637,6 +2683,29 @@ pub struct UserMailboxFolderResource<'a> {
 }
 
 impl UserMailboxFolderResource<'_> {
+    /// Read a folder by its original ID with `mail:user_mailbox.folder:read` or
+    /// `mail:user_mailbox.folder:write`. Only users can select `me`. Standard GET retries apply.
+    pub async fn get(
+        &self,
+        mailbox: &str,
+        folder_id: &str,
+        option: &RequestOption,
+    ) -> Result<GetUserMailboxFolderResp, LarkError> {
+        messages::validate_mailbox(self.config, mailbox, option)?;
+        validate_path_id("folder_id", folder_id)?;
+        RestRequest::new(
+            self.config,
+            http::Method::GET,
+            "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/folders/:folder_id",
+            vec![AccessTokenType::Tenant, AccessTokenType::User],
+            option,
+        )
+        .path_param("user_mailbox_id", mailbox)
+        .path_param("folder_id", folder_id)
+        .send_v2_response::<GetUserMailboxFolderRespData, GetUserMailboxFolderResp>()
+        .await
+    }
+
     /// Create a folder with `mail:user_mailbox.folder:write`. Sends once without
     /// retries or redirects. Check the mailbox before resubmitting after a timeout.
     pub async fn create(
@@ -3497,6 +3566,10 @@ pub struct V1<'a> {
     pub user: UserResource<'a>,
     pub user_mailbox: UserMailboxResource<'a>,
     pub user_mailbox_alias: UserMailboxAliasResource<'a>,
+    /// Manage the signed-in user's allowed senders.
+    pub user_mailbox_allow_sender: UserMailboxSenderResource<'a>,
+    /// Manage the signed-in user's blocked senders.
+    pub user_mailbox_blocked_sender: UserMailboxSenderResource<'a>,
     /// Manage and submit personal drafts with a user token.
     pub user_mailbox_draft: UserMailboxDraftResource<'a>,
     pub user_mailbox_event: UserMailboxEventResource<'a>,
@@ -3508,6 +3581,10 @@ pub struct V1<'a> {
     /// Retrieve attachment links for a personal mail template.
     pub user_mailbox_template_attachment: UserMailboxTemplateAttachmentResource<'a>,
     pub user_mailbox_folder: UserMailboxFolderResource<'a>,
+    /// List labels and inspect individual unread counts.
+    pub user_mailbox_label: UserMailboxLabelResource<'a>,
+    /// Inspect and update personal automatic replies.
+    pub user_mailbox_setting: UserMailboxSettingResource<'a>,
     pub user_mailbox_mail_contact: UserMailboxMailContactResource<'a>,
     pub user_mailbox_rule: UserMailboxRuleResource<'a>,
 }
@@ -3526,6 +3603,8 @@ impl<'a> V1<'a> {
             user: UserResource { config },
             user_mailbox: UserMailboxResource { config },
             user_mailbox_alias: UserMailboxAliasResource { config },
+            user_mailbox_allow_sender: UserMailboxSenderResource::allowed(config),
+            user_mailbox_blocked_sender: UserMailboxSenderResource::blocked(config),
             user_mailbox_draft: UserMailboxDraftResource { config },
             user_mailbox_event: UserMailboxEventResource { config },
             user_mailbox_message: UserMailboxMessageResource { config },
@@ -3534,6 +3613,8 @@ impl<'a> V1<'a> {
             user_mailbox_message_attachment: UserMailboxMessageAttachmentResource { config },
             user_mailbox_template_attachment: UserMailboxTemplateAttachmentResource { config },
             user_mailbox_folder: UserMailboxFolderResource { config },
+            user_mailbox_label: UserMailboxLabelResource { config },
+            user_mailbox_setting: UserMailboxSettingResource { config },
             user_mailbox_mail_contact: UserMailboxMailContactResource { config },
             user_mailbox_rule: UserMailboxRuleResource { config },
         }

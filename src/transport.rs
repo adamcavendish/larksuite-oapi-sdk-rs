@@ -51,7 +51,9 @@ impl RequestPolicy {
             | (&http::Method::POST, Some(SensitiveResource::MailWrite(_)))
             | (
                 &http::Method::PUT,
-                Some(SensitiveResource::MailWrite(diagnostics::MAIL_MESSAGE_MODIFY)),
+                Some(SensitiveResource::MailWrite(
+                    diagnostics::MAIL_MESSAGE_MODIFY | diagnostics::MAIL_AUTO_REPLY,
+                )),
             ) => ReplayPolicy::Never,
             _ => ReplayPolicy::Standard,
         };

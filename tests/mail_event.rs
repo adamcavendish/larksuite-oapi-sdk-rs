@@ -8,10 +8,10 @@ use larksuite_oapi_sdk_rs::service::go_compatibility::GoCompatibilityEndpoint;
 use larksuite_oapi_sdk_rs::service::mail::{
     BatchGetUserMailboxMessageReqBody, BatchModifyUserMailboxThreadReqBody,
     BatchTrashUserMailboxThreadReqBody, Folder, GetUserMailboxMessageQuery,
-    ListUserMailboxMessageQuery, MailAttachmentDownloadFailure, MailBodyDecodeFailure,
-    MailDraftFormat, MailDraftSendOutcome, MailDraftSendTime, MailMessageChanges,
-    MailMessageFormat, MailRecallOutcome, Message, SearchUserMailboxQuery,
-    SendUserMailboxMessageReqBody,
+    ListUserMailboxMessageQuery, MailAttachmentDownloadFailure, MailAutoReplyUpdate,
+    MailBodyDecodeFailure, MailDraftFormat, MailDraftSendOutcome, MailDraftSendTime,
+    MailMessageChanges, MailMessageFormat, MailRecallOutcome, Message, SearchUserMailboxQuery,
+    SendUserMailboxMessageReqBody, UserSenderItem,
 };
 use larksuite_oapi_sdk_rs::{
     AccessTokenType, ApiReq, LarkClient, LarkError, ReqBody, RequestOption,
@@ -519,8 +519,20 @@ async fn reject_mail_operations(client: &LarkClient, mailbox: &str, option: &Req
     let mail = client.mail();
     let messages = mail.user_mailbox_message;
     let folders = mail.user_mailbox_folder;
+    for err in personal_mail_errors(client, mailbox, option).await {
+        assert!(matches!(err, LarkError::IllegalParam(_)));
+    }
     let folder = Folder::default();
     for err in [
+        folders.get(mailbox, "id", option).await.unwrap_err(),
+        mail.user_mailbox_label
+            .get(mailbox, "id", option)
+            .await
+            .unwrap_err(),
+        mail.user_mailbox_label
+            .list(mailbox, option)
+            .await
+            .unwrap_err(),
         folders.create(mailbox, &folder, option).await.unwrap_err(),
         folders.list(mailbox, None, option).await.unwrap_err(),
         folders
@@ -612,6 +624,14 @@ async fn mail_operations_validate_identity_filters_and_bounds_before_io() {
     let folders = mail.user_mailbox_folder;
     for id in ["", " ", ".", ".."] {
         for error in [
+            folders
+                .get("a@example.com", id, &managed)
+                .await
+                .unwrap_err(),
+            mail.user_mailbox_label
+                .get("a@example.com", id, &managed)
+                .await
+                .unwrap_err(),
             folders
                 .patch("a@example.com", id, &Folder::default(), &managed)
                 .await
@@ -720,7 +740,7 @@ async fn mail_requests_redact_typed_raw_and_bridge_diagnostics() {
         "X-Request-Id: safe-id\r\nContent-Type: application/json\r\n",
         r#"{"code":9499,"msg":"private-echo","data":"private-bad"}"#,
     );
-    let mut replies = vec![rejected; 38 + MANAGEMENT_CALLS];
+    let mut replies = vec![rejected; 38 + MANAGEMENT_CALLS + MAILBOX_PREFERENCE_CALLS];
     let linked = success(
         json!({"download_urls":[{"attachment_id":"private-id","download_url":"https://files.invalid/?sig=private-signature"}]}),
     );
@@ -819,10 +839,49 @@ async fn mail_requests_redact_typed_raw_and_bridge_diagnostics() {
             .unwrap_err(),
     ];
     errors.extend(all_management_errors(&client, mailbox, &option).await);
+    errors.extend(personal_mail_errors(&client, mailbox, &option).await);
+    for (endpoint, id) in [
+        (
+            GoCompatibilityEndpoint::GetMailV1UserMailboxesByUserMailboxIdFoldersByFolderId,
+            Some("folder_id"),
+        ),
+        (
+            GoCompatibilityEndpoint::GetMailV1UserMailboxesByUserMailboxIdLabelsByLabelId,
+            Some("label_id"),
+        ),
+        (
+            GoCompatibilityEndpoint::GetMailV1UserMailboxesByUserMailboxIdLabels,
+            None,
+        ),
+    ] {
+        let mut params = vec![("user_mailbox_id", mailbox)];
+        if let Some(key) = id {
+            params.push((key, "private-id/part"));
+        }
+        errors.push(
+            client
+                .go_compatibility()
+                .request(endpoint, params, [] as [(&str, &str); 0], None, &option)
+                .await
+                .unwrap_err(),
+        );
+    }
     let folders = mail.user_mailbox_folder;
     let mut folder = Folder::default();
     folder.name = Some("private-name".into());
     errors.extend([
+        folders
+            .get(mailbox, "private-folder", &option)
+            .await
+            .unwrap_err(),
+        mail.user_mailbox_label
+            .get(mailbox, "private-label", &option)
+            .await
+            .unwrap_err(),
+        mail.user_mailbox_label
+            .list(mailbox, &option)
+            .await
+            .unwrap_err(),
         folders.list(mailbox, Some(2), &option).await.unwrap_err(),
         folders
             .patch(mailbox, "private-id/a", &folder, &option)
@@ -882,6 +941,18 @@ async fn mail_requests_redact_typed_raw_and_bridge_diagnostics() {
     for (method, path) in [
         (http::Method::GET, "messages"),
         (http::Method::GET, "messages/private-id"),
+        (http::Method::GET, "folders/private-folder"),
+        (http::Method::GET, "labels/private-label"),
+        (http::Method::GET, "labels"),
+        (http::Method::GET, "allow_senders"),
+        (http::Method::GET, "blocked_senders"),
+        (http::Method::GET, "settings/auto_reply"),
+        (http::Method::GET, "settings/auto_reply/images/download_url"),
+        (http::Method::PUT, "settings/auto_reply"),
+        (http::Method::POST, "allow_senders/batch_create"),
+        (http::Method::POST, "allow_senders/batch_remove"),
+        (http::Method::POST, "blocked_senders/batch_create"),
+        (http::Method::POST, "blocked_senders/batch_remove"),
         (
             http::Method::GET,
             "messages/private-id/attachments/download_url",
@@ -997,12 +1068,15 @@ async fn mail_requests_redact_typed_raw_and_bridge_diagnostics() {
             .unwrap_err();
         assert!(matches!(err, LarkError::Api(e) if e.msg == "public-control"));
     }
-    assert_eq!(requests.lock().unwrap().len(), 52 + MANAGEMENT_CALLS);
+    assert_eq!(
+        requests.lock().unwrap().len(),
+        52 + MANAGEMENT_CALLS + MAILBOX_PREFERENCE_CALLS
+    );
     let captured = LOGS.lock().unwrap();
     let logs = String::from_utf8_lossy(&captured);
     assert_eq!(
         logs.matches("lark.request method=").count(),
-        52 + MANAGEMENT_CALLS
+        52 + MANAGEMENT_CALLS + MAILBOX_PREFERENCE_CALLS
     );
     assert!(!logs.contains("private-"));
     server.abort();
@@ -2408,5 +2482,490 @@ async fn raw_folder_and_label_creation_preserve_original_http_responses() {
         assert_eq!(response.raw_body, body.as_bytes());
     }
     assert_eq!(requests.lock().unwrap().len(), 2);
+    server.abort();
+}
+
+// Twelve typed calls, their raw equivalents and three reads via the bridge.
+const MAILBOX_PREFERENCE_CALLS: usize = 12 * 2 + 3;
+
+async fn personal_mail_write_errors(
+    client: &LarkClient,
+    mailbox: &str,
+    option: &RequestOption,
+) -> Vec<LarkError> {
+    let mail = client.mail();
+    let mut errors = Vec::new();
+    for resource in [
+        mail.user_mailbox_allow_sender,
+        mail.user_mailbox_blocked_sender,
+    ] {
+        errors.push(
+            resource
+                .batch_create(mailbox, &[UserSenderItem::domain("private-sender")], option)
+                .await
+                .unwrap_err(),
+        );
+        errors.push(
+            resource
+                .batch_remove(mailbox, &["private-sender"], option)
+                .await
+                .unwrap_err(),
+        );
+    }
+    let update = MailAutoReplyUpdate::new(true).content_html("private-html");
+    errors.push(
+        mail.user_mailbox_setting
+            .update_auto_reply(mailbox, &update, option)
+            .await
+            .unwrap_err(),
+    );
+    errors
+}
+
+async fn personal_mail_errors(
+    client: &LarkClient,
+    mailbox: &str,
+    option: &RequestOption,
+) -> Vec<LarkError> {
+    let mut errors = personal_mail_write_errors(client, mailbox, option).await;
+    let mail = client.mail();
+    for resource in [
+        mail.user_mailbox_allow_sender,
+        mail.user_mailbox_blocked_sender,
+    ] {
+        errors.push(
+            resource
+                .list(
+                    mailbox,
+                    Some("private-keyword"),
+                    PageQuery::new().page_token("private-page"),
+                    option,
+                )
+                .await
+                .unwrap_err(),
+        );
+    }
+    let settings = mail.user_mailbox_setting;
+    errors.push(settings.get_auto_reply(mailbox, option).await.unwrap_err());
+    errors.push(
+        settings
+            .download_url_auto_reply_image(mailbox, &["private-key"], option)
+            .await
+            .unwrap_err(),
+    );
+    errors
+}
+
+#[tokio::test]
+async fn mailbox_folder_and_label_reads_keep_unread_counts_and_encode_each_id_once() {
+    let label = json!({"id":"private-id","name":"private-name","background_color":"future","messages_unread":0});
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({"folder":{"id":"private-folder","parent_folder_id":"parent","folder_type":2,"unread_message_count":4,"unread_thread_count":3}})),
+        success(json!({"label":label})),
+        success(json!({"items":[label]})),
+    ]).await;
+    let client = client(addr);
+    let mail = client.mail();
+    let mailbox = "a/b@example.com";
+    let id = "x/中%2F";
+    let folder = mail
+        .user_mailbox_folder
+        .get(mailbox, id, &tenant())
+        .await
+        .unwrap()
+        .data
+        .unwrap()
+        .folder
+        .unwrap();
+    let detail = mail
+        .user_mailbox_label
+        .get("me", id, &user())
+        .await
+        .unwrap()
+        .data
+        .unwrap()
+        .label
+        .unwrap();
+    let labels = mail
+        .user_mailbox_label
+        .list(mailbox, &tenant())
+        .await
+        .unwrap()
+        .data
+        .unwrap()
+        .items;
+    assert!(!format!("{folder:?} {detail:?} {labels:?}").contains("private-"));
+    assert_eq!(folder.parent_folder_id.as_deref(), Some("parent"));
+    assert_eq!(folder.folder_type, Some(2));
+    assert_eq!(folder.unread_message_count, Some(4));
+    assert_eq!(folder.unread_thread_count, Some(3));
+    assert_eq!(detail.messages_unread, Some(0));
+    assert_eq!(detail.background_color.as_deref(), Some("future"));
+    assert_eq!(labels[0].name.as_deref(), Some("private-name"));
+    assert_eq!(labels[0].id, detail.id);
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    check(
+        &requests[0],
+        "GET /open-apis/mail/v1/user_mailboxes/a%2Fb@example.com/folders/x%2F%E4%B8%AD%252F",
+        "tenant",
+        None,
+    );
+    check(
+        &requests[1],
+        "GET /open-apis/mail/v1/user_mailboxes/me/labels/x%2F%E4%B8%AD%252F",
+        "user",
+        None,
+    );
+    check(
+        &requests[2],
+        "GET /open-apis/mail/v1/user_mailboxes/a%2Fb@example.com/labels",
+        "tenant",
+        None,
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn sender_batches_distinguish_address_and_domain_and_keep_partial_failures() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(
+            json!({"failed_items":[{"sender":"private.example","reason_code":"CONFLICT_BLOCK"}]}),
+        ),
+        success(json!({"failed_items":[]})),
+        success(json!({"failed_items":[]})),
+        success(json!({"failed_items":[{"sender":"private@example.com","reason_code":"FUTURE"}]})),
+    ])
+    .await;
+    let client = client(addr);
+    let mail = client.mail();
+    let senders = ["private@example.com", "private.example"];
+    let items = [
+        UserSenderItem::address(senders[0]),
+        UserSenderItem::domain(senders[1]),
+    ];
+    let mut failures = vec![];
+    for resource in [
+        mail.user_mailbox_allow_sender,
+        mail.user_mailbox_blocked_sender,
+    ] {
+        let added = resource.batch_create("me", &items, &user()).await.unwrap();
+        let removed = resource
+            .batch_remove("a/b@example.com", &senders, &user())
+            .await
+            .unwrap();
+        assert!(added.success() && removed.success());
+        assert!(!format!("{added:?} {removed:?} {items:?}").contains("private"));
+        failures.extend(added.data.unwrap().failed_items);
+        failures.extend(removed.data.unwrap().failed_items);
+    }
+    assert_eq!(failures.len(), 2);
+    assert_eq!(failures[0].sender.as_deref(), Some(senders[1]));
+    assert_eq!(failures[0].reason_code.as_deref(), Some("CONFLICT_BLOCK"));
+    assert_eq!(failures[1].reason_code.as_deref(), Some("FUTURE"));
+    assert!(!format!("{failures:?}").contains("private"));
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 4);
+    for (pair, list) in requests
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .zip(["allow_senders", "blocked_senders"])
+    {
+        check(
+            &pair[0],
+            &format!("POST /open-apis/mail/v1/user_mailboxes/me/{list}/batch_create"),
+            "user",
+            Some(
+                json!({"items":[{"sender":senders[0],"sender_type":1},{"sender":senders[1],"sender_type":2}]}),
+            ),
+        );
+        check(
+            &pair[1],
+            &format!(
+                "POST /open-apis/mail/v1/user_mailboxes/a%2Fb@example.com/{list}/batch_remove"
+            ),
+            "user",
+            Some(json!({"senders":senders})),
+        );
+    }
+    server.abort();
+}
+
+#[tokio::test]
+async fn sender_pages_keep_filter_cursor_and_limit_and_stop_on_stalled_cursor() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        http_response(504,""),
+        success(json!({"items":[{"sender":"private@example.com"}],"page_token":"next+/=","has_more":true})),
+        success(json!({"items":[{"sender":"private.example"}],"page_token":"last","has_more":true})),
+        success(json!({"items":[],"has_more":false})),
+        success(json!({"items":[{"sender":"a"}],"page_token":"stuck","has_more":true})),
+    ]).await;
+    let client = client(addr);
+    let mail = client.mail();
+    let option = user();
+    let page = PageQuery::new().page_size(1).page_token("res%2F");
+    let mut senders = mail
+        .user_mailbox_allow_sender
+        .list_by_iterator("me", Some("pri+"), page, &option)
+        .limit(2);
+    assert!(requests.lock().unwrap().is_empty());
+    let first = senders.next().await.unwrap().unwrap();
+    assert_eq!(first.sender.as_deref(), Some("private@example.com"));
+    assert!(!format!("{first:?}").contains("private"));
+    assert_eq!(senders.next_page_token(), Some("next+/="));
+    assert_eq!(
+        senders.next().await.unwrap().unwrap().sender.as_deref(),
+        Some("private.example")
+    );
+    assert!(senders.next().await.unwrap().is_none());
+    assert_eq!(senders.next_page_token(), Some("last"));
+    let blocked = mail.user_mailbox_blocked_sender;
+    let empty = blocked
+        .list("me", Some(""), PageQuery::new(), &option)
+        .await
+        .unwrap();
+    assert!(empty.data.unwrap().items.is_empty());
+    let mut stalled = blocked
+        .list_by_iterator("me", None, PageQuery::new(), &option)
+        .page_token("stuck");
+    assert!(stalled.next().await.is_err());
+    assert!(stalled.next().await.unwrap().is_none());
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 5);
+    for request in &requests[..2] {
+        check(
+            request,
+            "GET /open-apis/mail/v1/user_mailboxes/me/allow_senders?keyword=pri%2B&page_size=1&page_token=res%252F",
+            "user",
+            None,
+        );
+    }
+    check(
+        &requests[2],
+        "GET /open-apis/mail/v1/user_mailboxes/me/allow_senders?keyword=pri%2B&page_size=1&page_token=next%2B%2F%3D",
+        "user",
+        None,
+    );
+    check(
+        &requests[3],
+        "GET /open-apis/mail/v1/user_mailboxes/me/blocked_senders?keyword=",
+        "user",
+        None,
+    );
+    check(
+        &requests[4],
+        "GET /open-apis/mail/v1/user_mailboxes/me/blocked_senders?page_token=stuck",
+        "user",
+        None,
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn automatic_reply_preserves_wire_types_and_looks_up_links_without_fetching_images() {
+    let image = json!({"file_key":"a+/=","image_name":"private.png","cid":"private-image","file_size":"1234"});
+    let mut data = json!({
+        "enabled":true,"content_html":"<img src='cid:private-image'>",
+        "start_time":"0","end_time":"1787068799999","time_zone":"-18000",
+        "only_send_to_tenant":false,"images":[image]
+    });
+    let body = data.clone();
+    data["content_summary"] = json!("private-summary");
+    data["last_updated_time"] = json!("1786723200000");
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(data.clone()),
+        success(data),
+        success(json!({"download_urls":[{"attachment_id":"a+/=","download_url":"https://files.invalid/private"}],
+            "failed_reasons":[{"attachment_id":"b","reason":"private-reason"}]})),
+        success(json!({"enabled":false})),
+    ]).await;
+    let client = client(addr);
+    let settings = client.mail().user_mailbox_setting;
+    let mailbox = "a/b@example.com";
+    let option = user();
+    let current = settings
+        .get_auto_reply(mailbox, &option)
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    assert_eq!(current.content_summary.as_deref(), Some("private-summary"));
+    assert_eq!(current.last_updated_time.as_deref(), Some("1786723200000"));
+    assert_eq!(current.images[0].file_size.as_deref(), Some("1234"));
+    assert!(!format!("{current:?} {:?}", current.images).contains("private"));
+    let update = MailAutoReplyUpdate::new(true)
+        .content_html("<img src='cid:private-image'>")
+        .start_time(0)
+        .end_time(1_787_068_799_999)
+        .time_zone(-18_000)
+        .only_send_to_tenant(false)
+        .images(current.images);
+    let saved = settings
+        .update_auto_reply(mailbox, &update, &option)
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    assert_eq!(saved.enabled, Some(true));
+    assert_eq!(saved.only_send_to_tenant, Some(false));
+    assert_eq!(saved.start_time.as_deref(), Some("0"));
+    assert_eq!(saved.time_zone.as_deref(), Some("-18000"));
+    let links = settings
+        .download_url_auto_reply_image("me", &["a+/=", "b"], &option)
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    assert_eq!(
+        links.download_urls[0].download_url.as_deref(),
+        Some("https://files.invalid/private")
+    );
+    assert_eq!(
+        links.failed_reasons[0].reason.as_deref(),
+        Some("private-reason")
+    );
+    assert!(!format!("{saved:?} {update:?} {links:?}").contains("private"));
+    let disabled = MailAutoReplyUpdate::new(false);
+    assert_eq!(json!(disabled), json!({"enabled":false}));
+    settings
+        .update_auto_reply("me", &disabled.images(Vec::new()), &option)
+        .await
+        .unwrap();
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 4);
+    check(
+        &requests[0],
+        "GET /open-apis/mail/v1/user_mailboxes/a%2Fb@example.com/settings/auto_reply",
+        "user",
+        None,
+    );
+    check(
+        &requests[1],
+        "PUT /open-apis/mail/v1/user_mailboxes/a%2Fb@example.com/settings/auto_reply",
+        "user",
+        Some(body),
+    );
+    check(
+        &requests[2],
+        "GET /open-apis/mail/v1/user_mailboxes/me/settings/auto_reply/images/download_url?file_keys=a%2B%2F%3D&file_keys=b",
+        "user",
+        None,
+    );
+    check(
+        &requests[3],
+        "PUT /open-apis/mail/v1/user_mailboxes/me/settings/auto_reply",
+        "user",
+        Some(json!({"enabled":false,"images":[]})),
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn personal_mail_validates_batch_limits_settings_and_credentials_before_io() {
+    let (addr, server, requests) = mock_server_with_requests(vec![success(json!({}))]).await;
+    let client = client(addr);
+    let mail = client.mail();
+    let option = user();
+    for invalid in [tenant(), RequestOption::default()] {
+        for err in personal_mail_errors(&client, "a@example.com", &invalid).await {
+            assert!(matches!(err, LarkError::IllegalParam(_)));
+        }
+    }
+    let resource = mail.user_mailbox_allow_sender;
+    for senders in [&[][..], &["a", " "], &["a"; 101]] {
+        let items: Vec<_> = senders
+            .iter()
+            .copied()
+            .map(UserSenderItem::domain)
+            .collect();
+        assert!(matches!(
+            resource.batch_create("me", &items, &option).await,
+            Err(LarkError::IllegalParam(_))
+        ));
+        assert!(matches!(
+            resource.batch_remove("me", senders, &option).await,
+            Err(LarkError::IllegalParam(_))
+        ));
+    }
+    for page in [
+        PageQuery::new().page_size(0),
+        PageQuery::new().page_size(101),
+        PageQuery::new().page_token(""),
+    ] {
+        assert!(matches!(
+            resource.list("me", None, page, &option).await,
+            Err(LarkError::IllegalParam(_))
+        ));
+    }
+    let settings = mail.user_mailbox_setting;
+    for keys in [&[][..], &["a", " "], &["a"; 21]] {
+        assert!(matches!(
+            settings
+                .download_url_auto_reply_image("me", keys, &option)
+                .await,
+            Err(LarkError::IllegalParam(_))
+        ));
+    }
+    for update in [
+        MailAutoReplyUpdate::new(true),
+        MailAutoReplyUpdate::new(true).content_html(" "),
+    ] {
+        assert!(matches!(
+            settings.update_auto_reply("me", &update, &option).await,
+            Err(LarkError::IllegalParam(_))
+        ));
+    }
+    assert!(requests.lock().unwrap().is_empty());
+    server.abort();
+}
+
+#[tokio::test]
+async fn personal_mail_writes_are_single_attempt_for_typed_and_raw_requests() {
+    let redirect = http_response_with_headers(307, "Location: /redirect\r\n", "");
+    let timeout = http_response(504, "");
+    let rejected = http_response(401, r#"{"code":99991663,"msg":"private-echo"}"#);
+    let mut replies = vec![redirect; 10];
+    replies.extend(vec![rejected; 10]);
+    replies.extend(vec![timeout; 10]);
+    let (addr, server, requests) = mock_server_with_requests(replies).await;
+    let client = client(addr);
+    let option = user();
+    for status in [307, 401, 504] {
+        let mut errors = personal_mail_write_errors(&client, "me", &option).await;
+        for (method, action) in [
+            (http::Method::POST, "allow_senders/batch_create"),
+            (http::Method::POST, "allow_senders/batch_remove"),
+            (http::Method::POST, "blocked_senders/batch_create"),
+            (http::Method::POST, "blocked_senders/batch_remove"),
+            (http::Method::PUT, "settings/auto_reply"),
+        ] {
+            let req = ApiReq::new(
+                method,
+                format!("/gateway/open-apis/mail/v1/user_mailboxes/me/{action}/"),
+            );
+            errors.push(
+                client
+                    .raw_request_typed_with_token::<serde_json::Value>(
+                        req,
+                        AccessTokenType::User,
+                        &option,
+                    )
+                    .await
+                    .unwrap_err(),
+            );
+        }
+        for err in errors {
+            assert!(!format!("{err:?}").contains("private-"));
+            match status {
+                307 => assert!(
+                    matches!(err,LarkError::Http(aioduct::Error::Status(code)) if code == 307)
+                ),
+                401 => assert!(matches!(err,LarkError::Api(e) if e.code == 99991663)),
+                _ => assert!(matches!(err, LarkError::ServerTimeout(_))),
+            }
+        }
+    }
+    assert_eq!(requests.lock().unwrap().len(), 30);
     server.abort();
 }

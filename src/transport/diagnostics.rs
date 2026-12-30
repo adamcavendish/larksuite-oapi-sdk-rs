@@ -7,6 +7,9 @@ use crate::resp::{ApiResp, CodeError, CodeErrorInfo};
 
 pub(super) const AGENT_STREAM: &str = "/open-apis/agent/v1/sessions/:session_id/events/:message_id";
 
+pub(super) const MAIL_AUTO_REPLY: &str =
+    "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/settings/auto_reply";
+
 pub(super) const MAIL_MESSAGE_MODIFY: &str =
     "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/messages/:message_id/modify";
 
@@ -870,6 +873,56 @@ impl SensitiveResource {
                     return Some(Self::MailWrite(
                         "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/messages/send",
                     ));
+                }
+                (&http::Method::GET, "settings/auto_reply") => MAIL_AUTO_REPLY,
+                (&http::Method::PUT, "settings/auto_reply") => {
+                    return Some(Self::MailWrite(MAIL_AUTO_REPLY));
+                }
+                (&http::Method::GET, "settings/auto_reply/images/download_url") => {
+                    "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/settings/auto_reply/images/download_url"
+                }
+                (&http::Method::GET, "allow_senders") => {
+                    "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/allow_senders"
+                }
+                (&http::Method::GET, "blocked_senders") => {
+                    "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/blocked_senders"
+                }
+                (&http::Method::GET, "labels") => {
+                    "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/labels"
+                }
+                (&http::Method::POST, "allow_senders/batch_create") => {
+                    return Some(Self::MailWrite(
+                        "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/allow_senders/batch_create",
+                    ));
+                }
+                (&http::Method::POST, "allow_senders/batch_remove") => {
+                    return Some(Self::MailWrite(
+                        "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/allow_senders/batch_remove",
+                    ));
+                }
+                (&http::Method::POST, "blocked_senders/batch_create") => {
+                    return Some(Self::MailWrite(
+                        "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/blocked_senders/batch_create",
+                    ));
+                }
+                (&http::Method::POST, "blocked_senders/batch_remove") => {
+                    return Some(Self::MailWrite(
+                        "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/blocked_senders/batch_remove",
+                    ));
+                }
+                (&http::Method::GET, action)
+                    if action
+                        .strip_prefix("folders/")
+                        .is_some_and(|id| !id.is_empty() && !id.contains('/')) =>
+                {
+                    "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/folders/:folder_id"
+                }
+                (&http::Method::GET, action)
+                    if action
+                        .strip_prefix("labels/")
+                        .is_some_and(|id| !id.is_empty() && !id.contains('/')) =>
+                {
+                    "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/labels/:label_id"
                 }
                 (&http::Method::GET | &http::Method::POST, "folders") => {
                     let template = "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/folders";
