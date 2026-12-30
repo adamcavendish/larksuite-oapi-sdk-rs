@@ -24,6 +24,9 @@ the same transport behavior for its curated newer-Go-SDK endpoint set. See
 [`examples/raw_api.rs`](../examples/raw_api.rs) and
 [`examples/go_compatibility_endpoint.rs`](../examples/go_compatibility_endpoint.rs).
 
+[Per-user bot menus](bot-menus.md) support typed and raw requests. POST
+and DELETE each make one attempt. DELETE carries the user ID in JSON.
+
 Mail limits direct sends, draft creation, draft submission, scheduled
 send cancellation, recall and [folder and label creation](mail-v1-messages.md#mailbox-folders-and-labels)
 to one POST attempt across typed, raw and compatibility requests. The same protection applies to single and batch

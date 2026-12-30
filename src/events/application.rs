@@ -318,8 +318,31 @@ pub struct P2ApplicationBotMenuV6 {
     pub operator: Option<Operator>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event_key: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Original click timestamp, accepting both a JSON integer and a decimal string.
+    /// The SDK preserves the supplied time unit.
+    #[serde(
+        default,
+        deserialize_with = "menu_timestamp",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub timestamp: Option<i64>,
+}
+
+fn menu_timestamp<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<i64>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Timestamp {
+        Number(i64),
+        Text(String),
+    }
+
+    match Option::deserialize(deserializer)? {
+        Some(Timestamp::Number(value)) => Ok(Some(value)),
+        Some(Timestamp::Text(value)) => value.parse().map(Some).map_err(serde::de::Error::custom),
+        None => Ok(None),
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

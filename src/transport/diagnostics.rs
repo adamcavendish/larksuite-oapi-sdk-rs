@@ -64,6 +64,7 @@ pub(crate) enum SensitiveResource {
     MailRead(&'static str),
     MailWrite(&'static str),
     AttendanceReportDelete,
+    BotMenu,
     AttendanceStats(&'static str),
     AttendanceTasks,
     TaskRead(&'static str),
@@ -1204,6 +1205,14 @@ impl SensitiveResource {
             "im/v2/feed_shortcuts/remove" if method == http::Method::POST => {
                 return Some(Self::ImFeed("/open-apis/im/v2/feed_shortcuts/remove"));
             }
+            "bot/v3/bot_menu"
+                if matches!(
+                    *method,
+                    http::Method::GET | http::Method::POST | http::Method::DELETE
+                ) =>
+            {
+                return Some(Self::BotMenu);
+            }
             "attendance/v1/archive_rule/del_report" if method == http::Method::POST => {
                 return Some(Self::AttendanceReportDelete);
             }
@@ -1407,6 +1416,7 @@ impl SensitiveResource {
                 Some("/open-apis/minutes/v1/minutes/:minute_token/permissions/apply")
             }
             Self::WhiteboardExport => Some("/open-apis/board/v1/whiteboards/:whiteboard_id/export"),
+            Self::BotMenu => Some("/open-apis/bot/v3/bot_menu"),
             Self::AttendanceReportDelete => {
                 Some("/open-apis/attendance/v1/archive_rule/del_report")
             }
@@ -1484,6 +1494,7 @@ impl SensitiveResource {
             Self::TaskAgent => "Task agent",
             Self::MailRead(_) => "Mail read",
             Self::MailWrite(_) => "Mail write",
+            Self::BotMenu => "Bot menu",
             Self::AttendanceReportDelete => "Attendance report deletion",
             Self::AttendanceStats(_) => "Attendance statistics",
             Self::AttendanceTasks => "Attendance task query",
@@ -1562,6 +1573,7 @@ impl SensitiveResource {
                 | Self::ImRead(_)
                 | Self::MailRead(_)
                 | Self::MailWrite(_)
+                | Self::BotMenu
                 | Self::AttendanceReportDelete
                 | Self::AttendanceStats(_)
                 | Self::AttendanceTasks

@@ -56,6 +56,7 @@ impl RequestPolicy {
                     SensitiveResource::SparkAvailableScope | SensitiveResource::SparkReleaseUpdate,
                 ),
             )
+            | (&http::Method::POST | &http::Method::DELETE, Some(SensitiveResource::BotMenu))
             | (&http::Method::POST, Some(SensitiveResource::AttendanceReportDelete))
             | (&http::Method::POST, Some(SensitiveResource::MINUTES_CLIP))
             | (&http::Method::POST, Some(SensitiveResource::CorehrWrite(_)))

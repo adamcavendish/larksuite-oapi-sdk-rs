@@ -43,6 +43,9 @@ mod guide_doctests {
     #[doc = include_str!("../docs/base-v3-records.md")]
     mod base_v3_records {}
 
+    #[doc = include_str!("../docs/bot-menus.md")]
+    mod bot_menus {}
+
     #[doc = include_str!("../docs/base-v3-tables.md")]
     mod base_v3_tables {}
 
