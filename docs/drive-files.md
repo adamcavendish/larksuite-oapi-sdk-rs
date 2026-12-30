@@ -605,6 +605,36 @@ async fn open_todo_ids(
 }
 ```
 
+## Create a Minutes clip
+
+Use a user token and the bare token of a completed recording. The
+[Minutes clip API](https://github.com/larksuite/oapi-sdk-go/blob/c0b5b498/service/minutes/v1/resource.go#L67-L90)
+requires permission to create clips and enough storage for the owner.
+A clip cannot itself be the source of another clip.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+use larksuite_oapi_sdk_rs::service::minutes::ClipRange;
+
+# async fn clip(client: &LarkClient, source: &str, option: &RequestOption) -> Result<(), LarkError> {
+let ranges = [ClipRange::new(0, 12_000)?, ClipRange::new(30_000, 42_000)?];
+let result = client.minutes().minutes.clip(source, &ranges, Some("Highlights"), option).await?;
+if let Some(clip) = result.data {
+    let token = clip.minute_token();
+    // Keep the original link even if the token cannot be extracted.
+    let link = clip.minute_url;
+#   let _ = (token, link);
+}
+# Ok(())
+# }
+```
+
+Each range must exceed 1,000 milliseconds. Minutes combines the ranges
+into one clip and merges adjacent or overlapping intervals. Omit the title
+with `None` for a generated title. A successful request confirms submission.
+The media and transcript may still be processing. Typed and raw calls send
+once. Check for the clip before resubmitting after a timeout.
+
 ## Editing Minutes
 
 Use a user token with `minutes:minutes:update` and edit access to the

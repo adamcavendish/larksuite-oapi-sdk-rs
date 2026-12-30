@@ -12,9 +12,11 @@ use crate::service::event_subscription::change_subscription;
 use crate::transport::SensitiveResource;
 
 mod artifacts;
+mod clip;
 mod search;
 mod transcript_edits;
 pub use artifacts::*;
+pub use clip::{ClipMinuteResp, ClipMinuteRespData, ClipRange};
 pub use search::*;
 pub use transcript_edits::*;
 
