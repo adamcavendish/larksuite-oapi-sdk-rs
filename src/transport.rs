@@ -41,7 +41,9 @@ impl RequestPolicy {
         let sensitive = SensitiveResource::for_request(config, req);
         // Include raw and compatibility submissions without changing draft PUT or DELETE.
         let replay = match (&req.http_method, sensitive) {
-            (&http::Method::POST, Some(SensitiveResource::MailWrite(_)))
+            (&http::Method::POST, Some(SensitiveResource::Agent(_)))
+            | (&http::Method::GET, Some(SensitiveResource::AGENT_EVENTS))
+            | (&http::Method::POST, Some(SensitiveResource::MailWrite(_)))
             | (
                 &http::Method::PUT,
                 Some(SensitiveResource::MailWrite(diagnostics::MAIL_MESSAGE_MODIFY)),
@@ -94,19 +96,28 @@ pub(crate) fn request<'a>(
     })
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum StreamMode {
+    Download {
+        error_limit: Option<usize>,
+    },
+    /// The event decoder handles JSON rejections, including HTTP 200 responses.
+    Events,
+}
+
 pub(crate) fn request_stream<'a>(
     config: &'a Config,
     api_req: &'a ApiReq,
     option: &'a RequestOption,
     policy: RequestPolicy,
-    error_limit: Option<usize>,
+    stream_mode: StreamMode,
 ) -> BoxFuture<'a, Result<StreamResp, LarkError>> {
     Box::pin(async move {
         let span = request_span(api_req, policy);
 
         let source = span.in_scope(|| prepare_request(config, api_req, option))?;
 
-        do_request_stream(config, api_req, option, source, policy, error_limit)
+        do_request_stream(config, api_req, option, source, policy, stream_mode)
             .instrument(span)
             .await
     })
@@ -464,7 +475,7 @@ async fn do_request_stream(
     option: &RequestOption,
     source: CredentialSource<'_>,
     policy: RequestPolicy,
-    error_limit: Option<usize>,
+    stream_mode: StreamMode,
 ) -> Result<StreamResp, LarkError> {
     send_request(
         config,
@@ -482,7 +493,7 @@ async fn do_request_stream(
                 &attempt,
                 credentials.token.as_deref(),
                 mode,
-                error_limit,
+                stream_mode,
             )
             .await?;
             Ok(match token_rejection(config, &resp.api_resp, mode).await {
@@ -778,7 +789,7 @@ async fn raw_send_stream_inner(
     option: &RequestOption,
     bearer_token: Option<&str>,
     mode: SendMode,
-    error_limit: Option<usize>,
+    stream_mode: StreamMode,
 ) -> Result<StreamResp, LarkError> {
     let ReceivedResponse {
         diagnostics,
@@ -787,7 +798,10 @@ async fn raw_send_stream_inner(
         response,
     } = receive_response(config, api_req, option, bearer_token, mode).await?;
 
-    if !(200..300).contains(&status_code) && is_json_header(&header) {
+    if let StreamMode::Download { error_limit } = stream_mode
+        && !(200..300).contains(&status_code)
+        && is_json_header(&header)
+    {
         let raw_body = if let Some(limit) = error_limit {
             let mut body = StreamBody::streaming(response.into_bytes_stream());
             let mut bytes = Vec::new();

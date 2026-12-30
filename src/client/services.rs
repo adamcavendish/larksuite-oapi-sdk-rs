@@ -10,6 +10,7 @@ impl LarkClient {
 
     service_accessor!(admin, admin, v1, V1);
     service_accessor!(acs, acs, v1, V1);
+    service_accessor!(agent, agent, v1, V1);
     service_accessor!(aily, aily, v1, V1);
     service_accessor!(application, application, v1, V1);
     service_accessor!(application_v5, application, v5, V5);

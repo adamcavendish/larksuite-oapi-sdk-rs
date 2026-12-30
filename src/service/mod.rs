@@ -2,6 +2,7 @@ pub mod common;
 
 pub mod acs;
 pub mod admin;
+pub mod agent;
 pub mod aily;
 pub mod apaas;
 pub mod application;
