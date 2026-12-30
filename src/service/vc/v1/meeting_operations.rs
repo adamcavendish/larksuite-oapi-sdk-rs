@@ -9,8 +9,8 @@ use crate::error::LarkError;
 use crate::req::RequestOption;
 use crate::resp::{ApiResp, CodeError};
 use crate::service::common::{
-    EmptyResp, FromRawResponse, RestRequest, validate_path_id, validate_tenant_json,
-    validate_user_json, validate_user_or_tenant_json,
+    EmptyResp, FromRawResponse, RestRequest, validate_path_id, validate_user_json,
+    validate_user_or_tenant_json,
 };
 use crate::transport::SensitiveResource;
 
@@ -226,7 +226,7 @@ impl MeetingResource<'_> {
             self.config,
             http::Method::POST,
             "/open-apis/vc/v1/meetings/:meeting_id/kickout",
-            vec![AccessTokenType::Tenant],
+            vec![AccessTokenType::Tenant, AccessTokenType::User],
             option,
         )
         .path_param("meeting_id", meeting_id)
@@ -247,7 +247,7 @@ impl MeetingResource<'_> {
             .await
     }
 
-    /// Remove participants with a tenant token. Sends once without retries or
+    /// Remove participants with a user or tenant token. Sends once without retries or
     /// redirects. Check each result by ID, independently of the request order.
     pub async fn kickout_with_results(
         &self,
@@ -256,7 +256,7 @@ impl MeetingResource<'_> {
         user_id_type: Option<&str>,
         option: &RequestOption,
     ) -> Result<KickoutMeetingResp, LarkError> {
-        validate_tenant_json(self.config, option)?;
+        validate_user_or_tenant_json(self.config, option)?;
         validate_users(body.kickout_users.as_deref())?;
         self.kickout_request(meeting_id, &body, user_id_type, option)?
             .without_replay()

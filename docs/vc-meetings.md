@@ -170,7 +170,7 @@ whether to send another change.
 | Method on `client.vc().meeting` | Identity | Result |
 | --- | --- | --- |
 | `invite_with_results` | User | `data.invite_results` with each invitee's `status` |
-| `kickout_with_results` | Tenant | `data.kickout_results` with each participant's `result` |
+| `kickout_with_results` | User or tenant | `data.kickout_results` with each participant's `result` |
 | `set_host_with_result` | User or tenant | An explicit host change outcome |
 
 The existing `invite`, `kickout` and `set_host` methods keep their
@@ -215,7 +215,7 @@ async fn invite_one(
 ```
 
 For removals, pass a nonempty `KickoutMeetingReqBody.kickout_users` list
-and a tenant identity. Inspect each returned `result` in the same way.
+and a user or tenant identity. Inspect each returned `result` in the same way.
 
 ### Handle a rejected host change
 
