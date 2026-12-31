@@ -523,6 +523,12 @@ and can be raised to 100. Meeting settings require a VC event and edit access.
 When using a tenant token, `GetEventQuery` and `ListEventQuery` also accept
 `op_user_id` to read a specific user's data.
 
+`CalendarEvent.is_external` describes the event itself. Each attendee has
+a separate `is_external` flag. Event details, recurring instances and search
+metadata expose `is_webinar` when Calendar returns it. A webinar user or chat
+may have a `webinar_role` such as `speaker` or `audience`. Rooms have no role.
+The SDK omits this read-only field when serializing an attendee.
+
 ```rust,no_run
 use larksuite_oapi_sdk_rs::service::calendar::GetEventQuery;
 use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
@@ -546,10 +552,10 @@ if let Some(data) = relations.data {
 For a recurring event, pass the specific occurrence's instance ID.
 `get_instance_relation` requires a user token and reads one instance per
 call. Check `failed_instance_ids` even after a successful request. The SDK
-retains all returned meeting IDs and note tokens. It requests regular notes
-and preserves any AI notes the server includes. A missing entry leaves
-the outcome unknown. Keep meeting settings, document tokens and raw
-responses out of application logs.
+retains meeting IDs, note tokens and any meeting detail links in
+`meeting_urls`, in response order. It requests regular notes and preserves
+any AI notes the server includes. A missing entry leaves the outcome unknown.
+Keep meeting links, settings, document tokens and raw responses out of logs.
 
 ### Reading calendar occurrences
 
@@ -675,11 +681,11 @@ use larksuite_oapi_sdk_rs::service::calendar::{
 };
 use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
 
-# async fn invite(client: &LarkClient, calendar_id: &str, event_id: &str, room_id: &str, contact: &str, option: &RequestOption) -> Result<(), LarkError> {
+# async fn invite(client: &LarkClient, calendar_id: &str, event_id: &str, room_id: &str, contact: &str, guest_id: &str, option: &RequestOption) -> Result<(), LarkError> {
 let mut room = EventAttendee::new(AttendeeIdentity::Resource { room_id });
 room.operate_id = Some(contact.to_owned());
 let body = CreateAttendeeReqBody {
-    attendees: Some(vec![room]),
+    attendees: Some(vec![room, EventAttendee::new(AttendeeIdentity::User { user_id: guest_id })]),
     need_notification: Some(false),
     ..Default::default()
 };
@@ -687,13 +693,27 @@ let query = CreateAttendeeQuery::new(calendar_id, event_id, &body)
     .user_id_type("open_id")
     .add_operator_to_attendee(false);
 let result = client.calendar().attendee.create_by_query(&query, option).await?;
-let attendee_ids: Vec<_> = result.data.into_iter()
-    .flat_map(|data| data.items)
-    .filter_map(|attendee| attendee.attendee_id)
-    .collect();
+if let Some(data) = result.data {
+    let attendee_ids: Vec<_> = data.items.into_iter()
+        .filter_map(|attendee| attendee.attendee_id)
+        .collect();
+    if let Some(filtered) = data.filtered_users {
+        for user in filtered {
+            let id = user.user_id;
+            let reason = user.filter_type;
+            // Report the skipped invitation to the organizer.
+        }
+    }
+}
 # Ok(())
 # }
 ```
+
+A successful request can leave some or all users out of the event.
+Check `filtered_users` even when `success()` is true. Each entry can include
+a user ID in the requested `user_id_type` and a reason such as
+`collaboration_permission`. An omitted list gives no information about
+filtering. Avoid resending the entire batch to resolve a permission issue.
 
 An invitation accepts up to 1,000 attendees, including at most 100 rooms.
 Use one identity per invitee. On app-created events, supply the room
@@ -754,6 +774,11 @@ link. Both calls accept user or tenant credentials with a scope such as
 leaves it up to the caller to share the link or join the event.
 
 ## Scheduling meetings and checking rooms
+
+For each busy interval, `client.calendar().freebusy.batch` can return the
+source event's `event_id` and `summary`. Only `is_timeoff == Some(true)`
+identifies time off. `Some(false)` means an ordinary event. `None` means
+the source is unknown or the caller lacks access to that information.
 
 Use `client.calendar().freebusy` to suggest times and find rooms with a user
 or tenant token and `calendar:calendar.free_busy:read`. Pass RFC 3339 times
