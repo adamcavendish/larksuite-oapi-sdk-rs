@@ -17,6 +17,12 @@ Prefer a dedicated service resource when one exists. Named `*_by_query` methods
 keep request paths, filters, and bodies explicit, while older positional methods
 remain as compatibility adapters where they were already public.
 
+The [typed operation index](typed-service-operations.md) lists the Rust
+entry points and accepted tokens for the corresponding bridge routes.
+For example, `client.event().connection().get(&option)` reads the live
+connection count with a tenant token. The bridge remains available to
+callers that already construct generic requests.
+
 For an endpoint without a generated Rust resource, use `ApiReq` through the raw
 request APIs. Token selection, request IDs, retries, and error handling remain
 the same as for typed resources. The `client.go_compatibility()` bridge provides

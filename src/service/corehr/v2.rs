@@ -1,3 +1,29 @@
+mod organization;
+pub use organization::{
+    CompanyTimeline, CompanyVersionData, CostCenterTimeline, CostCenterTree,
+    CreateEmpCustomOrgEmployeeCustomOrgReqBody, CreateEmpCustomOrgEmployeeCustomOrgResp,
+    CreateEmpCustomOrgEmployeeCustomOrgRespData, CreateProcessQueryFlowDataTemplateResp,
+    CreateProcessQueryFlowDataTemplateRespData, CreateProcessStartQuery, CreateProcessStartResp,
+    CreateProcessStartRespData, CustomOrgList, CustomOrgWithRate, DelEmployeeCustomOrgReqBody,
+    DelEmployeeCustomOrgResp, DelEmployeeCustomOrgRespData,
+    EditEmpCustomOrgEmployeeCustomOrgReqBody, EditEmpCustomOrgEmployeeCustomOrgResp,
+    EditEmpCustomOrgEmployeeCustomOrgRespData, EditProbationReqBody, EmpCustomOrgList,
+    EmployeeCustomOrgResource, EmploymentCustomOrgRecordEmployeeCustomOrgQuery,
+    EmploymentCustomOrgRecordEmployeeCustomOrgResp,
+    EmploymentCustomOrgRecordEmployeeCustomOrgRespData, FieldVariableSubValueForReview,
+    FieldVariableValueToFileForWrite, FieldVariableValueToForReview, FlowDataTemplateResource,
+    LocationTimeline, LocationVersionData, ProcessFormVariableV2, ProcessStartResource,
+    QueryMultiTimelineCompanyReqBody, QueryMultiTimelineCompanyResp,
+    QueryMultiTimelineCompanyRespData, QueryMultiTimelineCostCenterQuery,
+    QueryMultiTimelineCostCenterReqBody, QueryMultiTimelineCostCenterResp,
+    QueryMultiTimelineCostCenterRespData, QueryMultiTimelineLocationReqBody,
+    QueryMultiTimelineLocationResp, QueryMultiTimelineLocationRespData,
+    QueryProcessFlowDataTemplateReq, QuerybyidEmployeeCustomOrgQuery,
+    QuerybyidEmployeeCustomOrgResp, QuerybyidEmployeeCustomOrgRespData,
+    SignatureFileUsingFieldInfo, StartProcessParam, TreeCostCenterQuery, TreeCostCenterReqBody,
+    TreeCostCenterResp, TreeCostCenterRespData,
+};
+
 use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
@@ -1864,6 +1890,12 @@ pub struct Employee {
     pub is_dotted_leader: Option<bool>,
     #[serde(default)]
     pub company_talent_pool_ids: Vec<String>,
+    /// Whether returnee.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub whether_returnee: Option<bool>,
+    /// Whether to pay social security elsewhere.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub whether_to_pay_social_security_elsewhere: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -2942,6 +2974,9 @@ pub struct PersonInfo {
     pub passports: Vec<Passport>,
     #[serde(default)]
     pub person_for_countries: Vec<PersonForCountry>,
+    /// City of birth text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub city_of_birth_text: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -3325,6 +3360,9 @@ pub struct PreHireOnboardingInfo {
     pub check_in_method: Option<Enum>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub withdrawn_reason: Option<String>,
+    /// Flow type.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow_type: Option<Enum>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -3345,6 +3383,9 @@ pub struct PreHireProbationInfo {
     pub probation_end_date: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub probation_period: Option<i32>,
+    /// Probation unit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probation_unit: Option<Enum>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -3625,6 +3666,9 @@ pub struct SignatureFile {
     pub template_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sign_url: Option<String>,
+    /// Using fields.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub using_fields: Option<Vec<SignatureFileUsingFieldInfo>>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -3830,6 +3874,9 @@ pub struct TransferInfo {
     pub original_workforce_type_name: Option<LookupName>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_workforce_type_name: Option<LookupName>,
+    /// Job requirement id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_requirement_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

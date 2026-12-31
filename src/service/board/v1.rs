@@ -767,6 +767,9 @@ impl_resp!(CreatePlantumlWhiteboardNodeResp, WhiteboardNodeData);
 pub struct BatchDeleteWhiteboardNodeData {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_token: Option<String>,
+    /// Revision immediately before deletion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_revision: Option<String>,
 }
 
 impl_resp!(BatchDeleteWhiteboardNodeResp, BatchDeleteWhiteboardNodeData);
@@ -1156,17 +1159,17 @@ impl<'a> WhiteboardNodeResource<'a> {
         query: &BatchDeleteWhiteboardNodeQuery<'_>,
         option: &RequestOption,
     ) -> Result<BatchDeleteWhiteboardNodeResp, LarkError> {
-        let path = format!(
-            "/open-apis/board/v1/whiteboards/{}/nodes/batch_delete",
-            query.whiteboard_id
-        );
+        validate_path_id("whiteboard_id", query.whiteboard_id)?;
+        validate_user_or_tenant_json(self.config, option)?;
         RestRequest::new(
             self.config,
-            http::Method::POST,
-            path,
+            http::Method::DELETE,
+            "/open-apis/board/v1/whiteboards/:whiteboard_id/nodes/batch_delete",
             vec![AccessTokenType::Tenant, AccessTokenType::User],
             option,
         )
+        .path_param("whiteboard_id", query.whiteboard_id)
+        .without_replay()
         .query("client_token", query.client_token)
         .json_body(query.body)?
         .send_response::<BatchDeleteWhiteboardNodeData, BatchDeleteWhiteboardNodeResp>()

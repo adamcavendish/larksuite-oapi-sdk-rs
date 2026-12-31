@@ -1,3 +1,22 @@
+mod mailbox_management;
+pub use mailbox_management::{
+    AccessibleMailboxesUserMailboxResp, AccessibleMailboxesUserMailboxRespData,
+    CreateUserMailboxLabelReqBody, CreateUserMailboxLabelResp, CreateUserMailboxLabelRespData,
+    CreateUserMailboxTemplateReqBody, CreateUserMailboxTemplateResp,
+    CreateUserMailboxTemplateRespData, EmailInfo, GetSignaturesUserMailboxSettingResp,
+    GetSignaturesUserMailboxSettingRespData, GetUserMailboxTemplateResp,
+    GetUserMailboxTemplateRespData, LabelInput, ListThreadMessageUserMailboxMessageQuery,
+    ListThreadMessageUserMailboxMessageResp, ListThreadMessageUserMailboxMessageRespData,
+    ListUserMailboxTemplateResp, ListUserMailboxTemplateRespData, MailHeader, MessageMeta,
+    MultiEntityResource, MultiEntitySearchItem, PatchUserMailboxLabelReqBody,
+    PatchUserMailboxLabelResp, PatchUserMailboxLabelRespData, ProfileUserMailboxResp,
+    ProfileUserMailboxRespData, SearchMultiEntityReqBody, SearchMultiEntityResp,
+    SearchMultiEntityRespData, SendAsUserMailboxSettingResp, SendAsUserMailboxSettingRespData,
+    Template, TemplateAttachment, UpdateUserMailboxTemplateReqBody, UpdateUserMailboxTemplateResp,
+    UpdateUserMailboxTemplateRespData, UserMailboxSignature, UserMailboxSignatureI18nVal,
+    UserMailboxSignatureImage, UserMailboxSignatureUsage, UserMailboxTemplateResource,
+};
+
 use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
@@ -1144,6 +1163,9 @@ pub struct Message {
     pub references: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body_calendar: Option<String>,
+    /// Applink.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub applink: Option<String>,
 }
 
 /// A mail conversation and its messages.
@@ -2219,6 +2241,9 @@ pub struct SendUserMailboxMessageReqBody {
     pub dedupe_key: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub head_from: Option<MailAddress>,
+    /// EML headers to include in the outgoing message.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub headers: Option<MailHeader>,
 }
 
 redacted_debug!(SendUserMailboxMessageReqBody);

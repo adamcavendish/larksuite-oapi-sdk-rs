@@ -1,3 +1,9 @@
+mod offer_details;
+pub use offer_details::{
+    JobBrand, JobDetailBrand, ObjectIdName, OfferCostCenterAllocation,
+    OfferCostCenterAllocationInput, OfferNationality, OfferWorkforceCity,
+};
+
 use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
@@ -66,6 +72,9 @@ pub struct Job {
     pub subject: Option<IdNameObject>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub address_list: Option<Vec<IdNameObject>>,
+    /// Brand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brand: Option<JobBrand>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -519,6 +528,9 @@ pub struct JobDetailBasicInfo {
     pub target_major_list: Option<Vec<JobDetailIdName>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub storefront_mode: Option<i32>,
+    /// Brand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brand: Option<JobDetailBrand>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -541,6 +553,18 @@ pub struct JobRequirementSimple {
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub department_id: Option<String>,
+    /// Department.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub department: Option<BasicDepartmentInfo>,
+    /// Employee type.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub employee_type: Option<IdNameObject>,
+    /// Employment job.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub employment_job: Option<IdNameObject>,
+    /// Position.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<IdNameObject>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1121,6 +1145,60 @@ pub struct OfferBasicInfoV2 {
     pub customize_info_list: Option<Vec<ApplicationOfferCustomValue>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub create_time: Option<String>,
+    /// Company main body id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub company_main_body_id: Option<String>,
+    /// Contract term type.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contract_term_type: Option<IdNameObject>,
+    /// Contract term type id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contract_term_type_id: Option<String>,
+    /// Contract type.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contract_type: Option<IdNameObject>,
+    /// Contract type id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contract_type_id: Option<String>,
+    /// Cost centers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_centers: Option<Vec<OfferCostCenterAllocation>>,
+    /// Employee subtype.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub employee_subtype: Option<IdNameObject>,
+    /// Employee subtype id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub employee_subtype_id: Option<String>,
+    /// Employment job.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub employment_job: Option<IdNameObject>,
+    /// Job grade.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_grade: Option<IdNameObject>,
+    /// Nationality.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nationality: Option<OfferNationality>,
+    /// Nationality code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nationality_code: Option<String>,
+    /// Pathway.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pathway: Option<IdNameObject>,
+    /// Position.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<IdNameObject>,
+    /// Provident fund city.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provident_fund_city: Option<IdNameObject>,
+    /// Provident fund city id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provident_fund_city_id: Option<String>,
+    /// Social security city.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub social_security_city: Option<IdNameObject>,
+    /// Social security city id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub social_security_city_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1357,6 +1435,9 @@ pub struct Test {
     pub review_created_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_at: Option<String>,
+    /// Reviewer assignment id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer_assignment_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -2143,6 +2224,9 @@ pub struct InterviewFeedbackForm {
     pub score_calculation_config: Option<ScoreCalculationConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub modules: Option<Vec<InterviewFeedbackFormModule>>,
+    /// Biz id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub biz_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -2951,6 +3035,9 @@ pub struct TripartiteAgreementInfo {
     pub create_time: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub modify_time: Option<String>,
+    /// Detail url.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -3002,6 +3089,24 @@ pub struct BackgroundCheckOrder {
     pub location_code: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remark: Option<String>,
+    /// Attachment resume id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachment_resume_id: Option<String>,
+    /// Creator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creator: Option<JobUserInfo>,
+    /// Expected entry time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_entry_time: Option<i64>,
+    /// Location.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<CodeNameObject>,
+    /// Office location.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub office_location: Option<CodeNameObject>,
+    /// Office location code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub office_location_code: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -3021,6 +3126,9 @@ pub struct BackgroundCheckOrderFeedbackInfo {
     pub create_time: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report_name: Option<String>,
+    /// Information disclosures.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub information_disclosures: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -6743,6 +6851,9 @@ pub struct Offer {
     pub job_family: Option<IdNameObject>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job_level: Option<IdNameObject>,
+    /// Offer usage status.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offer_usage_status: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -6901,6 +7012,75 @@ pub struct ApplicationOfferBasicInfo {
     pub common_attachment_id_list: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pathway_id: Option<String>,
+    /// Company main body.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub company_main_body: Option<IdNameObject>,
+    /// Company main body id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub company_main_body_id: Option<String>,
+    /// Contract term type.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contract_term_type: Option<IdNameObject>,
+    /// Contract term type id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contract_term_type_id: Option<String>,
+    /// Contract type.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contract_type: Option<IdNameObject>,
+    /// Contract type id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contract_type_id: Option<String>,
+    /// Cost centers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_centers: Option<Vec<OfferCostCenterAllocation>>,
+    /// Creator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creator: Option<JobUserInfo>,
+    /// Department.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub department: Option<BasicDepartmentInfo>,
+    /// Employee subtype.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub employee_subtype: Option<IdNameObject>,
+    /// Employee subtype id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub employee_subtype_id: Option<String>,
+    /// Employment job.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub employment_job: Option<IdNameObject>,
+    /// Job grade.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_grade: Option<IdNameObject>,
+    /// Leader.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leader: Option<JobUserInfo>,
+    /// Nationality.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nationality: Option<OfferNationality>,
+    /// Nationality code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nationality_code: Option<String>,
+    /// Owner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<JobUserInfo>,
+    /// Pathway.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pathway: Option<IdNameObject>,
+    /// Position.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<IdNameObject>,
+    /// Provident fund city.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provident_fund_city: Option<OfferWorkforceCity>,
+    /// Provident fund city id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provident_fund_city_id: Option<String>,
+    /// Social security city.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub social_security_city: Option<OfferWorkforceCity>,
+    /// Social security city id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub social_security_city_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -7075,6 +7255,30 @@ pub struct OfferBasicInfo {
     pub onboard_city: Option<IdNameObject>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job_requirement: Option<IdNameObject>,
+    /// Company main body id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub company_main_body_id: Option<String>,
+    /// Contract term type id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contract_term_type_id: Option<String>,
+    /// Contract type id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contract_type_id: Option<String>,
+    /// Cost centers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_centers: Option<Vec<OfferCostCenterAllocationInput>>,
+    /// Employee subtype id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub employee_subtype_id: Option<String>,
+    /// Nationality code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nationality_code: Option<String>,
+    /// Provident fund city id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provident_fund_city_id: Option<String>,
+    /// Social security city id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub social_security_city_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -7136,6 +7340,9 @@ pub struct JobRequirement {
     pub job_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job_type: Option<IdNameObject>,
+    /// Employee subtype id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub employee_subtype_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -7220,6 +7427,24 @@ pub struct JobRequirementDto {
     pub approval_status: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub count_data: Option<JrCountDataInfo>,
+    /// Creator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creator: Option<JobUserInfo>,
+    /// Employee subtype.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub employee_subtype: Option<IdNameObject>,
+    /// Employee subtype id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub employee_subtype_id: Option<String>,
+    /// Employment job.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub employment_job: Option<IdNameObject>,
+    /// Jobs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jobs: Option<Vec<ObjectIdName>>,
+    /// Position.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<IdNameObject>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

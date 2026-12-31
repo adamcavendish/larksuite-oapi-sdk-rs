@@ -2969,3 +2969,136 @@ async fn personal_mail_writes_are_single_attempt_for_typed_and_raw_requests() {
     assert_eq!(requests.lock().unwrap().len(), 30);
     server.abort();
 }
+
+#[tokio::test]
+async fn mailbox_management_requires_user_identity_for_me_before_token_lookup() {
+    let (addr, server, requests) = mock_server_with_requests(vec![success(json!({}))]).await;
+    let client = client(addr);
+    let mail = client.mail();
+    for option in [tenant(), RequestOption::default()] {
+        for err in [
+            mail.user_mailbox
+                .accessible_mailboxes("me", &option)
+                .await
+                .unwrap_err(),
+            mail.user_mailbox_label
+                .delete("me", "label", &option)
+                .await
+                .unwrap_err(),
+            mail.user_mailbox_message
+                .list_thread_message("me", "thread", &Default::default(), &option)
+                .await
+                .unwrap_err(),
+            mail.user_mailbox_setting
+                .send_as("me", &option)
+                .await
+                .unwrap_err(),
+            mail.user_mailbox_template()
+                .get("me", "template", &option)
+                .await
+                .unwrap_err(),
+            mail.user_mailbox_template()
+                .list("me", &option)
+                .await
+                .unwrap_err(),
+            mail.user_mailbox_template()
+                .delete("me", "template", &option)
+                .await
+                .unwrap_err(),
+        ] {
+            assert!(matches!(err, LarkError::IllegalParam(_)));
+        }
+    }
+    assert!(requests.lock().unwrap().is_empty());
+    mail.user_mailbox_template()
+        .list("me", &user())
+        .await
+        .unwrap();
+    mail.user_mailbox_template()
+        .list("example@example.invalid", &tenant())
+        .await
+        .unwrap();
+    server.abort();
+    assert_eq!(requests.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn template_writes_redact_identifiers_and_payloads_on_every_request_api() {
+    use larksuite_oapi_sdk_rs::service::mail::{Template, UpdateUserMailboxTemplateReqBody};
+
+    static LOGS: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+    let _guard = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(|| LOGS.make_writer())
+            .finish(),
+    );
+    let rejected = http_response_with_headers(
+        200,
+        "X-Request-Id: safe-id\r\nContent-Type: application/json\r\n",
+        r#"{"code":7654,"msg":"private-echo","data":"private-bad"}"#,
+    );
+    let (addr, server, requests) = mock_server_with_requests(vec![rejected; 4]).await;
+    let client = LarkClient::builder("app", "secret")
+        .base_url(format!("http://{addr}"))
+        .log_req_at_debug()
+        .build()
+        .unwrap();
+    let option = user();
+    let mailbox = "private-mail@example.invalid";
+    let id = "private-template";
+    let mut template = Template::default();
+    template.template_content = Some("private-content".into());
+    let mut body = UpdateUserMailboxTemplateReqBody::default();
+    body.template = Some(template);
+    let mut raw = ApiReq::new(
+        http::Method::PUT,
+        format!("/open-apis/mail/v1/user_mailboxes/{mailbox}/templates/{id}"),
+    );
+    raw.body = Some(ReqBody::json(&body).unwrap());
+    for err in [
+        client
+            .mail()
+            .user_mailbox
+            .profile(mailbox, &option)
+            .await
+            .unwrap_err(),
+        client
+            .mail()
+            .user_mailbox_template()
+            .update(mailbox, id, &body, &option)
+            .await
+            .unwrap_err(),
+        client
+            .raw_request_typed_with_token::<serde_json::Value>(
+                raw.clone(),
+                AccessTokenType::User,
+                &option,
+            )
+            .await
+            .unwrap_err(),
+        client
+            .go_compatibility()
+            .request(
+                GoCompatibilityEndpoint::PutMailV1UserMailboxesByUserMailboxIdTemplatesByTemplateId,
+                [("user_mailbox_id", mailbox), ("template_id", id)],
+                [] as [(&str, &str); 0],
+                raw.body,
+                &option,
+            )
+            .await
+            .unwrap_err(),
+    ] {
+        assert!(!format!("{err:?} {err}").contains("private-"));
+        assert!(
+            matches!(err, LarkError::Api(e) if e.code == 7654 && e.error.as_ref().and_then(|v| v.log_id.as_deref()) == Some("safe-id"))
+        );
+    }
+    server.abort();
+    assert_eq!(requests.lock().unwrap().len(), 4);
+    let logs = String::from_utf8(LOGS.lock().unwrap().clone()).unwrap();
+    assert!(logs.contains("user_mailboxes/:user_mailbox_id/templates/:template_id"));
+    assert!(logs.contains("user_mailboxes/:user_mailbox_id/profile"));
+    assert!(!logs.contains("private-"));
+}

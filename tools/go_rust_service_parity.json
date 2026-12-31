@@ -3,10 +3,10 @@
   "go_catalog_sha256": "83740c5c71fba95bfe238a33c4a7510d39b89d64e9c17097d616e3b7499c6ce4",
   "summary": {
     "go_contracts": 1643,
-    "rust_direct_contracts": 1992,
+    "rust_direct_contracts": 2087,
     "go_compatibility_bridge_contracts": 195,
-    "typed_matches": 1527,
-    "bridge_matches": 100,
+    "typed_matches": 1623,
+    "bridge_matches": 4,
     "metadata_mismatches": 15,
     "missing_contracts": 0,
     "intentional_omissions": 1,
@@ -141,7 +141,7 @@
         {
           "source_file": "src/service/compensation/v1.rs",
           "function": "list",
-          "line": 785,
+          "line": 797,
           "method": "GET",
           "path": "/open-apis/compensation/v1/change_reasons",
           "token_types": [
@@ -169,7 +169,7 @@
         {
           "source_file": "src/service/compensation/v1.rs",
           "function": "list",
-          "line": 812,
+          "line": 824,
           "method": "GET",
           "path": "/open-apis/compensation/v1/indicators",
           "token_types": [
@@ -197,7 +197,7 @@
         {
           "source_file": "src/service/compensation/v1.rs",
           "function": "list",
-          "line": 839,
+          "line": 851,
           "method": "GET",
           "path": "/open-apis/compensation/v1/items",
           "token_types": [
@@ -225,7 +225,7 @@
         {
           "source_file": "src/service/compensation/v1.rs",
           "function": "list",
-          "line": 716,
+          "line": 728,
           "method": "GET",
           "path": "/open-apis/compensation/v1/plans",
           "token_types": [
@@ -281,7 +281,7 @@
         {
           "source_file": "src/service/im/v1.rs",
           "function": "get",
-          "line": 2528,
+          "line": 2555,
           "method": "GET",
           "path": "/open-apis/im/v1/files/{}",
           "token_types": [
@@ -309,7 +309,7 @@
         {
           "source_file": "src/service/im/v1.rs",
           "function": "get",
-          "line": 2588,
+          "line": 2615,
           "method": "GET",
           "path": "/open-apis/im/v1/images/{}",
           "token_types": [
@@ -337,7 +337,7 @@
         {
           "source_file": "src/service/im/v1.rs",
           "function": "merge_forward",
-          "line": 1904,
+          "line": 1931,
           "method": "POST",
           "path": "/open-apis/im/v1/messages/merge_forward",
           "token_types": [
@@ -365,7 +365,7 @@
         {
           "source_file": "src/service/im/v1.rs",
           "function": "update",
-          "line": 1740,
+          "line": 1767,
           "method": "PUT",
           "path": "/open-apis/im/v1/messages/{}",
           "token_types": [

@@ -1,3 +1,11 @@
+mod subscriptions;
+pub use subscriptions::{
+    CreateFileCommentReplyQuery, CreateFileCommentReplyReqBody, CreateFileCommentReplyResp,
+    CreateFileCommentReplyRespData, FileCommentV2BatchQueryReactionData,
+    SubscriptionStatusUserResp, SubscriptionStatusUserRespData, SubscriptionUserReqBody,
+    UserResource,
+};
+
 use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
@@ -755,6 +763,9 @@ pub struct BatchQueryMetaRespData {
 #[non_exhaustive]
 pub struct AuthPermissionMemberRespData {
     pub auth_result: Option<bool>,
+    /// Owner id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

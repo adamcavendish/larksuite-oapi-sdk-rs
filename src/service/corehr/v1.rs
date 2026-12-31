@@ -976,6 +976,9 @@ pub struct JobData {
     pub pathway_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job_data_reason: Option<CorehrEnum>,
+    /// Social security city china only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub social_security_city_china_only: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1365,6 +1368,9 @@ pub struct MatchCompensationStandardRespData {
     pub grade: Option<CpstGrade>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effective_time: Option<String>,
+    /// Standard name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standard_name: Option<CpstI18n>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -3337,6 +3343,9 @@ pub struct TransferInfo {
     pub original_pathway: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_pathway: Option<String>,
+    /// Job requirement id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_requirement_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

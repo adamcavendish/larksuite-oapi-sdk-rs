@@ -154,6 +154,12 @@ pub struct Meeting {
     /// Associated calendar event, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub calendar_event_id: Option<String>,
+    /// Chat id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_id: Option<String>,
+    /// Whether the meeting is external to the current operator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_external_to_operator: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

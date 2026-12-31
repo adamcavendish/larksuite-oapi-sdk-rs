@@ -7,6 +7,8 @@ examples, features, and coverage.
 - [Tutorial: build a Lark / Feishu bot](tutorial-build-a-feishu-bot.md) is a
   newcomer walkthrough for receiving and replying to messages over a WebSocket
   long connection, without exposing a public callback URL.
+- [Typed service operations](typed-service-operations.md) maps HTTP routes to
+  Rust methods, token kinds and examples for compatibility endpoints.
 - [Go service and event compatibility](go-compatibility.md) covers raw
   requests, the compatibility bridge, and reproducible Go-to-Rust checks.
 - [Admin AI usage](admin-ai-usage.md) covers tenant usage logs, time units and pagination.

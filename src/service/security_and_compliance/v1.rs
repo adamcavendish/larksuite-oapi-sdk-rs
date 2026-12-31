@@ -1,3 +1,12 @@
+mod migrations;
+pub use migrations::{
+    CancelUserMigrationReqBody, CreateUserMigrationReqBody, CreateUserMigrationResp,
+    CreateUserMigrationRespData, GetMultiGeoEntityTenantResp, GetMultiGeoEntityTenantRespData,
+    GetUserMigrationResp, GetUserMigrationRespData, MultiGeoEntityResource,
+    SearchUserMigrationReqBody, SearchUserMigrationResp, SearchUserMigrationRespData, Tenant,
+    UserMigration, UserMigrationResource,
+};
+
 use serde::{Deserialize, Serialize};
 
 use crate::config::Config;

@@ -100,6 +100,9 @@ pub struct DocFilter {
     pub my_comment_time: Option<TimeRange>,
     #[serde(default)]
     pub original_creator_ids: Vec<String>,
+    /// Restrict results to these document security label IDs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secure_label_ids: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -131,6 +134,9 @@ pub struct WikiFilter {
     pub my_comment_time: Option<TimeRange>,
     #[serde(default)]
     pub original_creator_ids: Vec<String>,
+    /// Restrict results to these document security label IDs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secure_label_ids: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

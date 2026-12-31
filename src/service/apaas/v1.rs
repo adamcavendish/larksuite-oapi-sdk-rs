@@ -1,3 +1,9 @@
+mod tenant_metrics;
+pub use tenant_metrics::{
+    QueryTenantAppMetricsReqBody, QueryTenantAppMetricsResp, QueryTenantAppMetricsRespData,
+    TenantAppMetrics, TenantAppMetricsResource,
+};
+
 use serde::{Deserialize, Serialize};
 
 use crate::config::Config;

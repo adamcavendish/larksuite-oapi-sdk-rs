@@ -1,3 +1,8 @@
+mod basic_users;
+pub use basic_users::{
+    BasicBatchUserReqBody, BasicBatchUserResp, BasicBatchUserRespData, BasicUser, I18nName,
+};
+
 use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
@@ -305,6 +310,9 @@ pub struct User {
     pub department_path: Option<Vec<DepartmentDetail>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dotted_line_leader_user_ids: Option<Vec<String>>,
+    /// Whether the platform identifies this member as an agent employee.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_agent: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -554,6 +562,9 @@ pub struct DeleteUserReqBody {
     pub email_acceptor: Option<ResourceAcceptor>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub anycross_acceptor_user_id: Option<String>,
+    /// Recipient of the departing user’s agent employees, using the selected user ID type.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_employee_acceptor_user_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
