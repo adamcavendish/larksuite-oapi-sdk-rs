@@ -29,7 +29,9 @@ mod message_search;
 mod reaction_batch;
 pub use batch::*;
 pub use chat_preferences::*;
-pub use complete_download::{CompleteMessageResourceStream, MessageResourceDownloadFailure};
+pub use complete_download::{
+    CompleteDownloadOptions, CompleteMessageResourceStream, MessageResourceDownloadFailure,
+};
 pub use discovery::*;
 pub use feed_groups::*;
 pub use flags::*;

@@ -1,9 +1,10 @@
-use super::prelude::*;
 use std::time::Duration;
 
+use super::prelude::*;
 use larksuite_oapi_sdk_rs::service::common::{DownloadBody, DownloadStreamResp};
 use larksuite_oapi_sdk_rs::service::im::{
-    CompleteMessageResourceStream, MessageResourceDownloadFailure as Failure,
+    CompleteDownloadOptions, CompleteMessageResourceStream,
+    MessageResourceDownloadFailure as Failure, ReplyMessageReqBody,
 };
 use larksuite_oapi_sdk_rs::{LarkClient, LarkError};
 
@@ -499,12 +500,153 @@ async fn complete_resumes_a_truncated_range_with_the_original_validator() {
 }
 
 #[tokio::test]
+async fn complete_can_resume_once_without_retrying_other_requests() {
+    let truncated = "HTTP/1.1 206 OK\r\nContent-Range: bytes 0-7/8\r\nETag: \"v1\"\r\nContent-Length: 8\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nabc";
+    let (addr, _server, requests) = mock_server_with_requests(vec![
+        truncated.into(),
+        part(
+            "3-7/8",
+            "ETag: \"v1\"\r\nContent-Type: application/octet-stream\r\n",
+            "defgh",
+        ),
+        truncated.into(),
+        http_response(504, "{}"),
+        http_response(200, r#"{"code":0,"data":{}}"#),
+    ])
+    .await;
+    let client = LarkClient::builder("app", "secret")
+        .base_url(format!("http://{addr}"))
+        .max_retries(1)
+        .build()
+        .unwrap();
+    let user = download_user();
+    let mut stream = client
+        .im()
+        .message_resource
+        .get_complete_stream_with_options(
+            &file_query(),
+            &user,
+            &CompleteDownloadOptions::default().max_resume_attempts(1),
+        )
+        .await
+        .unwrap();
+    assert_eq!(stream.content_type(), Some("text/plain; charset=utf-8"));
+    assert_eq!(collect_file(&mut stream).await.unwrap(), b"abcdefgh");
+    assert_eq!(stream.content_type(), Some("text/plain; charset=utf-8"));
+
+    let mut other = open_file(&client, &user).await.unwrap();
+    let err = collect_file(&mut other).await.unwrap_err();
+    assert_eq!(
+        err.message_resource_download_failure(),
+        Some(&Failure::Interrupted)
+    );
+    let reply = ReplyMessageReqBody::default().uuid("one-reply");
+    assert!(matches!(
+        client.im().message.reply("msg", &reply, &user).await,
+        Err(LarkError::ServerTimeout(_))
+    ));
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 4);
+    assert!(requests[1].contains("range: bytes=3-7\r\n"));
+    assert!(requests[1].contains("if-range: \"v1\"\r\n"));
+    assert!(requests[1].contains("authorization: Bearer download-user\r\n"));
+    assert!(requests[3].starts_with("POST /open-apis/im/v1/messages/msg/reply "));
+}
+
+#[tokio::test]
+async fn complete_resume_budget_spans_parts_but_excludes_normal_continuations() {
+    let interrupted = |range: &str, body: &str| {
+        format!(
+            "HTTP/1.1 206 OK\r\nContent-Range: bytes {range}\r\nContent-Length: 2\r\n\r\n{body}"
+        )
+    };
+    for (limit, count) in [(Some(0), 2), (Some(1), 4), (None, 5)] {
+        let (addr, _server, requests) = mock_server_with_requests(vec![
+            part("0-0/5", "", "a"),
+            interrupted("1-2/5", "b"),
+            part("2-2/5", "Content-Type: text/plain\r\n", "c"),
+            interrupted("3-4/5", "d"),
+            part("4-4/5", "", "e"),
+        ])
+        .await;
+        let client = client_for(addr);
+        let mut options = CompleteDownloadOptions::default();
+        if let Some(limit) = limit {
+            options = options.max_resume_attempts(limit);
+        }
+        let mut stream = client
+            .im()
+            .message_resource
+            .get_complete_stream_with_options(&file_query(), &download_user(), &options)
+            .await
+            .unwrap();
+        let result = collect_file(&mut stream).await;
+        if limit.is_some() {
+            assert_eq!(
+                result.unwrap_err().message_resource_download_failure(),
+                Some(&Failure::Interrupted)
+            );
+        } else {
+            assert_eq!(result.unwrap(), b"abcde");
+        }
+        assert_eq!(stream.content_type(), None);
+        assert_eq!(requests.lock().unwrap().len(), count);
+    }
+}
+
+#[tokio::test]
+async fn complete_exposes_content_type_before_reading_a_json_attachment() {
+    let (addr, _server, requests, release) = mock_server_with_gated_body(
+        200,
+        "Content-Type: application/json\r\n",
+        "",
+        vec![r#"{"code":230001,"msg":"fixture"}"#],
+    )
+    .await;
+    let client = client_for(addr);
+    let mut stream =
+        tokio::time::timeout(Duration::from_secs(2), open_file(&client, &download_user()))
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(stream.file_name(), None);
+    assert_eq!(stream.content_type(), Some("application/json"));
+    assert_eq!(stream.content_length(), Some(31));
+    release.send(()).unwrap();
+    assert_eq!(
+        collect_file(&mut stream).await.unwrap(),
+        br#"{"code":230001,"msg":"fixture"}"#
+    );
+    assert_eq!(requests.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn complete_ignores_ambiguous_content_types_without_rejecting_the_file() {
+    for headers in [
+        "Content-Type:\r\n",
+        "Content-Type: application/json\r\nContent-Type: text/plain\r\n",
+        "Content-Type: application/octet-stream; name=文件\r\n",
+    ] {
+        let (addr, _server, _) =
+            mock_server_with_requests(vec![http_response_with_headers(200, headers, "abc")]).await;
+        let client = client_for(addr);
+        let mut stream = open_file(&client, &download_user()).await.unwrap();
+        assert_eq!(stream.content_type(), None);
+        assert_eq!(collect_file(&mut stream).await.unwrap(), b"abc");
+    }
+}
+
+#[tokio::test]
 async fn complete_accepts_full_json_attachments_and_falls_back_only_on_the_probe() {
     let body = r#"{"code":99991663,"msg":"an attachment"}"#;
     for (kind, status) in [("file", 200), ("file", 400), ("file", 416), ("image", 200)] {
         let mut replies = Vec::new();
         if status != 200 {
-            replies.push(http_response(status, "unsupported"));
+            replies.push(http_response_with_headers(
+                status,
+                "Content-Type: text/plain\r\n",
+                "unsupported",
+            ));
         }
         replies.push(http_response(200, body));
         let (addr, _server, requests) = mock_server_with_requests(replies).await;
@@ -522,6 +664,7 @@ async fn complete_accepts_full_json_attachments_and_falls_back_only_on_the_probe
             )
             .await
             .unwrap();
+        assert_eq!(stream.content_type(), Some("application/json"));
         assert_eq!(collect_file(&mut stream).await.unwrap(), body.as_bytes());
         let requests = requests.lock().unwrap();
         assert_eq!(requests.len(), if status == 200 { 1 } else { 2 });

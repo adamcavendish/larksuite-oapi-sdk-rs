@@ -4,7 +4,8 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use http::header::{
-    ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_RANGE, ETAG, HeaderMap, HeaderValue, IF_RANGE, RANGE,
+    ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_RANGE, CONTENT_TYPE, ETAG, HeaderMap, HeaderValue,
+    IF_RANGE, RANGE,
 };
 use serde::de::IgnoredAny;
 
@@ -94,6 +95,26 @@ struct Part {
     end_exclusive: Option<u64>,
 }
 
+/// Recovery settings for a single complete IM attachment download.
+#[derive(Debug, Clone, Copy, Default)]
+#[must_use]
+pub struct CompleteDownloadOptions {
+    max_resume_attempts: Option<u32>,
+}
+
+impl CompleteDownloadOptions {
+    /// Limit extra range requests after interrupted HTTP 206 bodies across this download.
+    /// Zero disables recovery. Normal range continuations do not consume this budget.
+    ///
+    /// By default, each part can resume up to the client's `max_retries` minus one.
+    /// An explicit limit replaces that setting for body recovery only. The SDK still
+    /// allows at most three consecutive resumes and three seconds of total backoff.
+    pub fn max_resume_attempts(mut self, attempts: u32) -> Self {
+        self.max_resume_attempts = Some(attempts);
+        self
+    }
+}
+
 /// A pull-based, validated IM attachment download. Read to successful EOF
 /// before publishing the file. Drop the stream to cancel outstanding work.
 pub struct CompleteMessageResourceStream<'a> {
@@ -101,12 +122,14 @@ pub struct CompleteMessageResourceStream<'a> {
     query: GetMessageResourceDownloadQuery<'a>,
     option: RequestOption,
     file_name: Option<String>,
+    content_type: Option<HeaderValue>,
     total: Option<u64>,
     validator: Option<HeaderValue>,
     delivered: u64,
     part: Option<Part>,
     responses_left: u64,
-    retries: u32,
+    resumes_left: Option<u32>,
+    consecutive_resumes: u32,
     wait_left: Duration,
     finished: bool,
 }
@@ -118,12 +141,28 @@ impl<'a> MessageResourceDownload<'a> {
     /// sequential 32 MiB ranges. Images use one full response. Read through
     /// [`CompleteMessageResourceStream::next_chunk`] until it returns `Ok(None)`.
     /// A ranged body interrupted in transit can resume at the delivered offset.
+    /// Use [`Self::get_complete_stream_with_options`] to set a download-wide resume limit.
     /// The SDK owns Range, If-Range and Accept-Encoding and rejects redirects.
     /// Use [`Self::get_stream_by_query`] for raw response headers or custom ranges.
     pub async fn get_complete_stream_by_query(
         &self,
         query: &GetMessageResourceDownloadQuery<'a>,
         option: &RequestOption,
+    ) -> Result<CompleteMessageResourceStream<'a>, LarkError> {
+        self.get_complete_stream_with_options(query, option, &CompleteDownloadOptions::default())
+            .await
+    }
+
+    /// Open a complete attachment with a user or tenant token and per-download recovery settings.
+    ///
+    /// The access requirements and range checks are the same as for
+    /// [`Self::get_complete_stream_by_query`]. Each HTTP request keeps the client's
+    /// retry policy, including credential refresh.
+    pub async fn get_complete_stream_with_options(
+        &self,
+        query: &GetMessageResourceDownloadQuery<'a>,
+        option: &RequestOption,
+        options: &CompleteDownloadOptions,
     ) -> Result<CompleteMessageResourceStream<'a>, LarkError> {
         validate_path_id("message_id", query.message_id)?;
         validate_path_id("file_key", query.file_key)?;
@@ -153,12 +192,14 @@ impl<'a> MessageResourceDownload<'a> {
             query: *query,
             option: option.clone(),
             file_name: None,
+            content_type: None,
             total: None,
             validator: None,
             delivered: 0,
             part: None,
             responses_left: 0,
-            retries: 0,
+            resumes_left: options.max_resume_attempts,
+            consecutive_resumes: 0,
             wait_left: Duration::from_secs(3),
             finished: false,
         };
@@ -178,6 +219,12 @@ impl CompleteMessageResourceStream<'_> {
     /// The filename suggested by the first usable response. Treat it as untrusted.
     pub fn file_name(&self) -> Option<&str> {
         self.file_name.as_deref()
+    }
+
+    /// The first accepted response's untrusted Content-Type, including parameters.
+    /// Missing, empty, repeated or non-text values yield `None`. No body bytes are read.
+    pub fn content_type(&self) -> Option<&str> {
+        self.content_type.as_ref()?.to_str().ok()
     }
 
     /// Size in bytes of the entire attachment, if known.
@@ -268,6 +315,11 @@ impl CompleteMessageResourceStream<'_> {
         }
         if self.total.is_none() {
             self.file_name = response.file_name.take();
+            let mut types = meta.header.get_all(CONTENT_TYPE).iter();
+            self.content_type = types
+                .next()
+                .filter(|value| !value.is_empty() && types.next().is_none())
+                .cloned();
             self.total = total;
             // Bound amplification even if the server returns one byte at a time.
             self.responses_left = total
@@ -326,7 +378,7 @@ impl CompleteMessageResourceStream<'_> {
                     if self.total.is_none_or(|total| total == self.delivered) {
                         return Ok(None);
                     }
-                    self.retries = 0;
+                    self.consecutive_resumes = 0;
                     None
                 }
                 Err(LarkError::Http(aioduct::Error::Hyper(ref error)))
@@ -335,19 +387,26 @@ impl CompleteMessageResourceStream<'_> {
                     return Err(failure(meta, Failure::Interrupted));
                 }
                 _ => {
+                    let exhausted = match self.resumes_left {
+                        Some(left) => left == 0,
+                        None => self.consecutive_resumes + 1 >= self.config.max_retries(),
+                    };
                     if meta.status_code != 206
                         || self.total == Some(self.delivered)
-                        || self.retries >= 3
-                        || self.retries + 1 >= self.config.max_retries()
+                        || self.consecutive_resumes >= 3
+                        || exhausted
                     {
                         return Err(failure(meta, Failure::Interrupted));
                     }
-                    let delay = Duration::from_millis(300 << self.retries);
+                    let delay = Duration::from_millis(300 << self.consecutive_resumes);
                     self.wait_left = self
                         .wait_left
                         .checked_sub(delay)
                         .ok_or_else(|| failure(meta, Failure::Interrupted))?;
-                    self.retries += 1;
+                    self.consecutive_resumes += 1;
+                    if let Some(left) = &mut self.resumes_left {
+                        *left -= 1;
+                    }
                     Some(delay)
                 }
             };
