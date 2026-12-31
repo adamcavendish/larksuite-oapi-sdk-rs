@@ -143,6 +143,74 @@ async fn im_writes_retry_after_504_only_with_a_nonblank_uuid() {
 }
 
 #[tokio::test]
+async fn im_uploads_do_not_replay_after_a_gateway_timeout_redirect_or_token_rejection() {
+    for resource in ["files", "images"] {
+        for status in [504, 307, 401] {
+            let token = |value: &str| {
+                http_response(
+                    200,
+                    &json!({"code":0,"tenant_access_token":value,"expire":7200}).to_string(),
+                )
+            };
+            let failure = match status {
+                307 => http_response_with_headers(307, "Location: /unexpected-replay\r\n", ""),
+                401 => http_response(401, r#"{"code":99991663,"msg":"invalid token"}"#),
+                _ => http_response(504, "{}"),
+            };
+            let (addr, _server, requests) = mock_server_with_requests(vec![
+                token("first"),
+                failure,
+                token("replacement"),
+                success(json!({})),
+            ])
+            .await;
+            let mut builder =
+                LarkClient::builder("app", "secret").base_url(format!("http://{addr}"));
+            if status == 307 {
+                builder = builder.max_retries(1);
+            }
+            let client = builder.build().unwrap();
+            let option = RequestOption::default();
+            let data = b"upload-content".to_vec();
+            let result = if resource == "files" {
+                client
+                    .im()
+                    .file
+                    .create("stream", "example.txt", None, data, &option)
+                    .await
+                    .map(|_| ())
+            } else {
+                client
+                    .im()
+                    .image
+                    .create("message", data, &option)
+                    .await
+                    .map(|_| ())
+            };
+
+            let requests = requests.lock().unwrap();
+            assert_eq!(requests.len(), 2, "{resource} after HTTP {status}");
+            assert!(requests[0].starts_with("POST /open-apis/auth/v3/"));
+            let (headers, body) = requests[1].split_once("\r\n\r\n").unwrap();
+            assert_eq!(
+                headers.lines().next().unwrap(),
+                format!("POST /open-apis/im/v1/{resource} HTTP/1.1")
+            );
+            assert!(headers.contains("authorization: Bearer first"));
+            assert!(body.contains("upload-content"));
+            let error = result.unwrap_err();
+            match status {
+                307 => assert!(
+                    matches!(error, LarkError::Http(aioduct::Error::Status(code)) if code == 307)
+                ),
+                401 => assert!(matches!(error, LarkError::Api(error) if error.code == 99991663)),
+                _ => assert!(matches!(error, LarkError::ServerTimeout(_))),
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn single_attempt_writes_decode_api_errors_even_with_the_download_flag() {
     let (addr, _server, requests) = mock_server_with_requests(vec![http_response(
         200,
