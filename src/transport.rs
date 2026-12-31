@@ -1,8 +1,10 @@
 use std::future::Future;
 use std::pin::Pin;
+use std::time::Duration;
 
 use http::header::{CONTENT_TYPE, HeaderValue, USER_AGENT as UA_HEADER};
 use serde_json::Value;
+use tokio::time::{Instant, timeout};
 use tracing::Instrument;
 
 use crate::config::Config;
@@ -13,7 +15,7 @@ use crate::constants::{
 };
 use crate::error::LarkError;
 use crate::req::{ApiReq, FormDataValue, ReqBody, RequestOption};
-use crate::resp::{ApiResp, CodeError, RawResponse};
+use crate::resp::{ApiResp, CodeError, RawResponse, diagnostic_header_id};
 use crate::token::{AppTicketManager, TokenManager, usable_token};
 
 mod diagnostics;
@@ -714,9 +716,8 @@ impl HttpDiagnostics {
 
 struct ReceivedResponse {
     diagnostics: HttpDiagnostics,
-    status_code: u16,
-    header: http::HeaderMap,
     response: aioduct::Response,
+    body_timeout: Duration,
 }
 
 fn receive_response<'a>(
@@ -727,9 +728,8 @@ fn receive_response<'a>(
     mode: SendMode,
 ) -> BoxFuture<'a, Result<ReceivedResponse, LarkError>> {
     Box::pin(async move {
-        let (diagnostics, response) =
-            send_http_response(config, api_req, option, bearer_token, mode).await?;
-        let status = response.status();
+        let received = send_http_response(config, api_req, option, bearer_token, mode).await?;
+        let status = received.response.status();
         // Some resources decode the redirect itself to preserve diagnostic IDs.
         if mode.restrict_http_replay()
             && status.is_redirection()
@@ -739,30 +739,35 @@ fn receive_response<'a>(
         {
             return Err(LarkError::Http(aioduct::Error::Status(status)));
         }
-        let status_code = status.as_u16();
         if let Err(error) = check_status_errors(
             diagnostic_path(api_req, mode.sensitive()),
-            status_code,
-            response.headers(),
+            status.as_u16(),
+            received.response.headers(),
         ) {
             if mode
                 .sensitive()
                 .is_some_and(|resource| resource.gateway_diagnostics(&api_req.http_method))
             {
-                return Err(
-                    sensitive_gateway_diagnostics(error, response, config.req_timeout).await,
-                );
+                return Err(sensitive_gateway_diagnostics(
+                    error,
+                    received.response,
+                    received.body_timeout,
+                )
+                .await);
             }
             return Err(error);
         }
 
-        Ok(ReceivedResponse {
-            diagnostics,
-            status_code,
-            header: response.headers().clone(),
-            response,
-        })
+        Ok(received)
     })
+}
+
+fn response_body_timeout(status: u16, headers: &http::HeaderMap) -> LarkError {
+    let mut message = format!("timed out reading response body (HTTP {status})");
+    if let Some(id) = diagnostic_header_id(headers) {
+        message.push_str(&format!(" (diagnostic ID: {id})"));
+    }
+    LarkError::ClientTimeout(message)
 }
 
 async fn raw_send_inner(
@@ -774,18 +779,18 @@ async fn raw_send_inner(
 ) -> Result<ApiResp, LarkError> {
     let ReceivedResponse {
         diagnostics,
-        status_code,
-        header,
         response,
+        body_timeout,
     } = receive_response(config, api_req, option, bearer_token, mode).await?;
+    let status_code = response.status().as_u16();
     let mut api_resp = ApiResp {
         status_code,
-        header,
+        header: response.headers().clone(),
         raw_body: Vec::new(),
     };
-    api_resp.raw_body = response
-        .bytes()
+    api_resp.raw_body = timeout(body_timeout, response.bytes())
         .await
+        .map_err(|_| response_body_timeout(status_code, &api_resp.header))?
         .map_err(|error| match mode.sensitive() {
             Some(resource) => resource.body_error(&api_resp),
             None => LarkError::Http(error),
@@ -812,16 +817,24 @@ async fn raw_send_stream_inner(
 ) -> Result<StreamResp, LarkError> {
     let ReceivedResponse {
         diagnostics,
-        status_code,
-        header,
         response,
+        body_timeout,
     } = receive_response(config, api_req, option, bearer_token, mode).await?;
+    let status_code = response.status().as_u16();
+    let header = response.headers().clone();
 
     if let StreamMode::Download { error_limit } = stream_mode
         && !(200..300).contains(&status_code)
         && is_json_header(&header)
     {
-        let raw_body = if let Some(limit) = error_limit {
+        let read_error = async {
+            let Some(limit) = error_limit else {
+                return response
+                    .bytes()
+                    .await
+                    .map(|bytes| bytes.to_vec())
+                    .map_err(LarkError::Http);
+            };
             let mut body = StreamBody::streaming(response.into_bytes_stream());
             let mut bytes = Vec::new();
             while bytes.len() < limit {
@@ -830,10 +843,11 @@ async fn raw_send_stream_inner(
                 };
                 bytes.extend_from_slice(&chunk[..chunk.len().min(limit - bytes.len())]);
             }
-            bytes
-        } else {
-            response.bytes().await.map_err(LarkError::Http)?.to_vec()
+            Ok(bytes)
         };
+        let raw_body = timeout(body_timeout, read_error)
+            .await
+            .map_err(|_| response_body_timeout(status_code, &header))??;
         log_buffered_response(config, &diagnostics, status_code, &header, &raw_body);
 
         return Ok(StreamResp {
@@ -864,7 +878,7 @@ async fn send_http_response(
     option: &RequestOption,
     bearer_token: Option<&str>,
     mode: SendMode,
-) -> Result<(HttpDiagnostics, aioduct::Response), LarkError> {
+) -> Result<ReceivedResponse, LarkError> {
     let full_url = if matches!(mode, SendMode::ResolvedAbsolute | SendMode::OAuthGrantOnce) {
         api_req.api_path.clone()
     } else {
@@ -1038,6 +1052,9 @@ async fn send_http_response(
         }
     }
 
+    // aioduct's timeout ends at the headers. Only SDK-owned body reads
+    // consume the rest of this attempt's budget.
+    let started = Instant::now();
     let response = builder.send().await.map_err(|e| {
         let url = HttpDiagnostics::new(&e.url().to_string(), &api_req.http_method, mode).url;
         let err = e.into_error();
@@ -1060,7 +1077,11 @@ async fn send_http_response(
         }
     })?;
 
-    Ok((diagnostics, response))
+    Ok(ReceivedResponse {
+        diagnostics,
+        response,
+        body_timeout: config.req_timeout.saturating_sub(started.elapsed()),
+    })
 }
 
 fn check_status_errors(

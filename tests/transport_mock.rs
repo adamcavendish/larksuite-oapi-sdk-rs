@@ -2,12 +2,19 @@ mod common;
 use common::{http_response, http_response_with_headers, mock_server, mock_server_with_requests};
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use larksuite_oapi_sdk_rs::LarkClient;
 use larksuite_oapi_sdk_rs::constants::AccessTokenType;
 use larksuite_oapi_sdk_rs::error::LarkError;
 use larksuite_oapi_sdk_rs::req::{ApiReq, FormDataField, FormDataValue, ReqBody, RequestOption};
+use larksuite_oapi_sdk_rs::service::im::v1::{
+    GetMessageResourceDownloadQuery, ReplyMessageReqBody,
+};
 use larksuite_oapi_sdk_rs::token::{ClientAssertionProvider, Token};
+use tokio::io::{AsyncWriteExt, BufReader};
+use tokio::net::TcpListener;
+use tokio::time::{advance, pause, resume, timeout};
 
 fn client_for(addr: std::net::SocketAddr) -> LarkClient {
     LarkClient::builder("test_app_id", "test_secret")
@@ -53,6 +60,138 @@ async fn transport_successful_json_response() {
     assert_eq!(resp.status_code, 200);
     let parsed: serde_json::Value = serde_json::from_slice(&resp.raw_body).unwrap();
     assert_eq!(parsed["data"]["id"], "123");
+}
+
+#[tokio::test]
+async fn buffered_reply_times_out_after_the_first_body_byte() {
+    let (addr, _server, requests, _release) = common::mock_server_with_gated_body(
+        200,
+        "Content-Type: application/json\r\nX-Tt-Logid: reply-log\r\n",
+        "{",
+        vec![r#""code":0}"#],
+    )
+    .await;
+    let client = LarkClient::builder("app", "secret")
+        .base_url(format!("http://{addr}"))
+        .timeout(Duration::from_millis(200))
+        .max_retries(1)
+        .build()
+        .unwrap();
+    let option = RequestOption {
+        tenant_access_token: Some("fixture".into()),
+        ..Default::default()
+    };
+    let body = ReplyMessageReqBody::default().uuid("01234567-1234-4123-8123-0123456789ab");
+    let result = timeout(
+        Duration::from_secs(2),
+        client.im().message.reply("om_demo", &body, &option),
+    )
+    .await
+    .expect("buffered reply exceeded the outer deadline");
+    assert!(
+        matches!(result, Err(LarkError::ClientTimeout(message)) if message.contains("reply-log"))
+    );
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].starts_with("POST /open-apis/im/v1/messages/om_demo/reply "));
+}
+
+async fn stalled_body_after_slow_headers(status: u16) -> LarkError {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        common::read_request(&mut BufReader::new(&mut socket))
+            .await
+            .unwrap();
+        // Spend four seconds of the five-second attempt before sending headers.
+        pause();
+        advance(Duration::from_secs(4)).await;
+        resume();
+        let head = format!(
+            "HTTP/1.1 {status} Test\r\nX-Request-Id: read-id\r\nContent-Length: 100\r\n\r\n"
+        );
+        socket.write_all(head.as_bytes()).await.unwrap();
+        socket.write_all(b"private-body").await.unwrap();
+        std::future::pending::<()>().await;
+    });
+    let client = LarkClient::builder("app", "secret")
+        .base_url(format!("http://{addr}"))
+        .timeout(Duration::from_secs(5))
+        .max_retries(1)
+        .build()
+        .unwrap();
+    let req = ApiReq::new(
+        http::Method::GET,
+        "/open-apis/agent/v1/sessions/private-id?query=private-query",
+    );
+    let error = timeout(
+        Duration::from_secs(7),
+        client.raw_request_with_token(req, AccessTokenType::None, &RequestOption::default()),
+    )
+    .await
+    .expect("body reads must not restart the timeout")
+    .unwrap_err();
+    server.abort();
+    assert!(error.to_string().contains("read-id"));
+    assert!(!format!("{error:?} {error}").contains("private-"));
+    error
+}
+
+#[tokio::test]
+async fn buffered_response_uses_only_the_time_left_after_headers() {
+    let error = stalled_body_after_slow_headers(200).await;
+    assert!(matches!(error, LarkError::ClientTimeout(_)));
+}
+
+#[tokio::test]
+async fn buffered_gateway_diagnostics_preserve_the_status_at_the_attempt_deadline() {
+    let error = stalled_body_after_slow_headers(504).await;
+    assert!(matches!(error, LarkError::ServerTimeout(_)));
+}
+
+#[tokio::test]
+async fn download_timeout_covers_buffered_errors_but_leaves_successful_streams_open() {
+    for status in [400, 200] {
+        let (addr, _server, _requests, release) = common::mock_server_with_gated_body(
+            status,
+            "Content-Type: application/json\r\n",
+            "{",
+            vec!["}"],
+        )
+        .await;
+        let client = LarkClient::builder("app", "secret")
+            .base_url(format!("http://{addr}"))
+            .timeout(Duration::from_millis(200))
+            .disable_token_cache()
+            .build()
+            .unwrap();
+        let query = GetMessageResourceDownloadQuery::new("message", "key", "file");
+        let result = timeout(
+            Duration::from_secs(2),
+            client
+                .im()
+                .message_resource
+                .get_stream_by_query(&query, &RequestOption::default()),
+        )
+        .await
+        .expect("SDK-owned error body exceeded the outer deadline");
+        if status == 400 {
+            assert!(matches!(result, Err(LarkError::ClientTimeout(_))));
+            continue;
+        }
+        let mut body = result.unwrap().body;
+        assert_eq!(body.next_chunk().await.unwrap().unwrap(), "{");
+        pause();
+        assert!(
+            timeout(Duration::from_secs(1), body.next_chunk())
+                .await
+                .is_err()
+        );
+        resume();
+        release.send(()).unwrap();
+        assert_eq!(body.next_chunk().await.unwrap().unwrap(), "}");
+    }
 }
 
 // ── Typed request: deserializes data ──
