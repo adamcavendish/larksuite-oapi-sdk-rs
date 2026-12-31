@@ -102,6 +102,11 @@ impl LarkClientBuilder {
         self
     }
 
+    /// Set the timeout per HTTP attempt (default 30 seconds).
+    ///
+    /// Buffered OpenAPI calls share this budget across sending the request,
+    /// waiting for headers and reading the response body. It does not limit
+    /// how long callers can consume a download or event stream.
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.config.req_timeout = timeout;
         self

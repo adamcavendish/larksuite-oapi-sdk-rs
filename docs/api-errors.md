@@ -28,6 +28,19 @@ body is empty or non-JSON. On a successful HTTP response with no business error,
 invalid response data normally returns `LarkError::Json`. Sensitive requests
 use the error handling described below.
 
+## Request timeouts
+
+`LarkClient::builder(...).timeout(...)` defaults to 30 seconds per HTTP
+attempt. For buffered OpenAPI responses, the SDK uses the time left after
+sending the request and receiving the headers to read the entire body.
+If the deadline expires, the call returns `LarkError::ClientTimeout`.
+A timeout after a write does not tell you whether the server applied it.
+
+Each eligible retry gets its own budget. If the server has already returned
+HTTP 429 or 504, a stalled diagnostic body preserves `RateLimited` or
+`ServerTimeout` and any available diagnostic ID. Download and event streams
+keep their own read policies once returned to the caller.
+
 ## Agent and Coworker conversations
 
 [Agent v1](agent-conversations.md) and
