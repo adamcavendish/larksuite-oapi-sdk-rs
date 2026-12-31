@@ -2408,6 +2408,8 @@ pub struct FileResource<'a> {
 }
 
 impl<'a> FileResource<'a> {
+    /// Upload a file with a user or tenant token. The SDK sends the upload
+    /// once, without retries or redirects. A timeout can leave its outcome unknown.
     pub async fn create(
         &self,
         file_type: &str,
@@ -2447,6 +2449,7 @@ impl<'a> FileResource<'a> {
             vec![AccessTokenType::User, AccessTokenType::Tenant],
             option,
         )
+        .without_replay()
         .form_body(fields)
         .send_response::<CreateFileRespData, CreateFileResp>()
         .await
@@ -2477,6 +2480,8 @@ pub struct ImageResource<'a> {
 }
 
 impl<'a> ImageResource<'a> {
+    /// Upload an image with a user or tenant token. The SDK sends the upload
+    /// once, without retries or redirects. A timeout can leave its outcome unknown.
     pub async fn create(
         &self,
         image_type: &str,
@@ -2504,6 +2509,7 @@ impl<'a> ImageResource<'a> {
             vec![AccessTokenType::User, AccessTokenType::Tenant],
             option,
         )
+        .without_replay()
         .form_body(fields)
         .send_response::<CreateImageRespData, CreateImageResp>()
         .await

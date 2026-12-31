@@ -281,7 +281,7 @@
         {
           "source_file": "src/service/im/v1.rs",
           "function": "get",
-          "line": 2462,
+          "line": 2465,
           "method": "GET",
           "path": "/open-apis/im/v1/files/{}",
           "token_types": [
@@ -309,7 +309,7 @@
         {
           "source_file": "src/service/im/v1.rs",
           "function": "get",
-          "line": 2519,
+          "line": 2525,
           "method": "GET",
           "path": "/open-apis/im/v1/images/{}",
           "token_types": [

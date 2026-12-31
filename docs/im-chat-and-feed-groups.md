@@ -7,6 +7,14 @@ user identified by
 path segments. These JSON methods reject custom `Authorization` headers
 and file download mode.
 
+## Uploading files and images
+
+`client.im().file.create` and `client.im().image.create` accept a user or
+tenant token. Each call sends at most one upload POST, even after a gateway
+timeout, a redirect or rejection of an SDK-managed token. Neither endpoint
+accepts an idempotency key. A message UUID only covers the subsequent
+message. If an upload times out, resubmitting it may create another resource.
+
 ## Downloading message attachments
 
 Use `get_complete_stream_by_query` with a user or tenant token and message
