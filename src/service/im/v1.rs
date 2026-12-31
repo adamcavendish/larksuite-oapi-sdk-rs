@@ -9,7 +9,7 @@ use crate::error::LarkError;
 use crate::req::{FormDataField, FormDataValue, RequestOption};
 use crate::service::common::{
     DownloadResp, DownloadStreamResp, EmptyResp, PageIteratorState, RestRequest,
-    impl_page_iterator_controls, validate_path_id,
+    impl_page_iterator_controls, validate_path_id, validate_user_json,
 };
 
 mod batch;
@@ -507,6 +507,38 @@ pub struct FollowUp {
 }
 
 // ── Request body types ──
+
+/// How an application sends a message using a user access token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum MessageSendMode {
+    /// Send on the user's behalf.
+    Delegated,
+    /// Send proactively.
+    Proactive,
+}
+
+// Keep the public request structs constructible with existing struct literals.
+#[derive(Serialize)]
+struct SendBody<'a, T> {
+    #[serde(flatten)]
+    body: &'a T,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    send_mode: Option<MessageSendMode>,
+}
+
+fn send_body<'a, T>(
+    config: &Config,
+    option: &RequestOption,
+    send_mode: Option<MessageSendMode>,
+    body: &'a T,
+) -> Result<SendBody<'a, T>, LarkError> {
+    if send_mode.is_some() {
+        validate_user_json(config, option)?;
+    }
+    Ok(SendBody { body, send_mode })
+}
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct CreateMessageReqBody {
@@ -1256,6 +1288,7 @@ impl<'a> ListMessageIterator<'a> {
         crate::service::common::page_iterator_next!(self.state, page_token, {
             let resource = MessageResource {
                 config: self.config,
+                send_mode: None,
             };
             let resp = resource
                 .list(
@@ -1482,6 +1515,7 @@ impl<'a> GetChatModerationIterator<'a> {
 #[derive(Debug, Clone)]
 pub struct MessageResource<'a> {
     config: &'a Config,
+    send_mode: Option<MessageSendMode>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1604,6 +1638,23 @@ impl<'a> ReadUsersMessageQuery<'a> {
     }
 }
 
+// The deduplication key is in the query. A redirect can drop it even
+// when the HTTP client preserves the POST body.
+fn forward_request<'a>(
+    request: RestRequest<'a>,
+    receive_id_type: &str,
+    uuid: Option<&str>,
+) -> RestRequest<'a> {
+    let request = request
+        .query("receive_id_type", receive_id_type)
+        .query("uuid", uuid);
+    if uuid.is_some_and(|key| !key.trim().is_empty()) {
+        request.retry_same_request()
+    } else {
+        request.without_replay()
+    }
+}
+
 impl<'a> MessageResource<'a> {
     fn message_write<'b>(
         &'b self,
@@ -1632,9 +1683,10 @@ impl<'a> MessageResource<'a> {
         body: &CreateMessageReqBody,
         option: &RequestOption,
     ) -> Result<CreateMessageResp, LarkError> {
+        let payload = send_body(self.config, option, self.send_mode, body)?;
         self.message_write("/open-apis/im/v1/messages", body.uuid.as_deref(), option)
             .query("receive_id_type", receive_id_type)
-            .json_body(body)?
+            .json_body(&payload)?
             .send_response::<MessageRespData, CreateMessageResp>()
             .await
     }
@@ -1646,11 +1698,17 @@ impl<'a> MessageResource<'a> {
         body: &ReplyMessageReqBody,
         option: &RequestOption,
     ) -> Result<ReplyMessageResp, LarkError> {
-        let path = format!("/open-apis/im/v1/messages/{message_id}/reply");
-        self.message_write(path, body.uuid.as_deref(), option)
-            .json_body(body)?
-            .send_response::<MessageRespData, ReplyMessageResp>()
-            .await
+        validate_path_id("message_id", message_id)?;
+        let payload = send_body(self.config, option, self.send_mode, body)?;
+        self.message_write(
+            "/open-apis/im/v1/messages/:message_id/reply",
+            body.uuid.as_deref(),
+            option,
+        )
+        .path_param("message_id", message_id)
+        .json_body(&payload)?
+        .send_response::<MessageRespData, ReplyMessageResp>()
+        .await
     }
 
     pub async fn patch(
@@ -1807,6 +1865,8 @@ impl<'a> MessageResource<'a> {
         }
     }
 
+    /// Forward a message with a user or tenant token. No redirects.
+    /// A nonblank UUID enables retries for the same target (one-hour deduplication).
     pub async fn forward(
         &self,
         message_id: &str,
@@ -1815,21 +1875,24 @@ impl<'a> MessageResource<'a> {
         body: &ForwardMessageReqBody,
         option: &RequestOption,
     ) -> Result<ForwardMessageResp, LarkError> {
-        let path = format!("/open-apis/im/v1/messages/{message_id}/forward");
-        RestRequest::new(
+        validate_path_id("message_id", message_id)?;
+        let payload = send_body(self.config, option, self.send_mode, body)?;
+        let request = RestRequest::new(
             self.config,
             http::Method::POST,
-            path,
+            "/open-apis/im/v1/messages/:message_id/forward",
             vec![AccessTokenType::User, AccessTokenType::Tenant],
             option,
         )
-        .query("receive_id_type", receive_id_type)
-        .query("uuid", uuid)
-        .json_body(body)?
-        .send_response::<MessageRespData, ForwardMessageResp>()
-        .await
+        .path_param("message_id", message_id);
+        forward_request(request, receive_id_type, uuid)
+            .json_body(&payload)?
+            .send_response::<MessageRespData, ForwardMessageResp>()
+            .await
     }
 
+    /// Forward multiple messages together with a user or tenant token. No redirects.
+    /// A nonblank UUID enables retries for the same target (one-hour deduplication).
     pub async fn merge_forward(
         &self,
         receive_id_type: &str,
@@ -1837,18 +1900,18 @@ impl<'a> MessageResource<'a> {
         body: &MergeForwardMessageReqBody,
         option: &RequestOption,
     ) -> Result<MergeForwardMessageResp, LarkError> {
-        RestRequest::new(
+        let payload = send_body(self.config, option, self.send_mode, body)?;
+        let request = RestRequest::new(
             self.config,
             http::Method::POST,
             "/open-apis/im/v1/messages/merge_forward",
             vec![AccessTokenType::Tenant, AccessTokenType::User],
             option,
-        )
-        .query("receive_id_type", receive_id_type)
-        .query("uuid", uuid)
-        .json_body(body)?
-        .send_response::<MergeForwardMessageRespData, MergeForwardMessageResp>()
-        .await
+        );
+        forward_request(request, receive_id_type, uuid)
+            .json_body(&payload)?
+            .send_response::<MergeForwardMessageRespData, MergeForwardMessageResp>()
+            .await
     }
 
     pub async fn read_users(
@@ -3527,9 +3590,12 @@ impl<'a> ChatMenuTreeResource<'a> {
 
 pub struct ThreadResource<'a> {
     config: &'a Config,
+    send_mode: Option<MessageSendMode>,
 }
 
 impl<'a> ThreadResource<'a> {
+    /// Forward a thread with a user or tenant token. No redirects.
+    /// A nonblank UUID enables retries for the same target (one-hour deduplication).
     pub async fn forward(
         &self,
         thread_id: &str,
@@ -3538,19 +3604,20 @@ impl<'a> ThreadResource<'a> {
         body: &ForwardThreadReqBody,
         option: &RequestOption,
     ) -> Result<ForwardThreadResp, LarkError> {
-        let path = format!("/open-apis/im/v1/threads/{thread_id}/forward");
-        RestRequest::new(
+        validate_path_id("thread_id", thread_id)?;
+        let payload = send_body(self.config, option, self.send_mode, body)?;
+        let request = RestRequest::new(
             self.config,
             http::Method::POST,
-            path,
+            "/open-apis/im/v1/threads/:thread_id/forward",
             vec![AccessTokenType::User, AccessTokenType::Tenant],
             option,
         )
-        .query("receive_id_type", receive_id_type)
-        .query("uuid", uuid)
-        .json_body(body)?
-        .send_response::<MessageRespData, ForwardThreadResp>()
-        .await
+        .path_param("thread_id", thread_id);
+        forward_request(request, receive_id_type, uuid)
+            .json_body(&payload)?
+            .send_response::<MessageRespData, ForwardThreadResp>()
+            .await
     }
 }
 
@@ -3577,9 +3644,23 @@ pub struct V1<'a> {
 }
 
 impl<'a> V1<'a> {
+    /// Select a user sending mode for message creation, replies and all
+    /// three forwarding methods on this handle. These calls then require
+    /// a nonblank user access token. Other operations are unaffected.
+    /// By default the SDK omits `send_mode` and accepts user or tenant tokens.
+    #[must_use]
+    pub fn with_send_mode(mut self, mode: MessageSendMode) -> Self {
+        self.message.send_mode = Some(mode);
+        self.thread.send_mode = Some(mode);
+        self
+    }
+
     pub fn new(config: &'a Config) -> Self {
         Self {
-            message: MessageResource { config },
+            message: MessageResource {
+                config,
+                send_mode: None,
+            },
             message_reaction: MessageReactionResource { config },
             message_resource: MessageResourceDownload { config },
             batch_message: BatchMessageResource { config },
@@ -3595,7 +3676,10 @@ impl<'a> V1<'a> {
             chat_top_notice: ChatTopNoticeResource { config },
             chat_menu_item: ChatMenuItemResource { config },
             chat_menu_tree: ChatMenuTreeResource { config },
-            thread: ThreadResource { config },
+            thread: ThreadResource {
+                config,
+                send_mode: None,
+            },
         }
     }
 }

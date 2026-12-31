@@ -63,6 +63,35 @@ fn message_receive_topic_fields_are_typed() {
 }
 
 #[test]
+fn message_receive_preserves_agent_flags_and_topic_sync_links() {
+    let sync = serde_json::json!({
+        "type": 0, "thread_id": "omt_root", "related_message_id": "om_related"
+    });
+    let event: P2MessageReceiveV1 = serde_json::from_value(serde_json::json!({
+        "sender": {"is_agent": false},
+        "message": {
+            "sync_to_chat_info": sync,
+            "mentions": [{"is_agent": true}, {"is_agent": false}, {}]
+        }
+    }))
+    .unwrap();
+
+    assert_eq!(event.sender.is_agent, Some(false));
+    let mentions = &event.message.mentions;
+    assert_eq!(mentions[0].is_agent, Some(true));
+    assert_eq!(mentions[1].is_agent, Some(false));
+    assert_eq!(mentions[2].is_agent, None);
+    let link = event.message.sync_to_chat_info.as_ref().unwrap();
+    assert_eq!(link.type_, Some(0));
+    assert_eq!(link.thread_id.as_deref(), Some("omt_root"));
+    assert_eq!(link.related_message_id.as_deref(), Some("om_related"));
+    let encoded = serde_json::to_value(event).unwrap();
+    assert_eq!(encoded["message"]["sync_to_chat_info"], sync);
+    assert_eq!(encoded["sender"]["is_agent"], false);
+    assert!(encoded["message"]["mentions"][2].get("is_agent").is_none());
+}
+
+#[test]
 fn message_receive_rejects_unexpected_mention_shape() {
     let result: Result<P2MessageReceiveV1, _> = serde_json::from_value(serde_json::json!({
         "message": {
@@ -87,6 +116,8 @@ fn message_receive_missing_topic_fields_default() {
     }))
     .unwrap();
 
+    assert!(event.message.sync_to_chat_info.is_none());
+    assert_eq!(event.sender.is_agent, None);
     assert_eq!(event.message.thread_id, "");
     assert_eq!(event.message.root_id, "");
     assert_eq!(event.message.parent_id, "");

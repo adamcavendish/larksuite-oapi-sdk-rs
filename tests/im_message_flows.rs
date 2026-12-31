@@ -15,10 +15,11 @@ use larksuite_oapi_sdk_rs::req::{ReqBody, RequestOption};
 use larksuite_oapi_sdk_rs::service::common::PageQuery;
 use larksuite_oapi_sdk_rs::service::go_compatibility::GoCompatibilityEndpoint;
 use larksuite_oapi_sdk_rs::service::im::v1::{
-    BatchMessageReactionsQuery, BatchQueryChatReqBody, CreateMessageReqBody,
-    GetMessageResourceDownloadQuery, ListMessageQuery, MessageReactionQuery, MessageType,
+    BatchMessageReactionsQuery, BatchQueryChatReqBody, CreateMessageReqBody, ForwardMessageReqBody,
+    ForwardThreadReqBody, GetMessageResourceDownloadQuery, ListMessageQuery,
+    MergeForwardMessageReqBody, MessageReactionQuery, MessageSendMode, MessageType,
     MgetMessageQuery, PatchMessageReqBody, ReplyMessageReqBody, SearchMessageQuery,
-    UpdateMessageReqBody,
+    UpdateMessageReqBody, V1,
 };
 use larksuite_oapi_sdk_rs::service::im::v2::{
     ChatSearchMode, ChatSearchSorter, ChatSearchType, SearchChatV2Query,
@@ -140,6 +141,350 @@ async fn im_writes_retry_after_504_only_with_a_nonblank_uuid() {
             handle.abort();
         }
     }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Forward {
+    Message,
+    Merge,
+    Thread,
+}
+
+impl Forward {
+    const ALL: [Self; 3] = [Self::Message, Self::Merge, Self::Thread];
+
+    async fn send(
+        self,
+        im: &V1<'_>,
+        uuid: Option<&str>,
+        option: &RequestOption,
+    ) -> Result<(), LarkError> {
+        let receive_id = Some("oc_target".into());
+        match self {
+            Self::Message => im
+                .message
+                .forward(
+                    "om/中%",
+                    "chat_id",
+                    uuid,
+                    &ForwardMessageReqBody { receive_id },
+                    option,
+                )
+                .await
+                .map(drop),
+            Self::Merge => im
+                .message
+                .merge_forward(
+                    "chat_id",
+                    uuid,
+                    &MergeForwardMessageReqBody {
+                        receive_id,
+                        message_id_list: Some(vec!["first".into(), "second".into()]),
+                    },
+                    option,
+                )
+                .await
+                .map(drop),
+            Self::Thread => im
+                .thread
+                .forward(
+                    "omt/中%",
+                    "chat_id",
+                    uuid,
+                    &ForwardThreadReqBody { receive_id },
+                    option,
+                )
+                .await
+                .map(drop),
+        }
+    }
+
+    fn target(self) -> &'static str {
+        match self {
+            Self::Message => {
+                "POST /open-apis/im/v1/messages/om%2F%E4%B8%AD%25/forward?receive_id_type=chat_id"
+            }
+            Self::Merge => "POST /open-apis/im/v1/messages/merge_forward?receive_id_type=chat_id",
+            Self::Thread => {
+                "POST /open-apis/im/v1/threads/omt%2F%E4%B8%AD%25/forward?receive_id_type=chat_id"
+            }
+        }
+    }
+
+    fn body(self) -> serde_json::Value {
+        match self {
+            Self::Merge => json!({"receive_id":"oc_target","message_id_list":["first","second"]}),
+            Self::Message | Self::Thread => json!({"receive_id":"oc_target"}),
+        }
+    }
+}
+
+#[tokio::test]
+async fn forwarding_retries_only_the_same_target_with_a_nonblank_uuid() {
+    for operation in Forward::ALL {
+        for (option, token) in [
+            (batch_user(), "batch-user"),
+            (batch_tenant(), "batch-tenant"),
+        ] {
+            for (uuid, query) in [
+                (None, ""),
+                (Some(" "), "&uuid=+"),
+                (Some("stable"), "&uuid=stable"),
+            ] {
+                let (addr, server, requests) =
+                    mock_server_with_requests(vec![http_response(504, "{}"), success(json!({}))])
+                        .await;
+                let result = operation.send(&client_for(addr).im(), uuid, &option).await;
+                server.abort();
+                let sent = requests.lock().unwrap();
+                if uuid == Some("stable") {
+                    result.unwrap();
+                    assert_eq!(sent.len(), 2);
+                } else {
+                    assert!(
+                        matches!(result, Err(LarkError::ServerTimeout(_))),
+                        "{operation:?} {uuid:?}: {result:?}"
+                    );
+                    assert_eq!(sent.len(), 1);
+                }
+                for request in sent.iter() {
+                    check(
+                        request,
+                        &format!("{}{query}", operation.target()),
+                        token,
+                        Some(operation.body()),
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn forwarding_never_follows_redirects_even_with_a_uuid() {
+    for operation in Forward::ALL {
+        for status in [307, 308] {
+            for uuid in [None, Some("stable")] {
+                let (addr, server, requests) = mock_server_with_requests(vec![
+                    http_response_with_headers(status, "Location: /no-key\r\n", ""),
+                    success(json!({})),
+                ])
+                .await;
+                let result = operation
+                    .send(&client_for(addr).im(), uuid, &batch_user())
+                    .await;
+                server.abort();
+                assert!(
+                    matches!(result, Err(LarkError::Http(aioduct::Error::Status(code))) if code == status)
+                );
+                assert_eq!(requests.lock().unwrap().len(), 1);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn forwarding_without_uuid_never_refreshes_and_resends_a_rejected_write() {
+    for operation in Forward::ALL {
+        let (addr, server, requests) = mock_server_with_requests(vec![
+            http_response(
+                200,
+                r#"{"code":0,"tenant_access_token":"first","expire":7200}"#,
+            ),
+            http_response(401, r#"{"code":99991663,"msg":"invalid token"}"#),
+            http_response(
+                200,
+                r#"{"code":0,"tenant_access_token":"replacement","expire":7200}"#,
+            ),
+            success(json!({})),
+        ])
+        .await;
+        let client = LarkClient::builder("app", "secret")
+            .base_url(format!("http://{addr}"))
+            .build()
+            .unwrap();
+        let result = operation
+            .send(&client.im(), None, &RequestOption::default())
+            .await;
+        server.abort();
+        assert!(matches!(result, Err(LarkError::Api(error)) if error.code == 99991663));
+        let sent = requests.lock().unwrap();
+        assert_eq!(sent.len(), 2);
+        check(
+            &sent[1],
+            operation.target(),
+            "first",
+            Some(operation.body()),
+        );
+    }
+}
+
+#[tokio::test]
+async fn user_send_mode_is_scoped_to_the_handle_and_serialized_in_all_five_bodies() {
+    let (addr, server, requests) = mock_server_with_requests(vec![success(json!({})); 15]).await;
+    let client = client_for(addr);
+    let option = batch_user();
+    let create = CreateMessageReqBody {
+        receive_id: Some("oc_target".into()),
+        msg_type: Some("text".into()),
+        content: Some(r#"{"text":"hello"}"#.into()),
+        uuid: Some("create-id".into()),
+    };
+    let reply = ReplyMessageReqBody::default()
+        .reply_in_thread(false)
+        .uuid("reply-id");
+    for mode in [
+        Some(MessageSendMode::Delegated),
+        Some(MessageSendMode::Proactive),
+        None,
+    ] {
+        let im = match mode {
+            Some(mode) => client.im().with_send_mode(mode),
+            None => client.im(),
+        };
+        im.message
+            .create("chat_id", &create, &option)
+            .await
+            .unwrap();
+        im.message.reply("om/中%", &reply, &option).await.unwrap();
+        for operation in Forward::ALL {
+            operation.send(&im, Some("stable"), &option).await.unwrap();
+        }
+    }
+    server.abort();
+    let sent = requests.lock().unwrap();
+    assert_eq!(sent.len(), 15);
+    for (group, expected) in
+        sent.as_chunks::<5>()
+            .0
+            .iter()
+            .zip([Some("delegated"), Some("proactive"), None])
+    {
+        let verify = |request: &str, target: &str, mut body: serde_json::Value| {
+            if let Some(mode) = expected {
+                body["send_mode"] = json!(mode);
+            }
+            check(request, target, "batch-user", Some(body));
+        };
+        verify(
+            &group[0],
+            "POST /open-apis/im/v1/messages?receive_id_type=chat_id",
+            json!({
+                "receive_id":"oc_target", "msg_type":"text", "content":r#"{"text":"hello"}"#, "uuid":"create-id"
+            }),
+        );
+        verify(
+            &group[1],
+            "POST /open-apis/im/v1/messages/om%2F%E4%B8%AD%25/reply",
+            json!({"reply_in_thread":false, "uuid":"reply-id"}),
+        );
+        for (request, op) in group[2..].iter().zip(Forward::ALL) {
+            verify(request, &format!("{}&uuid=stable", op.target()), op.body());
+        }
+    }
+}
+
+#[tokio::test]
+async fn user_send_mode_requires_user_json_before_io() {
+    let (addr, server, requests) = mock_server_with_requests(vec![success(json!({}))]).await;
+    let client = client_for(addr);
+    let mut headers = http::HeaderMap::new();
+    headers.insert("Authorization", "Bearer override".parse().unwrap());
+    let overridden = LarkClient::builder("app", "secret")
+        .base_url(format!("http://{addr}"))
+        .default_headers(headers.clone())
+        .build()
+        .unwrap();
+    for (sdk, option) in [
+        (&client, RequestOption::default()),
+        (&client, batch_tenant()),
+        (
+            &client,
+            RequestOption {
+                user_access_token: Some(" ".into()),
+                ..batch_tenant()
+            },
+        ),
+        (
+            &client,
+            RequestOption {
+                headers: Some(headers),
+                ..batch_user()
+            },
+        ),
+        (
+            &client,
+            RequestOption {
+                file_download: true,
+                ..batch_user()
+            },
+        ),
+        (&overridden, batch_user()),
+    ] {
+        let im = sdk.im().with_send_mode(MessageSendMode::Delegated);
+        assert!(matches!(
+            im.message
+                .create("chat_id", &CreateMessageReqBody::default(), &option)
+                .await,
+            Err(LarkError::IllegalParam(_))
+        ));
+        assert!(matches!(
+            im.message
+                .reply("om", &ReplyMessageReqBody::default(), &option)
+                .await,
+            Err(LarkError::IllegalParam(_))
+        ));
+        for op in Forward::ALL {
+            assert!(matches!(
+                op.send(&im, None, &option).await,
+                Err(LarkError::IllegalParam(_))
+            ));
+        }
+    }
+    server.abort();
+    assert!(requests.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn im_write_ids_must_be_valid_path_segments_before_io() {
+    let (addr, server, requests) = mock_server_with_requests(vec![success(json!({}))]).await;
+    let client = client_for(addr);
+    let im = client.im();
+    let option = batch_user();
+    for invalid in ["", " ", ".", ".."] {
+        assert!(matches!(
+            im.message
+                .reply(invalid, &ReplyMessageReqBody::default(), &option)
+                .await,
+            Err(LarkError::IllegalParam(_))
+        ));
+        assert!(matches!(
+            im.message
+                .forward(
+                    invalid,
+                    "chat_id",
+                    None,
+                    &ForwardMessageReqBody::default(),
+                    &option
+                )
+                .await,
+            Err(LarkError::IllegalParam(_))
+        ));
+        assert!(matches!(
+            im.thread
+                .forward(
+                    invalid,
+                    "chat_id",
+                    None,
+                    &ForwardThreadReqBody::default(),
+                    &option
+                )
+                .await,
+            Err(LarkError::IllegalParam(_))
+        ));
+    }
+    server.abort();
+    assert!(requests.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -1350,7 +1695,6 @@ async fn attachment_diagnostics_redact_paths_validators_and_error_bodies() {
 
 #[tokio::test]
 async fn im_downloads_and_message_changes_use_the_selected_identity() {
-    use larksuite_oapi_sdk_rs::service::im::v1::MergeForwardMessageReqBody;
     let mut replies = Vec::new();
     for _ in 0..2 {
         replies.extend([

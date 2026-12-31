@@ -187,6 +187,7 @@ fn message_event(message_id: &str, message_type: &str, content: &str) -> P2Messa
             }),
             sender_type: "user".into(),
             tenant_key: "tenant".into(),
+            ..Default::default()
         },
         message: Message {
             message_id: message_id.into(),
@@ -220,6 +221,7 @@ fn mentioned_group_event(message_id: &str) -> P2MessageReceiveV1 {
         mentioned_type: "user".into(),
         name: "bot".into(),
         tenant_key: "tenant".into(),
+        ..Default::default()
     });
     event
 }

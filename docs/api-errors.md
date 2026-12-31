@@ -41,6 +41,11 @@ HTTP 429 or 504, a stalled diagnostic body preserves `RateLimited` or
 `ServerTimeout` and any available diagnostic ID. Download and event streams
 keep their own read policies once returned to the caller.
 
+[IM forwarding](im-chat-and-feed-groups.md#sending-and-forwarding-messages)
+returns the original failure after one attempt when the UUID is absent or
+blank. A nonblank UUID permits retries at the original URL. Redirects
+return an HTTP error in either case.
+
 ## Agent and Coworker conversations
 
 [Agent v1](agent-conversations.md) and
