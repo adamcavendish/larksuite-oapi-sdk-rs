@@ -32,8 +32,8 @@ connection.
   requests, with application-owned key storage and rotation.
 - Typed REST resources with query inputs, upload/download helpers, and lazy
   iterators for supported paginated endpoints.
-- Raw requests and a Go-compatibility bridge for endpoints not yet promoted to
-  dedicated Rust resources.
+- Raw requests and a Go compatibility bridge for callers that want to
+  supply their own request bodies and decode responses directly.
 - Webhook event dispatch with signature verification and encrypted payload
   decryption.
 - Optional WebSocket long connections, Axum handlers, and higher-level channel
@@ -66,13 +66,13 @@ logs.
 
 ```toml
 [dependencies]
-larksuite-oapi-sdk-rs = "0.3.14"
+larksuite-oapi-sdk-rs = "0.4.0"
 ```
 
 The minimum supported Rust version is 1.95.0.
 
-See the [0.3.14 upgrade notes](CHANGELOG.md#upgrade-notes) for Spark release
-responses and OKR draft fields.
+Upgrading from 0.3? See the [0.4.0 migration guide](#migration-from-03)
+for import changes, new error variants and request fields.
 
 ## Quick Start
 
@@ -207,6 +207,10 @@ and [the event example](examples/event_handler.rs).
 
 - [Tutorial: build a Lark / Feishu bot](docs/tutorial-build-a-feishu-bot.md):
   create a WebSocket-connected bot that receives and replies to messages.
+- [Typed service operations](docs/typed-service-operations.md) maps 97 HTTP
+  routes to Rust methods and supported token types.
+- [Agent](docs/agent-conversations.md) and [Coworker](docs/coworker-conversations.md)
+  cover session creation, conversation history and streaming replies.
 - [Go service and event compatibility](docs/go-compatibility.md): raw
   requests, the compatibility bridge, and deterministic Go-to-Rust checks.
 - [Cards](docs/cards.md): versioned Card JSON, CardKit streaming, published
@@ -261,6 +265,23 @@ and [the event example](examples/event_handler.rs).
   slide operations with version-history support.
 - [Documentation index](docs/README.md): detailed guides and runnable examples.
 
+## Migration from 0.3
+
+Update the dependency to `0.4.0` and retain the features you use. Run
+`cargo check --all-targets` in your application to find affected call sites.
+
+- Import `larksuite_oapi_sdk_rs::LarkError` instead of
+  `larksuite_oapi_sdk_rs::service::drive::LarkError`. Import
+  `ERR_CODE_DEVICE_AUTHORIZATION_PENDING` from
+  `larksuite_oapi_sdk_rs::constants` instead of `service::authen`.
+- Update exhaustive error matches and request literals using the
+  [upgrade notes](CHANGELOG.md#upgrading-from-0314). Get service handles
+  from `client.admin()`, `client.corehr_v2()` and `client.mail()`.
+- Check application retry loops. A write can succeed even if the response
+  times out. See [request timeouts](docs/api-errors.md#request-timeouts)
+  and the [typed operation index](docs/typed-service-operations.md) for
+  credential requirements and retry behavior.
+
 ## Migration from 0.2
 
 Version 0.3 makes API-breaking corrections so the public Rust surface matches
@@ -297,7 +318,7 @@ separately does not enable the `channel` runtime API.
 
 ```toml
 [dependencies]
-larksuite-oapi-sdk-rs = { version = "0.3.14", features = ["ws", "axum"] }
+larksuite-oapi-sdk-rs = { version = "0.4.0", features = ["ws", "axum"] }
 ```
 
 ## API Coverage

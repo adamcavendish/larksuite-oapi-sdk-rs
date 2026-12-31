@@ -1,5 +1,78 @@
 # Changelog
 
+## [0.4.0] - 2026-12-31
+
+### Upgrading from 0.3.14
+
+Set `larksuite-oapi-sdk-rs = "0.4.0"` in Cargo.toml and keep your existing
+feature flags. The minimum Rust version remains 1.95.0.
+
+- Import `LarkError` from the crate root. Replace the former
+  `service::authen::ERR_CODE_DEVICE_AUTHORIZATION_PENDING` import with
+  `constants::ERR_CODE_DEVICE_AUTHORIZATION_PENDING`.
+- Update exhaustive matches on `LarkError` for `Agent`,
+  `MessageResourceDownload`, `MailAttachmentDownload`, `MailBodyDecode`,
+  `InvalidMinuteStatistics`, `MissingPageToken`, `RepeatedPageToken` and
+  `RegistrationFailed`. Propagate errors your application does not handle.
+- Obtain service handles through `client.admin()`, `client.corehr_v2()` and
+  `client.mail()` if you previously constructed those version structs by hand.
+- For exhaustive request literals, add the optional fields below or use
+  `..Default::default()` to omit them. Use `..` in patterns that ignore them.
+
+| Request type | New field |
+| --- | --- |
+| `service::search::v2::DocFilter` | `secure_label_ids` |
+| `service::contact::v3::DeleteUserReqBody` | `agent_employee_acceptor_user_id` |
+| `service::mail::v1::SendUserMailboxMessageReqBody` | `headers` |
+
+### Request behavior
+
+- Explicit app and tenant tokens take precedence over cached credentials.
+  For eligible requests, the SDK can replace a rejected managed token once
+  within the configured attempt limit. Callers handle their own token failures.
+- The per-attempt timeout now includes reading buffered response bodies.
+  Page iterators report missing or repeated continuation tokens.
+- IM forwards without a nonblank UUID, IM uploads and Mail sends make one
+  attempt. Check the outcome before resubmitting a timed-out write.
+- Use a user token for Mail's `me` alias. Give a mailbox address when using
+  a tenant token. Spark storage downloads require a user token and a file key
+  or URL. HTTP and JSON platform errors are reported as download failures.
+- Whiteboard batch deletion sends DELETE with a JSON body and returns the
+  previous revision.
+
+### Services
+
+- Added 95 typed methods and updated two existing operations. The
+  [typed service index](https://github.com/adamcavendish/larksuite-oapi-sdk-rs/blob/0.4.0/docs/typed-service-operations.md)
+  lists all 97 routes and their accepted credentials. Raw and Go compatibility
+  calls remain available and share the same redaction and retry rules on
+  these routes.
+- Added streaming conversations for Agent and Coworker, plus Agent file
+  uploads, session management and conversation history.
+- Added Base v3 schema, record, table, view, permission and attachment
+  operations. Drive now supports file history, version downloads, access
+  requests and secure labels. Wiki supports moving nodes to Drive.
+- Added Calendar availability checks, agenda and recurrence reads, attendee
+  management and invitation results. Added VC meeting search, notes and
+  transcripts, plus Minutes search, media generation, clips and transcript edits.
+- Added IM search, batch reads, resumable attachment downloads and bot menus.
+  Mail now supports drafts, recall, delivery checks, attachment downloads,
+  sender lists and automatic replies.
+- Added Spark runtime metrics, logs and traces, analytics, database import
+  and export, environment variables, roles, automation triggers and API keys.
+- Added user approval actions, task search, CoreHR onboarding and severance
+  workflows and tenant AI usage logs. Preserved additional model fields
+  including approval comment cursors and synchronized IM message links.
+
+### Authentication and event delivery
+
+- Added Accounts Bearer device login and token refresh. Registration now
+  enforces polling deadlines and reports denials and expired requests.
+- Added WebSocket discovery with tenant tokens, including DPoP-bound tokens.
+  Permanent handshake rejections stop reconnect attempts.
+- Isolated webhook and WebSocket callback panics, added raw card responses
+  and delayed channel deduplication completion until the handler succeeds.
+
 ## [0.3.14] - 2026-12-05
 
 ### Upgrade notes
@@ -731,6 +804,7 @@ Initial release of larksuite-oapi-sdk-rs, a Rust port of the
 
 - Rust 1.95.0+, edition 2024
 
+[0.4.0]: https://github.com/adamcavendish/larksuite-oapi-sdk-rs/releases/tag/0.4.0
 [0.3.14]: https://github.com/adamcavendish/larksuite-oapi-sdk-rs/releases/tag/0.3.14
 [0.3.13]: https://github.com/adamcavendish/larksuite-oapi-sdk-rs/releases/tag/0.3.13
 [0.3.12]: https://github.com/adamcavendish/larksuite-oapi-sdk-rs/releases/tag/0.3.12

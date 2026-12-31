@@ -4,6 +4,8 @@ This directory holds detailed operational guides for the SDK. The root
 [README](../README.md) remains the shortest path to installation, quick start,
 examples, features, and coverage.
 
+- [Upgrading to 0.4.0](../README.md#migration-from-03) covers changed imports,
+  error handling, request fields and retries.
 - [Tutorial: build a Lark / Feishu bot](tutorial-build-a-feishu-bot.md) is a
   newcomer walkthrough for receiving and replying to messages over a WebSocket
   long connection, without exposing a public callback URL.
