@@ -7,6 +7,43 @@ user identified by
 path segments. These JSON methods reject custom `Authorization` headers
 and file download mode.
 
+## Sending and forwarding messages
+
+Use `client.im()` with a user or tenant token to let the platform choose
+the sending mode. To select a mode explicitly, use a user access token and
+call `with_send_mode` on the IM handle. `MessageSendMode::Delegated` sends
+on behalf of the user. `MessageSendMode::Proactive` requests a proactive
+send. The SDK adds `send_mode` to the JSON body of `message.create`,
+`message.reply`, `message.forward`, `message.merge_forward` and
+`thread.forward` on that handle. A fresh handle omits the field.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::service::im::{ForwardMessageReqBody, MessageSendMode};
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+
+async fn forward(client: &LarkClient, token: String, uuid: &str) -> Result<(), LarkError> {
+    let option = RequestOption {
+        user_access_token: Some(token),
+        ..Default::default()
+    };
+    let im = client.im().with_send_mode(MessageSendMode::Delegated);
+    let body = ForwardMessageReqBody { receive_id: Some("oc_target".into()) };
+    im.message.forward("om_source", "chat_id", Some(uuid), &body, &option).await?;
+    Ok(())
+}
+```
+
+Generate one UUID per logical forward. Reuse it for the same destination
+if you retry within Lark's one-hour deduplication window. The three typed
+forwarding methods carry the UUID in the query string. They never follow
+redirects, which can drop the query. With a nonblank UUID the SDK can retry
+the original request within the configured attempt limit. With a missing
+or blank UUID it submits the forward once, even after a token rejection.
+Check the destination before resubmitting after an ambiguous timeout.
+
+Pass unescaped message and thread IDs to reply and forward methods. The
+SDK encodes each ID as a single path segment.
+
 ## Uploading files and images
 
 `client.im().file.create` and `client.im().image.create` accept a user or

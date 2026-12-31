@@ -24,6 +24,9 @@ pub struct MessageSender {
     pub sender_type: String,
     #[serde(default)]
     pub tenant_key: String,
+    /// Whether the sender is an agent employee, when reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_agent: Option<bool>,
 }
 
 impl MessageSender {
@@ -53,6 +56,9 @@ pub struct Mention {
     pub name: String,
     #[serde(default)]
     pub tenant_key: String,
+    /// Whether the mentioned user is an agent employee, when reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_agent: Option<bool>,
 }
 
 impl Mention {
@@ -219,6 +225,21 @@ pub struct ChatChange {
     pub group_message_type: String,
 }
 
+/// Link between a topic reply and its synchronized copy in the chat.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SyncToChatInfo {
+    /// Platform type distinguishing the reply from the chat copy.
+    #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
+    pub type_: Option<i64>,
+    /// Root thread of the topic reply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
+    /// ID of the corresponding message on the other side of the link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub related_message_id: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct Message {
@@ -244,6 +265,9 @@ pub struct Message {
     pub content: String,
     #[serde(default)]
     pub mentions: Vec<Mention>,
+    /// Synchronization details when a topic reply is also sent to the chat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_to_chat_info: Option<SyncToChatInfo>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

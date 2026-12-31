@@ -832,6 +832,18 @@ without WebSocket dependencies. The optional `channel` feature adds inbound
 message normalization and runtime policy controls and enables both `messaging`
 and `ws`.
 
+## IM message receive events
+
+The typed `im.message.receive_v1` handler receives a `P2MessageReceiveV1`.
+Read `sender.is_agent` and each `message.mentions[i].is_agent` to identify
+agent employees. `None` means the platform omitted the flag. Only
+`Some(false)` is an explicit negative.
+
+When a topic reply is also sent to the chat, `message.sync_to_chat_info`
+can link the two messages. Its optional fields are `thread_id` for the root
+thread, `related_message_id` for the counterpart and `type_` for the numeric
+platform type. The SDK preserves unknown type values.
+
 ## Inbound message delivery
 
 With duplicate rejection enabled, automatic channel dispatch remembers a
