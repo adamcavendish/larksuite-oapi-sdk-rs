@@ -43,7 +43,7 @@ available without an additional feature.
 ```bash
 cargo new feishu-bot
 cd feishu-bot
-cargo add larksuite-oapi-sdk-rs@0.3.10 --features ws
+cargo add larksuite-oapi-sdk-rs@0.4.0 --features ws
 cargo add tokio --features macros,rt-multi-thread
 ```
 
