@@ -123,6 +123,8 @@ pub struct CalendarEventSearchMetadata {
     pub start: Option<CalendarEventSearchTime>,
     pub end: Option<CalendarEventSearchTime>,
     pub is_all_day: Option<bool>,
+    /// Whether the matching event is a webinar.
+    pub is_webinar: Option<bool>,
     pub summary: Option<String>,
 }
 

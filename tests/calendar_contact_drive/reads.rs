@@ -10,7 +10,7 @@ async fn event_cards_preserve_highlights_times_filters_and_opaque_cursors() {
     let (addr, server, requests) = mock_server_with_requests(vec![
         success(json!({"has_more":true,"page_token":"a+/= #","items":[
             {"display_info":"Q2 <h>周会</h>","meta_data":{
-                "calendar_id":"cal","event_id":"evt","summary":"Q2 周会","app_link":"https://example.org/event",
+                "calendar_id":"cal","event_id":"evt","summary":"Q2 周会","is_webinar":true,"app_link":"https://example.org/event",
                 "start":{"date_time":start,"timezone":"Asia/Shanghai"},"end":{"date_time":end},"is_all_day":false
             }},
             {"meta_data":{"is_all_day":true,"start":{"date":"2026-05-01"}}},
@@ -41,6 +41,8 @@ async fn event_cards_preserve_highlights_times_filters_and_opaque_cursors() {
     assert_eq!(items[0].display_info.as_deref(), Some("Q2 <h>周会</h>"));
     let hit = items[0].meta_data.as_ref().unwrap();
     assert_eq!(hit.is_all_day, Some(false));
+    assert_eq!(hit.is_webinar, Some(true));
+    assert_eq!(items[1].meta_data.as_ref().unwrap().is_webinar, None);
     assert_eq!(hit.calendar_id.as_deref(), Some("cal"));
     assert_eq!(hit.event_id.as_deref(), Some("evt"));
     assert_eq!(hit.summary.as_deref(), Some("Q2 周会"));
@@ -885,7 +887,7 @@ async fn calendar_event_details_and_lists_retain_optional_fields_and_query_optio
         "event_check_in":{"enable_check_in":true,"need_notify_attendees":false,
             "check_in_start_time":{"time_type":"before_event_start","duration":5},
             "check_in_end_time":{"time_type":"after_event_end","duration":0}},
-        "create_time":"1783000000","source":"external",
+        "create_time":"1783000000","source":"external","is_external":true,"is_webinar":false,
         "vchat":{"meeting_settings":{"open_lobby":false,"assign_hosts":["host"],"allow_attendees_start":true}},
         "attendees":[],"has_more_attendee":false
     });
@@ -972,7 +974,8 @@ async fn calendar_event_details_and_lists_retain_optional_fields_and_query_optio
 async fn event_relations_keep_all_ids_notes_and_per_instance_failures() {
     let (addr, server, requests) = mock_server_with_requests(vec![
         success(json!({"instance_relation_infos":[{
-            "instance_id":"one","meeting_instance_ids":["001","002"],"meeting_notes":["a","b"],"ai_meeting_notes":["ai"]
+            "instance_id":"one","meeting_instance_ids":["001","002"],
+            "meeting_urls":["https://example.org/b","https://example.org/a"],"meeting_notes":["a","b"],"ai_meeting_notes":["ai"]
         }],"failed_instance_ids":[]})),
         success(json!({"failed_instance_ids":[{"instance_id":"two","fail_msg":"No Permission"}]})),
     ]).await;
@@ -989,6 +992,10 @@ async fn event_relations_keep_all_ids_notes_and_per_instance_failures() {
     assert_eq!(
         infos[0].meeting_instance_ids.as_ref().unwrap(),
         &["001", "002"]
+    );
+    assert_eq!(
+        infos[0].meeting_urls.as_ref().unwrap(),
+        &["https://example.org/b", "https://example.org/a"]
     );
     assert_eq!(infos[0].meeting_notes.as_ref().unwrap(), &["a", "b"]);
     assert_eq!(infos[0].ai_meeting_notes.as_ref().unwrap(), &["ai"]);
@@ -1075,7 +1082,7 @@ async fn attendee_pages_preserve_room_forms_operator_and_member_cursors() {
         success(json!({"items":[{"type":"resource","room_id":"room","resource_customization":[
             {"index_key":"form","input_content":"projector"}
         ]}],"has_more":true,"page_token":"a +/="})),
-        success(json!({"items":[{"type":"chat","attendee_id":"a/b"}],"has_more":false})),
+        success(json!({"items":[{"type":"chat","attendee_id":"a/b","webinar_role":"audience"}],"has_more":false})),
         success(json!({"items":[{"open_id":"member","rsvp_status":"accept"}],"has_more":true,"page_token":"opaque"})),
         success(json!({"items":[]})),
     ]).await;
@@ -1093,6 +1100,8 @@ async fn attendee_pages_preserve_room_forms_operator_and_member_cursors() {
         .data
         .unwrap();
     assert_eq!(first.has_more, Some(true));
+    assert!(first.filtered_users.is_none());
+    assert!(first.items[0].webinar_role.is_none());
     let form = &first.items[0].resource_customization.as_ref().unwrap()[0];
     assert_eq!(form.input_content.as_deref(), Some("projector"));
     let second = calendar
@@ -1108,6 +1117,7 @@ async fn attendee_pages_preserve_room_forms_operator_and_member_cursors() {
         .data
         .unwrap();
     assert_eq!(second.has_more, Some(false));
+    assert_eq!(second.items[0].webinar_role.as_deref(), Some("audience"));
     let id = second.items[0].attendee_id.as_deref().unwrap();
     let members = calendar
         .attendee_chat_member
@@ -1394,7 +1404,7 @@ async fn calendar_range_bounds_splitting_and_rejects_invalid_inputs_before_io() 
 #[tokio::test]
 async fn recurring_instances_resume_lazily_and_preserve_exceptions_and_cursors() {
     let (addr, server, requests) = mock_server_with_requests(vec![
-        success(json!({"items":[{"event_id":"first","description_rich":"# notes","self_rsvp_status":"accept"},
+        success(json!({"items":[{"event_id":"first","is_webinar":false,"description_rich":"# notes","self_rsvp_status":"accept"},
             {"event_id":"second","is_exception":true,"status":"cancelled"}],"has_more":true,"page_token":"a +/="})),
         success(json!({"items":[{"event_id":"last"}],"has_more":false})),
         success(json!({"items":[],"has_more":false})),
@@ -1410,10 +1420,12 @@ async fn recurring_instances_resume_lazily_and_preserve_exceptions_and_cursors()
     assert!(requests.lock().unwrap().is_empty());
     let first = iter.next(&user()).await.unwrap().unwrap();
     assert_eq!(first.description_rich.as_deref(), Some("# notes"));
+    assert_eq!(first.is_webinar, Some(false));
     assert_eq!(first.self_rsvp_status.as_deref(), Some("accept"));
     assert_eq!(iter.next_page_token(), Some("a +/="));
     let second = iter.next(&user()).await.unwrap().unwrap();
     assert_eq!(second.is_exception, Some(true));
+    assert_eq!(second.is_webinar, None);
     assert_eq!(second.status.as_deref(), Some("cancelled"));
     assert_eq!(requests.lock().unwrap().len(), 1);
     assert_eq!(

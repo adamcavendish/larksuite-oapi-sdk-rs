@@ -1119,15 +1119,99 @@ async fn attendee_creation_returns_the_invitation_ids_in_data_attendees() {
         .create("cal", "evt", &body, None, &user())
         .await
         .unwrap();
-    let items = response.data.unwrap().items;
-    assert_eq!(items.len(), 1);
-    assert_eq!(items[0].attendee_id.as_deref(), Some("invite-1"));
+    let data = response.data.unwrap();
+    assert!(data.filtered_users.is_none());
+    assert_eq!(data.items.len(), 1);
+    assert_eq!(data.items[0].attendee_id.as_deref(), Some("invite-1"));
     check(
         &requests.lock().unwrap()[0],
         "POST /open-apis/calendar/v4/calendars/cal/events/evt/attendees",
         "user",
         Some(json!({"attendees":[{"user_id":"u"}]})),
     );
+    server.abort();
+}
+
+#[tokio::test]
+async fn successful_invitations_keep_filtered_users_separate_from_attendees() {
+    let (addr, server, requests) = mock_server_with_requests(vec![success(json!({
+        "attendees":[{"attendee_id":"invite","user_id":"ou_a","webinar_role":"speaker"}],
+        "filtered_users":[{"user_id":"ou_b","filter_type":"collaboration_permission"}]
+    }))])
+    .await;
+    let client = client_for(addr);
+    let mut speaker = EventAttendee::new(AttendeeIdentity::User { user_id: "ou_a" });
+    speaker.webinar_role = Some("speaker".into());
+    let body = CreateAttendeeReqBody {
+        attendees: Some(vec![
+            speaker,
+            EventAttendee::new(AttendeeIdentity::User { user_id: "ou_b" }),
+        ]),
+        ..Default::default()
+    };
+    let response = client
+        .calendar()
+        .attendee
+        .create("cal", "evt", &body, Some("open_id"), &user())
+        .await
+        .unwrap();
+    assert!(response.success());
+    let data = response.data.unwrap();
+    assert_eq!(data.items.len(), 1);
+    assert_eq!(data.items[0].attendee_id.as_deref(), Some("invite"));
+    assert_eq!(data.items[0].webinar_role.as_deref(), Some("speaker"));
+    let filtered = data.filtered_users.unwrap();
+    assert_eq!(filtered.len(), 1);
+    assert_eq!(filtered[0].user_id.as_deref(), Some("ou_b"));
+    assert_eq!(
+        filtered[0].filter_type.as_deref(),
+        Some("collaboration_permission")
+    );
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    check(
+        &requests[0],
+        "POST /open-apis/calendar/v4/calendars/cal/events/evt/attendees?user_id_type=open_id",
+        "user",
+        Some(
+            json!({"attendees":[{"type":"user","user_id":"ou_a"},{"type":"user","user_id":"ou_b"}]}),
+        ),
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn invitations_preserve_unknown_reasons_and_explicitly_empty_filter_results() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({"filtered_users":[{"user_id":"u","filter_type":"future_rule"}]})),
+        success(json!({"attendees":[{"user_id":"u"}],"filtered_users":[]})),
+    ])
+    .await;
+    let client = client_for(addr);
+    let attendees = client.calendar().attendee;
+    let body = CreateAttendeeReqBody {
+        attendees: Some(vec![EventAttendee::new(AttendeeIdentity::User {
+            user_id: "u",
+        })]),
+        ..Default::default()
+    };
+    let invite = CreateAttendeeQuery::new("cal", "first", &body);
+    let response = attendees.create_by_query(&invite, &tenant()).await.unwrap();
+    assert!(response.success());
+    let data = response.data.unwrap();
+    assert!(data.items.is_empty());
+    assert_eq!(
+        data.filtered_users.unwrap()[0].filter_type.as_deref(),
+        Some("future_rule")
+    );
+    let data = attendees
+        .create("cal", "second", &body, None, &tenant())
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    assert!(data.filtered_users.unwrap().is_empty());
+    assert_eq!(requests.lock().unwrap().len(), 2);
     server.abort();
 }
 

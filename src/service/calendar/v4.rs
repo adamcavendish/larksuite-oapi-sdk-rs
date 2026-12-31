@@ -106,6 +106,10 @@ pub struct EventAttendee {
     pub resource_customization: Option<Vec<AttendeeResourceCustomization>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval_reason: Option<String>,
+    /// Webinar role for a user or chat, such as `speaker` or `audience`.
+    /// Omitted on serialization so reusing an attendee cannot assign a role.
+    #[serde(skip_serializing)]
+    pub webinar_role: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -213,6 +217,12 @@ pub struct CalendarEvent {
     /// Event origin as reported by the platform.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
+    /// Whether the event is external, independently of individual attendees.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_external: Option<bool>,
+    /// Whether the event is a webinar.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_webinar: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -418,6 +428,9 @@ pub struct Instance {
     /// Markdown description, kept separately from the plain description.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description_rich: Option<String>,
+    /// Whether this occurrence is a webinar.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_webinar: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -438,6 +451,16 @@ pub struct Freebusy {
     pub end_time: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rsvp_status: Option<String>,
+    /// Whether the interval represents time off. Missing when the source
+    /// is unknown or the caller cannot see this information.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_timeoff: Option<bool>,
+    /// Title of the event that occupies this interval, when visible.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    /// ID of the event that occupies this interval, when visible.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub event_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -761,12 +784,28 @@ pub struct CalendarEventListData {
     pub sync_token: Option<String>,
 }
 
+/// A user Calendar did not add to an event.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct FilteredUser {
+    /// ID in the `user_id_type` used for the invitation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_id: Option<String>,
+    /// Reason reported by Calendar, such as `collaboration_permission`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub filter_type: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct AttendeeListData {
     /// The list endpoint returns `items`. Invitations return `attendees`.
     #[serde(default, alias = "attendees")]
     pub items: Vec<EventAttendee>,
+    /// Users who did not join, even when the invitation request succeeded.
+    /// Absent on attendee lists and when Calendar omits the result.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub filtered_users: Option<Vec<FilteredUser>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page_token: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2204,7 +2243,8 @@ impl<'a> ListAttendeeQuery<'a> {
 }
 
 impl<'a> CalendarAttendeeResource<'a> {
-    /// Invite attendees and return their IDs in `data.items`. Sends once.
+    /// Invite attendees once. Check `data.filtered_users` alongside `data.items`
+    /// for users Calendar could not add, even on success.
     pub async fn create(
         &self,
         calendar_id: &str,
@@ -2221,6 +2261,7 @@ impl<'a> CalendarAttendeeResource<'a> {
     }
 
     /// Invite attendees and return their IDs in `data.items`.
+    /// Check [AttendeeListData::filtered_users] even on success.
     ///
     /// Use a user or tenant token with `calendar:calendar.event:update`.
     /// Notifications default to enabled. Sends once without retries or redirects.

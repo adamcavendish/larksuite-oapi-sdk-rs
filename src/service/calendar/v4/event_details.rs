@@ -77,6 +77,8 @@ pub struct InstanceRelationInfo {
     pub instance_id: Option<String>,
     /// All historical video meeting IDs, in response order.
     pub meeting_instance_ids: Option<Vec<String>>,
+    /// Meeting detail links in response order, when available.
+    pub meeting_urls: Option<Vec<String>>,
     /// Document tokens of meeting notes.
     pub meeting_notes: Option<Vec<String>>,
     /// AI notes returned by the platform, if present.

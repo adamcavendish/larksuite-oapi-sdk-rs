@@ -1,12 +1,57 @@
 use super::*;
 use larksuite_oapi_sdk_rs::service::calendar::{
-    CheckRoomAvailabilityRequest, ExcludedEventTime, FindRoomsRequest, SuggestTimesRequest,
+    BatchFreeBusyReqBody, CheckRoomAvailabilityRequest, ExcludedEventTime, FindRoomsRequest,
+    SuggestTimesRequest,
 };
 
 const START: &str = "2026-12-21T08:30:00+08:00";
 const END: &str = "2026-12-21T09:30:00+08:00";
 const ZONE: &str = "Asia/Shanghai";
 const RULE: &str = "FREQ=WEEKLY;BYDAY=MO";
+
+#[tokio::test]
+async fn batch_freebusy_distinguishes_hidden_time_off_from_an_ordinary_event() {
+    let (addr, server, requests) = mock_server_with_requests(vec![success(json!({
+        "freebusy_lists":[{"user_id":"ou_a","freebusy_items":[
+            {"is_timeoff":true},
+            {"is_timeoff":false,"summary":"Review","event_id":"evt","rsvp_status":"accept"},
+            {"start_time":START,"end_time":END}
+        ]}]
+    }))])
+    .await;
+    let body = BatchFreeBusyReqBody {
+        user_ids: Some(vec!["ou_a".into()]),
+        time_min: Some(START.into()),
+        time_max: Some(END.into()),
+        ..Default::default()
+    };
+    let data = client_for(addr)
+        .calendar()
+        .freebusy
+        .batch(&body, Some("open_id"), &user())
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    let intervals = data.freebusy_lists[0].freebusy_items.as_ref().unwrap();
+    assert_eq!(intervals[0].is_timeoff, Some(true));
+    assert_eq!(intervals[1].is_timeoff, Some(false));
+    assert_eq!(intervals[1].summary.as_deref(), Some("Review"));
+    assert_eq!(intervals[1].event_id.as_deref(), Some("evt"));
+    assert_eq!(intervals[1].rsvp_status.as_deref(), Some("accept"));
+    assert_eq!(intervals[2].is_timeoff, None);
+    assert_eq!(
+        json!(intervals[2]),
+        json!({"start_time":START,"end_time":END})
+    );
+    check(
+        &requests.lock().unwrap()[0],
+        "POST /open-apis/calendar/v4/freebusy/batch?user_id_type=open_id",
+        "user",
+        Some(json!({"user_ids":["ou_a"],"time_min":START,"time_max":END})),
+    );
+    server.abort();
+}
 
 #[tokio::test]
 async fn suggestion_and_room_search_preserve_offsets_filters_and_booking_deadlines() {
