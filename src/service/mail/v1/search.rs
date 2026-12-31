@@ -190,6 +190,9 @@ pub struct MailSearchMeta {
     pub body_plain_text: Option<String>,
     /// Optional Base64URL HTML when included in search results.
     pub body_html: Option<String>,
+    /// App link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_link: Option<String>,
 }
 
 /// A search result without any implicit message lookup.

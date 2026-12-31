@@ -1,3 +1,9 @@
+mod chat_details;
+pub use chat_details::{
+    GetRestrictedModeWhiteListBot, GetRestrictedModeWhiteListUser, RestrictedModeWhiteListSetting,
+    SyncToChatInfo,
+};
+
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -149,6 +155,9 @@ pub struct Sender {
     /// Open ID of a bot sender, distinct from its app ID.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub open_bot_id: Option<String>,
+    /// Whether the platform identifies this member as an agent employee.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_agent: Option<bool>,
 }
 
 impl Sender {
@@ -244,6 +253,15 @@ pub struct Message {
     pub mentions: Option<Vec<Mention>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upper_message_id: Option<String>,
+    /// Chat default name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_default_name: Option<String>,
+    /// Chat type.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_type: Option<String>,
+    /// Link between a topic reply and its synchronized chat copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_to_chat_info: Option<SyncToChatInfo>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -352,6 +370,9 @@ pub struct ListMember {
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tenant_key: Option<String>,
+    /// Whether the platform identifies this member as an agent employee.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_agent: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -383,6 +404,9 @@ pub struct RestrictedModeSetting {
     pub download_has_permission_setting: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message_has_permission_setting: Option<String>,
+    /// White list setting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub white_list_setting: Option<RestrictedModeWhiteListSetting>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1123,6 +1147,9 @@ pub struct GetChatRespData {
     pub user_count: Option<String>,
     pub bot_count: Option<String>,
     pub chat_status: Option<String>,
+    /// Agent employees included in the user count. The platform can hide this as "-1".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_count: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

@@ -1,3 +1,6 @@
+mod connection;
+pub use connection::{ConnectionResource, GetConnectionResp, GetConnectionRespData};
+
 use serde::{Deserialize, Serialize};
 
 use crate::config::Config;

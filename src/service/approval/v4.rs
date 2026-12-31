@@ -1,3 +1,16 @@
+mod user_actions;
+pub use user_actions::{
+    AddCcInstanceReqBody, AddSignTaskReqBody, DetailInstanceQuery, DetailInstanceResp,
+    DetailInstanceRespData, District, DistrictBaseInfo, DistrictResource, EmptyAssignee, File,
+    ForwardTaskReqBody, InitiatedInstanceQuery, InitiatedInstanceResp, InitiatedInstanceRespData,
+    ListDistrictQuery, ListDistrictResp, ListDistrictRespData, ListTaskQuery, ListTaskResp,
+    ListTaskRespData, Pair, PassTaskReqBody, RecallInstanceReqBody, RefuseTaskReqBody,
+    RemindInstanceReqBody, RollbackTaskReqBody, SearchDistrictQuery, SearchDistrictReqBody,
+    SearchDistrictResp, SearchDistrictRespData, SubscriptionInstanceReqBody,
+    SubscriptionTaskReqBody, UatCurrentNode, UatInstance, UatInstanceComment, UatInstanceTask,
+    UatInstanceTimeline, UatTask, UatTaskUser,
+};
+
 use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
@@ -224,6 +237,12 @@ pub struct ApprovalNode {
     pub node_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node_name: Option<String>,
+    /// Empty assignee list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub empty_assignee_list: Option<Vec<EmptyAssignee>>,
+    /// Empty auto pass.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub empty_auto_pass: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1401,6 +1420,12 @@ pub struct DeleteInstanceCommentRespData {
 pub struct ListInstanceCommentRespData {
     #[serde(default)]
     pub comments: Vec<Comment>,
+    /// Whether another page of comments is available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_more: Option<bool>,
+    /// Opaque cursor for the next page. The last page can return an empty string.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_token: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

@@ -3,13 +3,38 @@
 //! Cloud sessions use `session` with a user token. See `examples/spark_sessions.rs`
 //! for queue-aware polling; a finished turn does not imply publication.
 
+mod app_operations;
+pub use app_operations::{
+    App, AppEnum, ApplyConfig, BatchUpdateTableRecordsAppTableQuery,
+    BatchUpdateTableRecordsAppTableReqBody, BatchUpdateTableRecordsAppTableRespData,
+    CreateAppAccessScopeResult, CreateAppReqBody, CreateAppRespData,
+    DeleteTableRecordsAppTableQuery, GetAppVisibilityAppRespData, GetEnumDetailAppEnumRespData,
+    GetEnumListAppEnumQuery, GetEnumListAppEnumRespData, GetTableRecordListAppTableQuery,
+    GetTableRecordListAppTableRespData, GetViewRecordListAppViewQuery,
+    GetViewRecordListAppViewRespData, IconAppRespData, IdConvertDirectoryUserReqBody,
+    IdConvertDirectoryUserRespData, IdMapItem, PatchAppReqBody, PatchAppRespData,
+    PatchTableRecordsAppTableQuery, PatchTableRecordsAppTableReqBody,
+    PatchTableRecordsAppTableRespData, PostTableRecordsAppTableQuery,
+    PostTableRecordsAppTableReqBody, PostTableRecordsAppTableRespData, SparkUploadFile,
+    TypedBatchUpdateTableRecordsAppTableResp, TypedCreateAppResp, TypedGetAppVisibilityAppResp,
+    TypedGetEnumDetailAppEnumResp, TypedGetEnumListAppEnumResp,
+    TypedGetTableRecordListAppTableResp, TypedGetViewRecordListAppViewResp, TypedIconAppResp,
+    TypedIdConvertDirectoryUserResp, TypedPatchAppResp, TypedPatchTableRecordsAppTableResp,
+    TypedPostTableRecordsAppTableResp, TypedUploadAppStorageResp,
+    TypedUploadCompleteAppStorageResp, TypedUploadHtmlCodeAndReleaseAppResp,
+    TypedUploadInitializeAppStorageResp, UpdateAppVisibilityAppReqBody, UploadAppStorageReqBody,
+    UploadAppStorageRespData, UploadCompleteAppStorageReqBody, UploadCompleteAppStorageRespData,
+    UploadHtmlCodeAndReleaseAppRespData, UploadInitializeAppStorageReqBody,
+    UploadInitializeAppStorageRespData, UploadPartAppStorageReqBody,
+};
+
 use crate::config::Config;
 use crate::constants::AccessTokenType;
 use crate::error::LarkError;
 use crate::req::{FormDataField, ReqBody, RequestOption};
 use crate::service::common::{
     DownloadResp, DownloadStreamResp, JsonResp, PageQuery, RestRequest, parse_v2,
-    validate_authorization, validate_json_options,
+    validate_authorization, validate_json_options, validate_path_id,
 };
 use crate::service::go_compatibility::{GoCompatibility, GoCompatibilityEndpoint};
 use serde::Serialize;
@@ -1575,17 +1600,31 @@ impl<'a> AppStorageResource<'a> {
         query: &DownloadAppStorageQuery<'_>,
         option: &RequestOption,
     ) -> Result<DownloadResp, LarkError> {
-        let path = format!("/open-apis/spark/v1/apps/{}/storage", query.app_id);
+        validate_path_id("app_id", query.app_id)?;
+        validate_authorization(self.config, option)?;
+        require_storage_user_access_token(option)?;
+        let provided = |value: &&str| !value.trim().is_empty();
+        let key = query.file_key.filter(provided);
+        let url = query.file_url.filter(provided);
+        if key.is_none() && url.is_none() {
+            return Err(LarkError::IllegalParam(
+                "file_key or file_url is required".into(),
+            ));
+        }
         RestRequest::new(
             self.config,
             http::Method::GET,
-            path,
+            "/open-apis/spark/v1/apps/:app_id/storage",
             vec![AccessTokenType::User],
             option,
         )
-        .query("file_key", query.file_key)
-        .query("file_url", query.file_url)
-        .download()
+        .path_param("app_id", query.app_id)
+        .retry_same_request()
+        .query("file_key", key)
+        .query("file_url", url)
+        .download_checked(crate::transport::SensitiveResource::PrivateOperation(
+            "/open-apis/spark/v1/apps/:app_id/storage",
+        ))
         .await
     }
 

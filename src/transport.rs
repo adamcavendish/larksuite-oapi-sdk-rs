@@ -69,6 +69,10 @@ impl RequestPolicy {
                     diagnostics::MAIL_MESSAGE_MODIFY | diagnostics::MAIL_AUTO_REPLY,
                 )),
             ) => ReplayPolicy::Never,
+            (&http::Method::GET, Some(SensitiveResource::PrivateOperation(_))) => {
+                ReplayPolicy::SameRequest
+            }
+            (_, Some(SensitiveResource::PrivateOperation(_))) => ReplayPolicy::Never,
             _ => ReplayPolicy::Standard,
         };
         Self { replay, sensitive }
@@ -1363,6 +1367,34 @@ mod tests {
 
     fn test_config() -> Config {
         Config::new("test_id", "test_secret")
+    }
+
+    #[test]
+    fn service_policy_matches_only_the_selected_method_and_route() {
+        let mut config = test_config();
+        config.base_url = "https://example.com/gateway".to_owned();
+        let route = "/open-apis/mail/v1/user_mailboxes/private%2Fid/templates/draft/%2e%2e/item";
+        let policy = |method, path| RequestPolicy::for_request(&config, &ApiReq::new(method, path));
+        let read = policy(http::Method::GET, route);
+        assert_eq!(
+            read.sensitive,
+            Some(SensitiveResource::PrivateOperation(
+                "/open-apis/mail/v1/user_mailboxes/:user_mailbox_id/templates/:template_id",
+            ))
+        );
+        assert!(read.replay == ReplayPolicy::SameRequest);
+        let update = policy(http::Method::PUT, route);
+        assert_eq!(update.sensitive, read.sensitive);
+        let named_id = "/open-apis/mail/v1/user_mailboxes/open-apis/templates/item";
+        assert!(policy(http::Method::PUT, named_id) == update);
+        assert!(update.replay == ReplayPolicy::Never);
+        assert!(policy(http::Method::PATCH, route) == RequestPolicy::default());
+        assert!(
+            policy(
+                http::Method::GET,
+                "/open-apis/mail/v1/user_mailboxes/me/templates/id/extra"
+            ) == RequestPolicy::default()
+        );
     }
 
     #[tokio::test]

@@ -1,3 +1,6 @@
+mod offer_details;
+pub use offer_details::TalentDisplayLocation;
+
 use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
@@ -280,6 +283,36 @@ pub struct CompositeTalentBasicInfo {
     pub create_time: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confidential: Option<i32>,
+    /// Creator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creator: Option<IdNameObject>,
+    /// Creator id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creator_id: Option<String>,
+    /// Current location.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_location: Option<TalentDisplayLocation>,
+    /// Gender name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gender_name: Option<I18n>,
+    /// Hometown location.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hometown_location: Option<TalentDisplayLocation>,
+    /// Hukou location.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hukou_location: Option<TalentDisplayLocation>,
+    /// Identification type name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identification_type_name: Option<I18n>,
+    /// Marital status name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub marital_status_name: Option<I18n>,
+    /// Nationality.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nationality: Option<TalentDisplayLocation>,
+    /// Preferred locations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preferred_locations: Option<Vec<TalentDisplayLocation>>,
 }
 
 macro_rules! composite_talent_text_section {
@@ -350,6 +383,15 @@ pub struct CompositeTalentEducationInfo {
     pub tag_list: Option<Vec<i32>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub customized_data_list: Option<Vec<TalentCustomizedDataChild>>,
+    /// Academic ranking name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub academic_ranking_name: Option<I18n>,
+    /// Degree name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub degree_name: Option<I18n>,
+    /// Education type name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub education_type_name: Option<I18n>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -465,6 +507,9 @@ pub struct TalentNote {
     pub content: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub privacy: Option<i32>,
+    /// Creator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creator: Option<IdNameObject>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -522,6 +567,9 @@ pub struct CompositeTalent {
     pub talent_pool_ref_list_v2: Option<Vec<TalentPool>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note_list_v2: Option<Vec<TalentNote>>,
+    /// Top degree name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_degree_name: Option<I18n>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

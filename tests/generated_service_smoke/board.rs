@@ -120,7 +120,8 @@ async fn board_whiteboard_by_query_smoke() {
 async fn board_whiteboard_node_by_query_smoke() {
     let node_body = r#"{"code":0,"msg":"ok","data":{"node":{"id":"node-1"}}}"#;
     let list_body = r#"{"code":0,"msg":"ok","data":{"nodes":[{"id":"node-1"}]}}"#;
-    let delete_response_body = r#"{"code":0,"msg":"ok","data":{"client_token":"delete-1"}}"#;
+    let delete_response_body =
+        r#"{"code":0,"msg":"ok","data":{"client_token":"delete-1","previous_revision":"42"}}"#;
     let (addr, _handle, requests) = mock_server_with_requests(vec![
         http_response(200, node_body),
         http_response(200, node_body),
@@ -187,11 +188,23 @@ async fn board_whiteboard_node_by_query_smoke() {
         .batch_delete_by_query(
             &BatchDeleteWhiteboardNodeQuery::new("whiteboard-1", &delete_body)
                 .client_token("delete-1"),
-            &RequestOption::default(),
+            &RequestOption {
+                tenant_access_token: Some("tenant".into()),
+                ..Default::default()
+            },
         )
         .await
         .unwrap();
 
+    assert_eq!(
+        delete_resp
+            .data
+            .as_ref()
+            .unwrap()
+            .previous_revision
+            .as_deref(),
+        Some("42")
+    );
     assert_eq!(
         delete_resp
             .data
@@ -204,7 +217,7 @@ async fn board_whiteboard_node_by_query_smoke() {
     assert!(request.contains("POST /open-apis/board/v1/whiteboards/whiteboard-1/nodes/plantuml "));
     assert!(request.contains("GET /open-apis/board/v1/whiteboards/whiteboard-1/nodes "));
     assert!(request.contains(
-        "POST /open-apis/board/v1/whiteboards/whiteboard-1/nodes/batch_delete?client_token=delete-1"
+        "DELETE /open-apis/board/v1/whiteboards/whiteboard-1/nodes/batch_delete?client_token=delete-1"
     ));
     assert!(request.contains(r#""type":"rectangle""#));
     assert!(request.contains(r#""text":"Roadmap""#));

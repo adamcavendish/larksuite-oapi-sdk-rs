@@ -1,3 +1,6 @@
+mod password;
+pub use password::{PasswordResource, UpdatePasswordReqBody};
+
 use serde::{Deserialize, Serialize};
 
 use crate::config::Config;

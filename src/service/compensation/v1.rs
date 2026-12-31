@@ -297,6 +297,12 @@ pub struct ArchiveDetail {
     pub archive_items: Vec<ArchiveItem>,
     #[serde(default)]
     pub archive_indicators: Vec<ArchiveIndicator>,
+    /// Currency code for this compensation amount.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub currency_code: Option<String>,
+    /// Currency name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub currency_name: Option<I18n>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -529,6 +535,12 @@ pub struct RecurringPayment {
     pub remark: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issuance_country_region_id: Option<String>,
+    /// Actual suspension date.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actual_suspension_date: Option<String>,
+    /// Modify time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modify_time: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

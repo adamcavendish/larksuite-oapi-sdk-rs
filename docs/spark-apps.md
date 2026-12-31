@@ -1,5 +1,10 @@
 # Spark apps
 
+The [typed Spark methods](typed-service-operations.md#sparkv1) accept
+named request models and return decoded data. They coexist with the
+JSON and multipart methods. The storage download continues to return bytes
+through `download_by_query`.
+
 `client.spark().app.list_with_query` filters apps visible to the caller.
 Supply an explicit user or tenant access token with `spark:app:read`.
 `ListAppQuery` combines `owner_id`, `keyword`, `ownership`, `app_type`,

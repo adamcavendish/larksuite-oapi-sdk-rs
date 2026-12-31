@@ -137,6 +137,11 @@ file contents. A failed attempt may still consume a use of the link.
 
 ## Sensitive requests
 
+The [typed service operations](typed-service-operations.md) use route
+templates in transport diagnostics, including when called through the
+raw API or Go compatibility bridge. Failure messages omit request bodies,
+server echoes and path identifiers. Keep successful payloads private.
+
 HTTP debug logs omit request and response bodies for user approval submissions,
 [calendar event creation, updates, details, lists and meeting relations](events-and-channels.md#creating-and-reading-calendar-events),
 [calendar deletions and replies](events-and-channels.md#deleting-events-and-replying-to-invitations),

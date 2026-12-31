@@ -1,3 +1,6 @@
+mod reactions;
+pub use reactions::{CommentReactionResource, UpdateReactionCommentReactionReqBody};
+
 use serde::{Deserialize, Serialize};
 
 use crate::config::Config;

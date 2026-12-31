@@ -22,6 +22,9 @@
 // Keep the guides standalone in rustdoc while testing their Markdown examples.
 #[cfg(doctest)]
 mod guide_doctests {
+    #[doc = include_str!("../docs/typed-service-operations.md")]
+    mod typed_service_operations {}
+
     #[doc = include_str!("../docs/admin-ai-usage.md")]
     mod admin_ai_usage {}
 

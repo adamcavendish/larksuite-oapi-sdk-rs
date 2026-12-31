@@ -1,3 +1,20 @@
+mod agent_chats;
+pub use agent_chats::{
+    AgentArtifact, AgentArtifactResource, AgentAttachmentResource, AgentChatMessage,
+    AgentChatResource, AgentChatSession, AgentChatTurn, AgentSessionResource, AgentUserMessage,
+    AgentUserMessageContent, AgentVisibilityResource, AppStat, CheckAgentAgentVisibilityReqBody,
+    CheckAgentAgentVisibilityResp, CheckAgentAgentVisibilityRespData,
+    CreateAgentAgentAttachmentReqBody, CreateAgentAgentAttachmentResp,
+    CreateAgentAgentAttachmentRespData, CreateAgentAgentChatReqBody, CreateAgentAgentChatResp,
+    CreateAgentAgentChatRespData, CreateAgentAgentChatSessionReqBody,
+    CreateAgentAgentChatSessionResp, CreateAgentAgentChatSessionRespData,
+    GetAgentAgentArtifactResp, GetAgentAgentArtifactRespData, GetAgentAgentChatResp,
+    GetAgentAgentChatRespData, GetAgentAgentChatSessionResp, GetAgentAgentChatSessionRespData,
+    ListAgentAgentChatSessionQuery, ListAgentAgentChatSessionResp,
+    ListAgentAgentChatSessionRespData, ListTenantAppStatQuery, ListTenantAppStatResp,
+    ListTenantAppStatRespData, LookupWithAvatar, TenantAppStatResource,
+};
+
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};

@@ -183,3 +183,69 @@ async fn storage_management_preserves_api_errors_and_requires_user_auth() {
     assert_eq!(requests.lock().unwrap().len(), 1);
     handle.abort();
 }
+
+#[tokio::test]
+async fn storage_download_requires_user_and_selector_and_rejects_error_bodies() {
+    use larksuite_oapi_sdk_rs::service::spark::DownloadAppStorageQuery;
+
+    let rejected = r#"{"code":123456,"msg":"private-echo"}"#;
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        http_response(403, rejected),
+        http_response(200, rejected),
+        http_response(206, "partial"),
+        common::http_response_with_headers(
+            200,
+            "Content-Type: application/octet-stream\r\n",
+            rejected,
+        ),
+    ])
+    .await;
+    let client = client(addr);
+    let storage = client.spark().app_storage;
+    let query = DownloadAppStorageQuery::new("app/1").file_key("key");
+    for option in [
+        RequestOption::default(),
+        RequestOption {
+            user_access_token: Some(" ".into()),
+            ..Default::default()
+        },
+    ] {
+        assert!(matches!(
+            storage.download_by_query(&query, &option).await,
+            Err(LarkError::IllegalParam(_))
+        ));
+    }
+    for invalid in [
+        DownloadAppStorageQuery::new("app"),
+        DownloadAppStorageQuery::new("app")
+            .file_key(" ")
+            .file_url(""),
+    ] {
+        assert!(matches!(
+            storage.download_by_query(&invalid, &user()).await,
+            Err(LarkError::IllegalParam(_))
+        ));
+    }
+    assert!(requests.lock().unwrap().is_empty());
+    for _ in 0..2 {
+        let err = storage
+            .download_by_query(&query, &user())
+            .await
+            .unwrap_err();
+        assert!(matches!(&err, LarkError::Api(e) if e.code == 123456));
+        assert!(!format!("{err:?} {err}").contains("private-"));
+    }
+    assert!(storage.download_by_query(&query, &user()).await.is_err());
+    let by_url = DownloadAppStorageQuery::new("app/1")
+        .file_key(" ")
+        .file_url("/file");
+    let file = storage.download_by_query(&by_url, &user()).await.unwrap();
+    assert_eq!(file.data, rejected.as_bytes());
+    server.abort();
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 4);
+    assert!(requests[0].starts_with("GET /open-apis/spark/v1/apps/app%2F1/storage?file_key=key "));
+    assert!(
+        requests[3].starts_with("GET /open-apis/spark/v1/apps/app%2F1/storage?file_url=%2Ffile ")
+    );
+}

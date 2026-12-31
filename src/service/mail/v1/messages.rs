@@ -119,6 +119,8 @@ pub struct BatchGetUserMailboxMessageReqBody<'a> {
     message_ids: &'a [&'a str],
     #[serde(skip_serializing_if = "Option::is_none")]
     format: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    include_applink: Option<bool>,
 }
 
 impl<'a> BatchGetUserMailboxMessageReqBody<'a> {
@@ -127,12 +129,19 @@ impl<'a> BatchGetUserMailboxMessageReqBody<'a> {
         Self {
             message_ids,
             format: None,
+            include_applink: None,
         }
     }
 
     /// Select the content format for every message in this batch.
     pub fn format(mut self, format: MailMessageFormat) -> Self {
         self.format = Some(format.as_str());
+        self
+    }
+
+    /// Request a link to each message in the Lark app.
+    pub fn include_applink(mut self, include: bool) -> Self {
+        self.include_applink = Some(include);
         self
     }
 }

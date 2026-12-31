@@ -1,5 +1,7 @@
 //! Response diagnostics for endpoints whose payloads may contain sensitive data.
 
+mod service_operations;
+
 use crate::config::Config;
 use crate::error::LarkError;
 use crate::req::ApiReq;
@@ -15,6 +17,8 @@ pub(super) const MAIL_MESSAGE_MODIFY: &str =
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SensitiveResource {
+    /// Typed service requests that can carry private records, credentials or identifiers.
+    PrivateOperation(&'static str),
     Agent(&'static str),
     Coworker(&'static str),
     ApprovalInitiation,
@@ -377,6 +381,9 @@ impl SensitiveResource {
 
     pub(super) fn from_path(path: &str, method: &http::Method) -> Option<Self> {
         let path = path.split(['?', '#']).next()?;
+        if let Some(template) = service_operations::template(path, method) {
+            return Some(Self::PrivateOperation(template));
+        }
         if let Some((_, tail)) = path
             .trim_end_matches('/')
             .rsplit_once("/open-apis/agent/v1/")
@@ -1434,6 +1441,7 @@ impl SensitiveResource {
             | Self::MinutesRead(template)
             | Self::MinutesEdit(template)
             | Self::ImRead(template)
+            | Self::PrivateOperation(template)
             | Self::MailRead(template)
             | Self::MailWrite(template)
             | Self::TaskRead(template)
@@ -1450,6 +1458,7 @@ impl SensitiveResource {
 
     pub(crate) fn name(self) -> &'static str {
         match self {
+            Self::PrivateOperation(_) => "service request",
             Self::ApprovalInitiation => "Approval initiation",
             Self::CalendarSearch | Self::CalendarShare | Self::CalendarEvent(_) => "Calendar event",
             Self::CalendarFreeBusy(_) => "Calendar scheduling",
@@ -1549,7 +1558,8 @@ impl SensitiveResource {
     pub(super) fn gateway_diagnostics(self, method: &http::Method) -> bool {
         matches!(
             self,
-            Self::Agent(_)
+            Self::PrivateOperation(_)
+                | Self::Agent(_)
                 | Self::Coworker(_)
                 | Self::Collaborator
                 | Self::AutomationTriggerList

@@ -409,6 +409,15 @@ pub struct OpenapiOptions {
     pub group_id_type: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group_set_id_type: Option<String>,
+    /// User auth type.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_auth_type: Option<String>,
+    /// With agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub with_agent: Option<bool>,
+    /// With agent department.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub with_agent_department: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1134,6 +1143,9 @@ pub struct EmployeeBaseEntity {
     pub virtual_org_infos: Vec<UserVirtualOrgInfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub is_forbidden_delete_employee: Option<bool>,
+    /// Whether the platform identifies this member as an agent employee.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_agent: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

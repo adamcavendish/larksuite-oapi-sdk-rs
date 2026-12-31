@@ -12,6 +12,16 @@ For message details also check the `mail:user_mailbox.message.subject:read`,
 `mail:user_mailbox.message.address:read` and `mail:user_mailbox.message.body:read`
 scopes. Handle missing fields even when requesting a full message.
 
+Set `BatchGetUserMailboxMessageReqBody::new(ids).include_applink(true)`
+to request a shortcut to each message. Read `Message.applink` on the
+batch result and `MailSearchMeta.app_link` on search results. The wire
+names differ. To set an outgoing EML message ID, populate
+`SendUserMailboxMessageReqBody.headers` with a `MailHeader`. This field
+does not set HTTP headers.
+
+For mailbox profiles, signatures, templates, label changes and message
+lists within a thread, see the [Mail method index](typed-service-operations.md#mailv1).
+
 ## Send once and check delivery
 
 Use a user token with `mail:user_mailbox.message:send` for sending and

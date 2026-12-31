@@ -1,3 +1,8 @@
+mod subscriptions;
+pub use subscriptions::{
+    SetAncestorTaskTaskReqBody, TaskSubscriptionTaskV2Resp, TaskSubscriptionTaskV2RespData,
+};
+
 use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
