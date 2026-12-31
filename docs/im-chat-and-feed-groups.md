@@ -57,17 +57,31 @@ message. If an upload times out, resubmitting it may create another resource.
 Use `get_complete_stream_by_query` with a user or tenant token and message
 read access (`im:message:readonly`). Pass the raw message ID, resource key
 and either `file` or `image`. The stream reports the whole attachment size
-when known. Treat the suggested filename as untrusted.
+when known. Before reading any bytes, you can inspect `file_name()` and
+`content_type()`. Both come from the first accepted response and are
+untrusted. Later ranges cannot replace them. The content type includes
+parameters such as `charset`. Missing, empty, repeated or non-text
+Content-Type headers yield `None`.
+
+For example, a PDF importer can check the declared type before staging the
+file. It should still validate the contents before publishing the file.
+Here the download can resume once even on a client with `max_retries(1)`.
 
 ```rust,no_run
 use std::io::Write;
-use larksuite_oapi_sdk_rs::service::im::GetMessageResourceDownloadQuery;
+use larksuite_oapi_sdk_rs::service::im::{CompleteDownloadOptions, GetMessageResourceDownloadQuery};
 use larksuite_oapi_sdk_rs::{LarkClient, RequestOption};
 
 # async fn save(client: &LarkClient, option: &RequestOption, mut staging: std::fs::File) -> Result<(), Box<dyn std::error::Error>> {
 let query = GetMessageResourceDownloadQuery::new("om_message", "file_key", "file");
+let options = CompleteDownloadOptions::default().max_resume_attempts(1);
 let mut stream = client.im().message_resource
-    .get_complete_stream_by_query(&query, option).await?;
+    .get_complete_stream_with_options(&query, option, &options).await?;
+let content_type = stream.content_type().ok_or("missing attachment type")?;
+let media_type = content_type.split(';').next().unwrap_or_default().trim();
+if !media_type.eq_ignore_ascii_case("application/pdf") {
+    return Err("expected a PDF attachment".into());
+}
 while let Some(chunk) = stream.next_chunk().await? {
     staging.write_all(&chunk)?;
 }
@@ -94,11 +108,17 @@ relies on IM resource keys identifying immutable content. If the server
 switches to 200, the stream checks the representation and skips the prefix
 already delivered. A full response without a known size relies on HTTP EOF.
 
-Only interrupted range bodies can resume within the same stream. The SDK
-allows up to three retries per part, limited by `max_retries` including the
-initial attempt, and three seconds of cumulative retry delay. It accepts
-at most four times the expected number of ranges, with a minimum budget of
-64 responses. Request authentication and token refresh run on each fetch.
+Only interrupted 206 bodies can resume. With `get_complete_stream_by_query`
+or default options, each part uses the client’s `max_retries` limit, including
+the initial attempt. With `max_resume_attempts(n)`, all parts share a limit
+of `n` extra range fetches after interruptions. Zero disables recovery.
+Moving to the next range after a complete part costs no resume attempts.
+
+Both modes allow at most three consecutive resumes and three seconds of
+cumulative retry delay. The response limit is four times the expected
+number of ranges, with a minimum of 64. Each HTTP request keeps the
+client’s retry, authentication and token refresh policies. Download
+options do not affect message sends or other downloads.
 
 ## Searching visible chats
 
