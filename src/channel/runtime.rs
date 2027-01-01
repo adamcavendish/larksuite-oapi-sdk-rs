@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::card::SendReadyCard;
+use crate::card::PatchableCard;
 use crate::event::EventDispatcher;
 use crate::events::im::P2MessageReceiveV1;
 use crate::service::common::{DownloadResp, EmptyResp};
@@ -150,7 +150,7 @@ impl<'a> Channel<'a> {
     pub async fn edit_card(
         &self,
         message_id: &str,
-        card: &impl SendReadyCard,
+        card: &impl PatchableCard,
         option: &RequestOption,
     ) -> Result<EmptyResp, LarkError> {
         self.client

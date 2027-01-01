@@ -5,9 +5,12 @@
 //! stringly-typed `card_json` envelope for a Card JSON 2.0 document and owns
 //! sequence progression for text-content streaming updates.
 
+use serde::Serialize;
+
+pub use super::template::TemplateVariables;
+use super::{SendReadyCard, template::TemplateMessage, v2};
 use crate::JsonValue;
 use crate::LarkClient;
-use crate::card::v2;
 use crate::error::LarkError;
 use crate::req::RequestOption;
 use crate::service::cardkit::v1::{
@@ -20,38 +23,50 @@ use crate::service::cardkit::v1::{
 };
 use crate::service::common::EmptyResp;
 
-/// A validated Card JSON 2.0 document that can be sent through CardKit.
+/// A CardKit transport view of a validated Card JSON 2.0 document.
+///
+/// Both `CardDocument::from(document)` and `CardDocument::from(&document)` reuse
+/// the validation result and share immutable storage. The CardKit wire format
+/// differs from IM content and callback data.
 #[derive(Debug, Clone)]
 pub struct CardDocument {
-    card: v2::Card,
+    document: v2::CardDocument,
+}
+
+impl From<v2::CardDocument> for CardDocument {
+    fn from(document: v2::CardDocument) -> Self {
+        Self { document }
+    }
+}
+
+impl From<&v2::CardDocument> for CardDocument {
+    fn from(document: &v2::CardDocument) -> Self {
+        Self::from(document.clone())
+    }
 }
 
 impl CardDocument {
-    /// Validate and retain a Card JSON 2.0 document for CardKit transport.
+    /// Validate an editable Card JSON 2.0 draft once.
     pub fn new(card: v2::Card) -> Result<Self, v2::ValidationError> {
-        card.validate()?;
-        Ok(Self { card })
+        v2::CardDocument::new(card).map(Self::from)
     }
 
-    /// Access the validated Card JSON 2.0 document.
+    /// Inspect the validated document.
     pub fn card(&self) -> &v2::Card {
-        &self.card
+        self.document.card()
     }
 
-    /// Consume this wrapper and return its Card JSON 2.0 document.
+    /// Return an editable draft, copying only if another owner shares this document.
     pub fn into_card(self) -> v2::Card {
-        self.card
+        self.document.into_card()
     }
 
-    /// Build the raw request body expected by CardKit's create-card endpoint.
+    /// Build CardKit's create body with an escaped `card_json` document.
     pub fn create_request(&self) -> Result<CreateCardReqBody, LarkError> {
-        Ok(CreateCardReqBody {
-            r#type: Some("card_json".to_string()),
-            data: Some(self.encoded_data()?),
-        })
+        create_request("card_json", &self.document)
     }
 
-    /// Build the raw request body expected by CardKit's full-update endpoint.
+    /// Build CardKit's full replacement body. Templates cannot replace documents.
     pub fn update_request(
         &self,
         metadata: &CardUpdateMetadata,
@@ -59,16 +74,30 @@ impl CardDocument {
         Ok(UpdateCardReqBody {
             card: Some(crate::service::cardkit::v1::CardContent {
                 r#type: Some("card_json".to_string()),
-                data: Some(self.encoded_data()?),
+                data: Some(encode_data(&self.document, 1_000_000)?),
             }),
             uuid: Some(metadata.idempotency_key.as_str().to_string()),
             sequence: Some(metadata.sequence.get()),
         })
     }
+}
 
-    fn encoded_data(&self) -> Result<String, LarkError> {
-        serde_json::to_string(&self.card).map_err(LarkError::Json)
+fn create_request(kind: &str, data: &impl Serialize) -> Result<CreateCardReqBody, LarkError> {
+    Ok(CreateCardReqBody {
+        r#type: Some(kind.to_owned()),
+        data: Some(encode_data(data, 3_000_000)?),
+    })
+}
+
+fn encode_data(value: &impl Serialize, max_chars: usize) -> Result<String, LarkError> {
+    let data = serde_json::to_string(value)?;
+    if data.len() > max_chars && data.chars().count() > max_chars {
+        return Err(LarkError::InvalidParameter {
+            field: "data",
+            requirement: "encoded card data exceeds the operation limit",
+        });
     }
+    Ok(data)
 }
 
 impl TryFrom<v2::Card> for CardDocument {
@@ -115,7 +144,7 @@ impl CardEntityMessage {
 
     /// Return the serialized IM `interactive` message content.
     pub fn to_content(&self) -> Result<String, LarkError> {
-        serde_json::to_string(self).map_err(LarkError::Json)
+        self.encoded_content()
     }
 }
 
@@ -559,32 +588,6 @@ pub struct CardTemplate {
     variables: Option<TemplateVariables>,
 }
 
-/// An object of open-ended values supplied to a CardKit template.
-#[derive(Debug, Clone)]
-pub struct TemplateVariables(JsonValue);
-
-impl TemplateVariables {
-    /// Retain a name-keyed template-variable object.
-    pub fn new(value: JsonValue) -> Result<Self, LarkError> {
-        if !value.as_value().is_object() {
-            return Err(LarkError::IllegalParam(
-                "CardKit template variables must be a JSON object".to_string(),
-            ));
-        }
-        Ok(Self(value))
-    }
-
-    /// Access the open-ended JSON object sent as `template_variable`.
-    pub fn as_json(&self) -> &JsonValue {
-        &self.0
-    }
-
-    /// Consume this wrapper and return its JSON object.
-    pub fn into_json(self) -> JsonValue {
-        self.0
-    }
-}
-
 impl CardTemplate {
     /// Select a non-empty CardKit template.
     pub fn new(template_id: impl Into<String>) -> Result<Self, LarkError> {
@@ -596,7 +599,7 @@ impl CardTemplate {
         })
     }
 
-    /// Supply the template's documented open-ended variables.
+    /// Supply the template's open-ended variables.
     pub fn variables(mut self, variables: TemplateVariables) -> Self {
         self.variables = Some(variables);
         self
@@ -634,7 +637,23 @@ impl<'a> CardKitCards<'a> {
         self.client.cardkit().card.create(&request, option).await
     }
 
+    /// Create a CardKit entity from a published new-generation template.
+    ///
+    /// CardKit checks template generation and permissions. This returns an
+    /// entity for IM delivery, separate from a template instance.
+    pub async fn create_from_template<T>(
+        &self,
+        template: &TemplateMessage<T>,
+        option: &RequestOption,
+    ) -> Result<CreateCardResp, LarkError> {
+        let request = create_request("template", template.data())?;
+        self.client.cardkit().card.create(&request, option).await
+    }
+
     /// Create a CardKit template instance.
+    ///
+    /// The current public CardKit list omits `card_instances`. Check deployment
+    /// support first. For a documented IM entity, use [`Self::create_from_template`].
     pub async fn create_instance(
         &self,
         template: &CardTemplate,
@@ -649,6 +668,9 @@ impl<'a> CardKitCards<'a> {
     }
 
     /// Update a CardKit template instance's open-ended variables.
+    ///
+    /// Check deployment support for `card_instances` as described in
+    /// [`Self::create_instance`].
     pub async fn update_instance(
         &self,
         instance_id: impl Into<String>,
@@ -969,7 +991,7 @@ impl LarkClient {
 }
 
 fn validate_identifier(name: &str, value: &str) -> Result<(), LarkError> {
-    if value.is_empty() {
+    if value.trim().is_empty() {
         return Err(LarkError::IllegalParam(format!("{name} must not be empty")));
     }
     Ok(())

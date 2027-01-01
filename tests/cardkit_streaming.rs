@@ -2,13 +2,14 @@ mod common;
 
 use common::{http_response, mock_server_with_requests};
 
-use larksuite_oapi_sdk_rs::LarkClient;
 use larksuite_oapi_sdk_rs::card::cardkit::{
     CardDocument, CardEntityMessage, CardUpdateMetadata, IdempotencyKey, UpdateSequence,
 };
+use larksuite_oapi_sdk_rs::card::template::TemplateMessage;
 use larksuite_oapi_sdk_rs::card::v2::{Body, Card, Config, Element, Markdown};
 use larksuite_oapi_sdk_rs::req::RequestOption;
 use larksuite_oapi_sdk_rs::service::im::v1::CreateMessageReqBody;
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError};
 
 fn client_for(addr: std::net::SocketAddr) -> LarkClient {
     LarkClient::builder("test_app_id", "test_secret")
@@ -70,6 +71,7 @@ fn cardkit_entity_message_serializes_as_the_documented_im_envelope() {
         serde_json::json!({"type": "card", "data": {"card_id": "card-1"}}),
     );
     assert!(CardEntityMessage::new("").is_err());
+    assert!(CardEntityMessage::new("   ").is_err());
 }
 
 #[tokio::test]
@@ -205,4 +207,94 @@ async fn failed_content_update_keeps_its_sequence_for_retry() {
 
     let request = requests.lock().unwrap().join("\n");
     assert_eq!(request.matches(r#""sequence":1"#).count(), 2);
+}
+
+#[test]
+fn cardkit_limits_count_the_encoded_documents_characters() {
+    let document = |content: String| {
+        CardDocument::new(
+            Card::new()
+                .config(Config::new().update_multi())
+                .body(Body::new().element(Element::Markdown(Markdown::new(content)))),
+        )
+        .unwrap()
+    };
+    let metadata = CardUpdateMetadata::new(
+        IdempotencyKey::new("replace").unwrap(),
+        UpdateSequence::new(4).unwrap(),
+    );
+    let overhead = document(String::new())
+        .create_request()
+        .unwrap()
+        .data
+        .unwrap()
+        .chars()
+        .count();
+    let exact_update = document("é".repeat(1_000_000 - overhead));
+    assert!(exact_update.update_request(&metadata).is_ok());
+    let too_large_for_update = document("é".repeat(1_000_001 - overhead));
+    assert!(matches!(
+        too_large_for_update.update_request(&metadata),
+        Err(LarkError::InvalidParameter { field: "data", .. })
+    ));
+    assert!(too_large_for_update.create_request().is_ok());
+    let exact_create = document("x".repeat(3_000_000 - overhead));
+    assert!(exact_create.create_request().is_ok());
+    let too_large_for_create = document("x".repeat(3_000_001 - overhead));
+    assert!(matches!(
+        too_large_for_create.create_request(),
+        Err(LarkError::InvalidParameter { field: "data", .. })
+    ));
+}
+
+#[tokio::test]
+async fn cardkit_template_entity_uses_one_escaped_data_object_and_never_submits_invalid_bindings() {
+    #[derive(serde::Serialize)]
+    struct Variables {
+        count: u32,
+    }
+
+    let (addr, _handle, requests) = mock_server_with_requests(vec![http_response(
+        200,
+        r#"{"code":0,"msg":"ok","data":{"card_id":"card-1"}}"#,
+    )])
+    .await;
+    let client = client_for(addr);
+    let option = RequestOption {
+        tenant_access_token: Some("tenant-token".into()),
+        ..RequestOption::default()
+    };
+    let oversized = TemplateMessage::new("template-1")
+        .unwrap()
+        .template_variable("body", serde_json::json!("x".repeat(3_000_001)))
+        .unwrap();
+    assert!(matches!(
+        client
+            .cardkit_cards()
+            .create_from_template(&oversized, &option)
+            .await,
+        Err(LarkError::InvalidParameter { field: "data", .. })
+    ));
+    assert!(requests.lock().unwrap().is_empty());
+
+    let template = TemplateMessage::with_variables("template-1", Variables { count: 0 })
+        .unwrap()
+        .template_version_name("1.0.0")
+        .unwrap();
+    let response = client
+        .cardkit_cards()
+        .create_from_template(&template, &option)
+        .await
+        .unwrap();
+    assert_eq!(response.data.unwrap().card_id.as_deref(), Some("card-1"));
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].starts_with("POST /open-apis/cardkit/v1/cards "));
+    let (_, body) = requests[0].split_once("\r\n\r\n").unwrap();
+    let actual: serde_json::Value = serde_json::from_str(body).unwrap();
+    let expected: serde_json::Value = serde_json::from_str(include_str!(
+        "fixtures/card_protocol/cardkit_v1/template_entity.json"
+    ))
+    .unwrap();
+    assert_eq!(actual, expected);
 }

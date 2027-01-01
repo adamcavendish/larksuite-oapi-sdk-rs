@@ -5,8 +5,14 @@
   "sources": {
     "official_docs": {
       "role": "normative",
-      "accessed_on": "2026-08-26",
+      "accessed_on": "2027-01-01",
       "urls": [
+        "https://open.feishu.cn/document/server-docs/im-v1/message-content-description/create_json.md",
+        "https://open.feishu.cn/document/server-docs/im-v1/message/create.md",
+        "https://open.feishu.cn/document/server-docs/im-v1/message/reply.md",
+        "https://open.feishu.cn/document/server-docs/im-v1/message-card/patch.md",
+        "https://open.feishu.cn/document/server-docs/im-v1/message/update.md",
+        "https://open.feishu.cn/document/feishu-cards/card-callback-communication.md",
         "https://open.larksuite.com/document/uAjLw4CM/ukTMukTMukTM/im-v1/message/create_json"
       ]
     },
@@ -15,6 +21,7 @@
       "repository": "https://github.com/larksuite/oapi-sdk-go.git",
       "revision": "99927aa13e271ea9fe03591204aad7bc6a2d869c",
       "artifacts": [
+        {"path": "service/im/v1/model.go", "required_snippets": ["PatchMessageReqBody", "UpdateMessageReqBody", "text：文本;- post：富文本"]},
         {
           "path": "service/im/v1/model.go",
           "required_snippets": ["CreateMessageReqBody", "interactive"]
@@ -26,6 +33,7 @@
       "repository": "https://github.com/larksuite/cli.git",
       "revision": "7beffb086d7fa3c5b843d8affa7c089f49cfc65e",
       "artifacts": [
+        {"path": "skills/lark-im/references/lark-im-messages-edit.md", "required_snippets": ["PUT on the message edit endpoint", "`text` / `post`"]},
         {
           "path": "skills/lark-im/references/card/components/recycling_container.md",
           "required_snippets": ["无 JSON tag", "template_variable", "msg_type"]
@@ -33,6 +41,7 @@
       ]
     }
   },
+  "transport_notes": "The same template object is IM interactive content for create, reply and PATCH, or the callback card. Omitted version selects the latest publication. IM PUT accepts only text and post. Template publication, sharing and app visibility are server checks.",
   "surfaces": [
     {"id": "published_template_message", "kind": "outbound_template", "status": "implemented", "sources": ["official_docs", "go_sdk", "lark_cli"]}
   ],

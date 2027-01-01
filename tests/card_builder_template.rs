@@ -1,6 +1,13 @@
+use std::cell::Cell;
+use std::collections::BTreeMap;
+
 use larksuite_oapi_sdk_rs::LarkError;
-use larksuite_oapi_sdk_rs::card::template::TemplateMessage;
-use larksuite_oapi_sdk_rs::service::im::v1::{CreateMessageReqBody, ReplyMessageReqBody};
+use larksuite_oapi_sdk_rs::card::template::{TemplateMessage, TemplateVariables};
+use larksuite_oapi_sdk_rs::card::{v1, v2};
+use larksuite_oapi_sdk_rs::event::CallbackCard;
+use larksuite_oapi_sdk_rs::service::im::v1::{
+    CreateMessageReqBody, PatchMessageReqBody, ReplyMessageReqBody,
+};
 use serde::Serialize;
 
 const PUBLISHED_TEMPLATE_FIXTURE: &str =
@@ -48,31 +55,53 @@ fn published_template_message_matches_the_im_template_contract() {
     assert_eq!(create.msg_type.as_deref(), Some("interactive"));
     assert_eq!(reply.msg_type.as_deref(), Some("interactive"));
     assert_eq!(create.content, reply.content);
+    assert_eq!(
+        create.content,
+        PatchMessageReqBody::interactive_card(&template)
+            .unwrap()
+            .content
+    );
+    assert_eq!(
+        serde_json::to_value(CallbackCard::template(template)).unwrap(),
+        expected
+    );
 }
 
 #[test]
 fn published_template_message_rejects_invalid_bindings() {
     assert!(matches!(
         TemplateMessage::new(""),
-        Err(LarkError::IllegalParam(message)) if message.contains("template_id")
+        Err(LarkError::InvalidParameter {
+            field: "template_id",
+            ..
+        })
     ));
     assert!(matches!(
         TemplateMessage::new("tpl")
             .unwrap()
             .template_version_name(""),
-        Err(LarkError::IllegalParam(message)) if message.contains("template_version_name")
+        Err(LarkError::InvalidParameter {
+            field: "template_version_name",
+            ..
+        })
     ));
     assert!(matches!(
         TemplateMessage::new("tpl")
             .unwrap()
             .template_variables(serde_json::json!(["not", "an", "object"])),
-        Err(LarkError::IllegalParam(message)) if message.contains("variables")
+        Err(LarkError::InvalidParameter {
+            field: "template_variable",
+            ..
+        })
     ));
     assert!(matches!(
         TemplateMessage::new("tpl")
             .unwrap()
             .template_variable("", serde_json::json!("value")),
-        Err(LarkError::IllegalParam(message)) if message.contains("variable name")
+        Err(LarkError::InvalidParameter {
+            field: "template variable name",
+            ..
+        })
     ));
 }
 
@@ -108,12 +137,122 @@ fn published_template_message_retains_caller_variable_type() {
 
     let create = CreateMessageReqBody::interactive_card("oc_card", &template).unwrap();
     assert_eq!(create.msg_type.as_deref(), Some("interactive"));
+    assert_eq!(
+        serde_json::to_value(CallbackCard::template(template)).unwrap(),
+        expected
+    );
 }
 
 #[test]
 fn typed_template_variables_must_serialize_to_an_object() {
     assert!(matches!(
         TemplateMessage::with_variables("tpl", vec!["not", "an", "object"]),
-        Err(LarkError::IllegalParam(message)) if message.contains("serialize to a JSON object")
+        Err(LarkError::InvalidParameter {
+            field: "template_variable",
+            ..
+        })
     ));
+}
+
+#[test]
+fn template_ids_versions_and_all_variable_names_must_be_nonblank() {
+    for blank in ["", " ", "\n\t"] {
+        assert!(matches!(
+            TemplateMessage::new(blank),
+            Err(LarkError::InvalidParameter {
+                field: "template_id",
+                ..
+            })
+        ));
+        assert!(matches!(
+            TemplateMessage::new("template")
+                .unwrap()
+                .template_version_name(blank),
+            Err(LarkError::InvalidParameter {
+                field: "template_version_name",
+                ..
+            })
+        ));
+        assert!(matches!(
+            TemplateMessage::with_variables("template", BTreeMap::from([(blank, false)])),
+            Err(LarkError::InvalidParameter {
+                field: "template variable name",
+                ..
+            })
+        ));
+        assert!(matches!(
+            TemplateVariables::new(serde_json::json!({(blank): false}).into()),
+            Err(LarkError::InvalidParameter {
+                field: "template variable name",
+                ..
+            })
+        ));
+    }
+    assert_eq!(
+        serde_json::to_value(TemplateMessage::new("latest").unwrap()).unwrap(),
+        serde_json::json!({"type":"template","data":{"template_id":"latest"}}),
+    );
+}
+
+struct Failing;
+
+impl Serialize for Failing {
+    fn serialize<S: serde::Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
+        Err(serde::ser::Error::custom(
+            "application data must not escape",
+        ))
+    }
+}
+
+#[test]
+fn serialization_failures_are_reported_without_the_application_payload() {
+    let failures = [
+        TemplateMessage::with_variables("template", &Failing).unwrap_err(),
+        TemplateVariables::from_serializable(&Failing).unwrap_err(),
+        v1::Button::new(v1::Text::plain("Save"))
+            .value_typed(&Failing)
+            .unwrap_err(),
+        v2::Behavior::callback_typed(&Failing).unwrap_err(),
+    ];
+    for failure in failures {
+        assert!(matches!(failure, LarkError::CardSerialization { .. }));
+        assert!(!format!("{failure:?} {failure}").contains("application data must not escape"));
+    }
+}
+
+struct Once<'a>(&'a Cell<usize>);
+
+impl Serialize for Once<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let calls = self.0.get();
+        self.0.set(calls + 1);
+        if calls != 0 {
+            return Err(serde::ser::Error::custom("repeated serialization"));
+        }
+        BTreeMap::from([("count", calls)]).serialize(serializer)
+    }
+}
+
+#[test]
+fn typed_template_bindings_are_serialized_once_before_delivery() {
+    let calls = Cell::new(0);
+    let template = TemplateMessage::with_variables("template", Once(&calls)).unwrap();
+    assert_eq!(calls.get(), 1);
+    let snapshot = template.clone();
+    assert!(!format!("{snapshot:?}").contains("count"));
+    let create = CreateMessageReqBody::interactive_card("oc_test", &template).unwrap();
+    let reply = ReplyMessageReqBody::interactive_card(&template).unwrap();
+    let patch = PatchMessageReqBody::interactive_card(&template).unwrap();
+    assert_eq!(create.content, reply.content);
+    assert_eq!(create.content, patch.content);
+    let callback = CallbackCard::template(snapshot);
+    assert!(!format!("{callback:?}").contains("count"));
+    let content: serde_json::Value =
+        serde_json::from_str(create.content.as_deref().unwrap()).unwrap();
+    assert_eq!(serde_json::to_value(callback).unwrap(), content);
+    assert_eq!(
+        content["data"]["template_variable"],
+        serde_json::json!({"count":0})
+    );
+    assert_eq!(calls.get(), 1);
 }

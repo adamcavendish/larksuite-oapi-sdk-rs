@@ -6,7 +6,7 @@ use common::{
     check, http_response, http_response_with_headers, mock_server_with_requests, success,
 };
 
-use larksuite_oapi_sdk_rs::card::v1::{Card, CardDocument, Div, Element, Header, Text};
+use larksuite_oapi_sdk_rs::card::v1::{Card, CardDocument, Config, Div, Element, Header, Text};
 use larksuite_oapi_sdk_rs::card::v2::{
     Body as V2Body, Card as V2Card, CardDocument as V2CardDocument, Config as V2Config,
     Element as V2Element, Markdown as V2Markdown, ValidationError as V2ValidationError,
@@ -33,8 +33,13 @@ fn div(content: impl Into<String>) -> Element {
 }
 
 fn v1_document(title: impl Into<String>, content: impl Into<String>) -> CardDocument {
-    CardDocument::new(Card::new().header(Header::new(title)).element(div(content)))
-        .expect("test Card JSON 1.0 document must be valid")
+    CardDocument::new(
+        Card::new()
+            .config(Config::new().update_multi(true))
+            .header(Header::new(title))
+            .element(div(content)),
+    )
+    .expect("test Card JSON 1.0 document must be valid")
 }
 
 fn client_for(addr: std::net::SocketAddr) -> LarkClient {
@@ -633,17 +638,28 @@ fn card_can_be_sent_as_reply_and_patched_later() {
 }
 
 #[test]
-fn card_can_be_created_and_updated_as_interactive_message() {
+fn interactive_message_update_requires_shared_card_patch() {
     let card = v1_document("Live", "Initial");
     let create = CreateMessageReqBody::interactive_card("oc_group", &card).unwrap();
     let create_json = serde_json::to_value(&create).unwrap();
     assert_eq!(create_json["receive_id"], "oc_group");
     assert_eq!(create_json["msg_type"], "interactive");
 
-    let update = UpdateMessageReqBody::interactive_card(&card).unwrap();
-    let update_json = serde_json::to_value(&update).unwrap();
-    assert_eq!(update_json["msg_type"], "interactive");
-    assert!(update_json["content"].as_str().unwrap().contains("Live"));
+    let patch = PatchMessageReqBody::interactive_card(&card).unwrap();
+    assert_eq!(json!(patch), json!({"content": create.content}));
+    for update_multi in [None, Some(false)] {
+        let mut draft = Card::new();
+        draft.config = update_multi.map(|shared| Config::new().update_multi(shared));
+        let document = CardDocument::new(draft).unwrap();
+        assert!(CreateMessageReqBody::interactive_card("oc_group", &document).is_ok());
+        assert!(matches!(
+            PatchMessageReqBody::interactive_card(&document),
+            Err(LarkError::InvalidParameter {
+                field: "config.update_multi",
+                ..
+            })
+        ));
+    }
 }
 
 #[test]

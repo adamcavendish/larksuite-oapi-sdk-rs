@@ -1,80 +1,20 @@
 //! Typed Card JSON 2.0 composition.
 //!
-//! Card JSON 2.0 is not a schema flag on the historical card builder or on
-//! [`crate::card::v1`]. Its `body.elements` root, shared-card-only rule, and globally
-//! unique element identifiers require a separate model.
+//! This version uses a `body.elements` root, shared cards, and globally
+//! unique element identifiers. Use [`crate::card::v1`] for the 1.0 grammar.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
 use crate::{JsonValue, LarkError};
 
-pub use super::TemplateColor;
 pub use super::v1::Color;
+pub use super::{TemplateColor, ValidationDiagnostic};
 
-/// A stable, machine-readable explanation of a Card JSON 2.0 validation failure.
-///
-/// `path` is a JSON Pointer.  When validation has no document instance to
-/// inspect (for example, [`ValidationError::diagnostic`]), a `*` segment
-/// denotes the matching member of a repeated collection.  Use
-/// [`Card::validate_with_diagnostic`] or
-/// [`CardDocument::new_with_diagnostic`] to obtain the concrete pointer for
-/// layout and spacing failures.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ValidationDiagnostic {
-    /// Stable identifier for programmatic handling.
-    pub code: &'static str,
-    /// JSON Pointer for the invalid field or the field that must be changed.
-    pub path: String,
-    /// The protocol rule that was violated.
-    pub constraint: Option<String>,
-    /// Closed values, a numeric range, or a minimal valid shape when useful.
-    pub allowed_values: Option<Vec<String>>,
-}
-
-impl ValidationDiagnostic {
-    fn new(
-        code: &'static str,
-        path: impl Into<String>,
-        constraint: impl Into<Option<String>>,
-        allowed_values: Option<Vec<String>>,
-    ) -> Self {
-        Self {
-            code,
-            path: path.into(),
-            constraint: constraint.into(),
-            allowed_values,
-        }
-    }
-}
-
-impl std::fmt::Display for ValidationDiagnostic {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} at {}", self.code, self.path)
-    }
-}
-
-impl std::error::Error for ValidationDiagnostic {}
-
-/// A validation failure together with its concrete document location.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CardValidationError {
-    pub error: ValidationError,
-    pub diagnostic: ValidationDiagnostic,
-}
-
-impl std::fmt::Display for CardValidationError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.error.fmt(f)
-    }
-}
-
-impl std::error::Error for CardValidationError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        Some(&self.error)
-    }
-}
+/// A validation failure and a JSON Pointer into a Card JSON 2.0 document.
+pub type CardValidationError = super::CardValidationError<ValidationError>;
 
 /// A Card JSON 2.0 document.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -125,120 +65,55 @@ impl Card {
 
     /// Check the Card JSON 2.0 root and component constraints before sending.
     pub fn validate(&self) -> Result<(), ValidationError> {
-        if self.schema != SchemaVersion::V2 {
-            return Err(ValidationError::InvalidSchema);
-        }
+        self.check().map_err(|failure| failure.error)
+    }
+
+    /// Validate the card and return a machine-readable diagnostic on failure.
+    pub fn validate_with_diagnostic(&self) -> Result<(), ValidationDiagnostic> {
+        self.check().map_err(|failure| failure.diagnostic)
+    }
+
+    fn check(&self) -> Result<(), Box<CardValidationError>> {
         if self
             .config
             .as_ref()
             .is_none_or(|config| config.update_multi != Some(true))
         {
-            return Err(ValidationError::V2RequiresSharedCard);
+            return Err(ValidationError::V2RequiresSharedCard.at("/config/update_multi"));
         }
-        if self
-            .card_link
-            .as_ref()
-            .is_some_and(|link| link.url.as_deref().is_none_or(str::is_empty))
-        {
-            return Err(ValidationError::InvalidCardLink);
+        if self.card_link.as_ref().is_some_and(|link| !link.is_valid()) {
+            return Err(ValidationError::InvalidCardLink.at("/card_link"));
         }
         if self.config.as_ref().is_some_and(|config| {
             config.streaming_config.is_some() && config.streaming_mode != Some(true)
         }) {
-            return Err(ValidationError::StreamingConfigRequiresStreamingMode);
+            return Err(
+                ValidationError::StreamingConfigRequiresStreamingMode.at("/config/streaming_mode")
+            );
         }
 
-        let mut element_ids = BTreeSet::new();
-        let mut form_state = FormValidationState::default();
-        let mut element_count = 0;
+        let mut state = ValidationState::default();
         if let Some(header) = &self.header {
-            validate_header(header, &mut element_ids)?;
+            state.check_header(header)?;
         }
-        let body = self.body.as_ref().ok_or(ValidationError::MissingBody)?;
-        validate_body(body)?;
-        let table_count = body
-            .elements
-            .iter()
-            .filter(|element| matches!(element, Element::Table(_)))
-            .count();
-        if table_count > 5 {
-            return Err(ValidationError::TooManyTables(table_count));
+        let body = self
+            .body
+            .as_ref()
+            .ok_or_else(|| ValidationError::MissingBody.at("/body"))?;
+        validate_body(body).map_err(|error| {
+            let field = layout_field(&error, body.horizontal_spacing.as_ref());
+            error.at(format!("/body/{field}"))
+        })?;
+        state
+            .check_elements(&body.elements, 0, false)
+            .map_err(|error| error.prefixed("/body"))?;
+        if state.tables > 5 {
+            return Err(ValidationError::TooManyTables(state.tables).at("/body/elements"));
         }
-        for element in &body.elements {
-            element.validate(
-                &mut element_ids,
-                &mut form_state,
-                &mut element_count,
-                true,
-                false,
-                0,
-            )?;
-        }
-        if element_count > 200 {
-            return Err(ValidationError::TooManyElements(element_count));
+        if state.elements > 200 {
+            return Err(ValidationError::TooManyElements(state.elements).at("/body/elements"));
         }
         Ok(())
-    }
-
-    /// Validate the card and return a machine-readable diagnostic on failure.
-    ///
-    /// This is additive to [`Card::validate`], whose `ValidationError` return
-    /// type remains the compatibility API.
-    pub fn validate_with_diagnostic(&self) -> Result<(), ValidationDiagnostic> {
-        self.validate().map_err(|error| self.diagnostic_for(&error))
-    }
-
-    fn diagnostic_for(&self, error: &ValidationError) -> ValidationDiagnostic {
-        let mut diagnostic = error.diagnostic();
-        if let Some(path) = self.concrete_validation_path(error) {
-            diagnostic.path = path;
-        }
-        diagnostic
-    }
-
-    fn concrete_validation_path(&self, error: &ValidationError) -> Option<String> {
-        match error {
-            ValidationError::InvalidSchema => Some("/schema".to_string()),
-            ValidationError::V2RequiresSharedCard => Some("/config/update_multi".to_string()),
-            ValidationError::MissingBody => Some("/body".to_string()),
-            ValidationError::InvalidCardLink => Some("/card_link/url".to_string()),
-            ValidationError::StreamingConfigRequiresStreamingMode => {
-                Some("/config/streaming_mode".to_string())
-            }
-            ValidationError::HeaderTagRequiresPlainText => {
-                Some("/header/text_tag_list".to_string())
-            }
-            ValidationError::InvalidHeaderTitleLines(_) => Some("/header/title/lines".to_string()),
-            ValidationError::InvalidHeaderSubtitleLines(_) => {
-                Some("/header/subtitle/lines".to_string())
-            }
-            ValidationError::TooManyTables(_) | ValidationError::TooManyElements(_) => {
-                Some("/body/elements".to_string())
-            }
-            ValidationError::InvalidColumnWidth(_) | ValidationError::InvalidColumnWeight(_) => {
-                find_column_path(
-                    self.body.as_ref()?.elements.as_slice(),
-                    error,
-                    "/body/elements",
-                )
-            }
-            ValidationError::ColumnWidthRequiresFixedFlexMode => find_column_set_flex_mode_path(
-                self.body.as_ref()?.elements.as_slice(),
-                "/body/elements",
-            ),
-            ValidationError::InvalidMargin(_)
-            | ValidationError::InvalidPadding(_)
-            | ValidationError::InvalidSpacing(_) => self
-                .header
-                .as_ref()
-                .and_then(|header| find_header_layout_path(header, error))
-                .or_else(|| find_typed_layout_path(self.body.as_ref()?, error)),
-            _ => self
-                .body
-                .as_ref()
-                .and_then(|body| find_element_error_path(&body.elements, error, "/body/elements"))
-                .or_else(|| Some("/body".to_string())),
-        }
     }
 
     pub fn to_json(&self) -> JsonValue {
@@ -252,32 +127,58 @@ impl Default for Card {
     }
 }
 
-/// An immutable Card JSON 2.0 document that has passed protocol validation.
+/// An immutable, validated Card JSON 2.0 document.
+///
+/// Clones share the card. Only [`Self::into_card`] returns an editable draft.
 #[derive(Debug, Clone)]
 pub struct CardDocument {
-    card: Card,
+    card: Arc<Card>,
 }
 
 impl CardDocument {
-    /// Validate a Card JSON 2.0 document before an outbound Card transport uses it.
+    /// Validate and retain a draft for the supported card transports.
     pub fn new(card: Card) -> Result<Self, ValidationError> {
         card.validate()?;
-        Ok(Self { card })
+        Ok(Self {
+            card: Arc::new(card),
+        })
     }
 
-    /// Validate a Card JSON 2.0 document and retain structured failure data.
-    ///
-    /// Unlike [`CardDocument::new`], this constructor exposes a concrete JSON
-    /// Pointer for authoring tools without changing the established error type
-    /// of the compatibility constructor.
+    /// Validate a draft while preserving the concrete location of a failure.
     pub fn new_with_diagnostic(card: Card) -> Result<Self, Box<CardValidationError>> {
-        card.validate().map_err(|error| {
-            Box::new(CardValidationError {
-                diagnostic: card.diagnostic_for(&error),
-                error,
-            })
-        })?;
-        Ok(Self { card })
+        card.check()?;
+        Ok(Self {
+            card: Arc::new(card),
+        })
+    }
+
+    /// Decode and validate dynamic input. The closest known JSON Pointer is
+    /// returned for a schema mismatch, without echoing the original payload.
+    pub fn from_json(value: JsonValue) -> Result<Self, Box<CardValidationError>> {
+        if !value.is_object() {
+            return Err(ValidationError::InvalidDocument.at(""));
+        }
+        if value.get("schema").and_then(|schema| schema.as_str()) != Some("2.0") {
+            return Err(ValidationError::InvalidSchema.at("/schema"));
+        }
+        if value
+            .get("config")
+            .is_some_and(|config| !config.is_object())
+        {
+            return Err(ValidationError::InvalidDocument.at("/config"));
+        }
+        if let Some(body) = value.get("body") {
+            if !body.is_object() {
+                return Err(ValidationError::InvalidDocument.at("/body"));
+            }
+            if body.get("elements").is_none() {
+                return Err(ValidationError::MissingBody.at("/body/elements"));
+            }
+        }
+        let error = ValidationError::InvalidDocument;
+        let code = error.code();
+        let card = super::diagnostic::decode(value, error, code)?;
+        Self::new_with_diagnostic(card)
     }
 
     /// Inspect the validated Card JSON 2.0 document.
@@ -285,15 +186,16 @@ impl CardDocument {
         &self.card
     }
 
-    /// Return to an editable Card JSON 2.0 document.
-    ///
-    /// The returned Card must be validated again before it can be sent.
+    /// Return to an editable draft, copying only if this document is shared.
+    /// The draft must be validated again before sending.
     pub fn into_card(self) -> Card {
-        self.card
+        Arc::unwrap_or_clone(self.card)
     }
+}
 
-    pub(crate) fn encoded_content(&self) -> Result<String, LarkError> {
-        serde_json::to_string(&self.card).map_err(LarkError::Json)
+impl Serialize for CardDocument {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.card().serialize(serializer)
     }
 }
 
@@ -622,6 +524,15 @@ pub struct MultiUrl {
 }
 
 impl MultiUrl {
+    fn is_valid(&self) -> bool {
+        super::valid_link(
+            self.url.as_deref(),
+            self.android_url.as_deref(),
+            self.ios_url.as_deref(),
+            self.pc_url.as_deref(),
+        )
+    }
+
     pub fn new(url: impl Into<String>) -> Self {
         Self {
             url: Some(url.into()),
@@ -886,7 +797,6 @@ pub struct Body {
     pub horizontal_align: Option<HorizontalAlign>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vertical_align: Option<VerticalAlign>,
-    #[serde(default)]
     pub elements: Vec<Element>,
 }
 
@@ -1437,6 +1347,13 @@ impl ColumnSet {
             .with_columns(columns.into_iter().map(WeightedColumn::into_column))
     }
 
+    /// Arrange buttons in equal-width columns, each filling its own column.
+    pub fn equal_buttons(buttons: impl IntoIterator<Item = Button>) -> Self {
+        Self::weighted(buttons.into_iter().map(|button| {
+            WeightedColumn::new(ColumnWeight(1)).element(Element::Button(button.width("fill")))
+        }))
+    }
+
     fn with_columns(mut self, columns: impl IntoIterator<Item = Column>) -> Self {
         self.columns.extend(columns);
         self
@@ -1785,6 +1702,12 @@ impl Button {
         self.name = Some(name.into());
         self
     }
+    /// Set `default`, `fill`, or a width of at least 100 pixels.
+    pub fn width(mut self, width: impl Into<String>) -> Self {
+        self.width = Some(width.into());
+        self
+    }
+
     pub fn form_action(mut self, action: FormActionType) -> Self {
         self.form_action_type = Some(action);
         self
@@ -1839,6 +1762,7 @@ pub struct Input {
     pub tag: InputTag,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub element_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub placeholder: Option<Text>,
@@ -1878,6 +1802,23 @@ pub struct Input {
     pub margin: Option<String>,
 }
 impl Input {
+    /// Select plain, multiline, or password entry.
+    pub fn input_type(mut self, input_type: InputType) -> Self {
+        self.input_type = Some(input_type);
+        self
+    }
+
+    /// Accept from 1 to 1000 characters, checked during document validation.
+    pub fn max_length(mut self, length: u32) -> Self {
+        self.max_length = Some(length);
+        self
+    }
+
+    pub fn behavior(mut self, behavior: Behavior) -> Self {
+        self.behaviors.push(behavior);
+        self
+    }
+
     pub fn new(name: impl Into<String>) -> Self {
         Self::unnamed().name(name)
     }
@@ -1962,6 +1903,21 @@ pub enum Behavior {
     },
 }
 impl Behavior {
+    /// Serialize a callback object once. A string is valid on inbound
+    /// callbacks, but the v2 authoring schema requires an object here.
+    pub fn callback_typed(value: &impl Serialize) -> Result<Self, LarkError> {
+        let value = JsonValue::from_serializable(value)
+            .map_err(|_| LarkError::CardSerialization { field: "value" })?;
+        if !value.is_object() {
+            return Err(LarkError::InvalidParameter {
+                field: "value",
+                requirement: "expected an object",
+            });
+        }
+        Ok(Self::callback(value))
+    }
+
+    /// Supply dynamic callback data. Document validation checks the object shape.
     pub fn callback(value: impl Into<JsonValue>) -> Self {
         Self::Callback {
             value: value.into(),
@@ -1977,30 +1933,44 @@ impl Behavior {
     }
 }
 
-/// The closed Card JSON 2.0 component discriminator set.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum ComponentTag {
-    Div,
-    Img,
-    ImgCombination,
-    Person,
-    PersonList,
-    Chart,
-    Table,
-    Hr,
-    CollapsiblePanel,
-    InteractiveContainer,
-    Overflow,
-    SelectStatic,
-    MultiSelectStatic,
-    SelectPerson,
-    MultiSelectPerson,
-    DatePicker,
-    PickerTime,
-    PickerDatetime,
-    SelectImg,
-    Checker,
+// Keep standalone deserialization as strict as the Element dispatcher.
+mod tags {
+    use serde::{Deserialize, Serialize};
+
+    macro_rules! component_tags {
+        ($($tag:ident),+ $(,)?) => {
+            $(
+                #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+                #[serde(rename_all = "snake_case")]
+                pub(super) enum $tag {
+                    $tag,
+                }
+            )+
+        };
+    }
+
+    component_tags!(
+        Div,
+        Img,
+        ImgCombination,
+        Person,
+        PersonList,
+        Chart,
+        Table,
+        Hr,
+        CollapsiblePanel,
+        InteractiveContainer,
+        Overflow,
+        SelectStatic,
+        MultiSelectStatic,
+        SelectPerson,
+        MultiSelectPerson,
+        DatePicker,
+        PickerTime,
+        PickerDatetime,
+        SelectImg,
+        Checker,
+    );
 }
 
 /// A labelled text field used by [`Div`].
@@ -2029,7 +1999,7 @@ impl TextField {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Div {
-    tag: ComponentTag,
+    tag: tags::Div,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub element_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2047,7 +2017,7 @@ pub struct Div {
 impl Div {
     pub fn new(text: Text) -> Self {
         Self {
-            tag: ComponentTag::Div,
+            tag: tags::Div::Div,
             element_id: None,
             text: Some(text),
             fields: Vec::new(),
@@ -2073,7 +2043,7 @@ impl Div {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Image {
-    tag: ComponentTag,
+    tag: tags::Img,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub element_id: Option<String>,
     pub img_key: String,
@@ -2096,7 +2066,7 @@ pub struct Image {
 impl Image {
     pub fn new(img_key: impl Into<String>, alt: Text) -> Self {
         Self {
-            tag: ComponentTag::Img,
+            tag: tags::Img::Img,
             element_id: None,
             img_key: img_key.into(),
             alt,
@@ -2149,7 +2119,7 @@ pub enum ImageCombinationMode {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ImageCombination {
-    tag: ComponentTag,
+    tag: tags::ImgCombination,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub element_id: Option<String>,
     pub combination_mode: ImageCombinationMode,
@@ -2164,7 +2134,7 @@ pub struct ImageCombination {
 impl ImageCombination {
     pub fn new(mode: ImageCombinationMode) -> Self {
         Self {
-            tag: ComponentTag::ImgCombination,
+            tag: tags::ImgCombination::ImgCombination,
             element_id: None,
             combination_mode: mode,
             img_list: Vec::new(),
@@ -2200,7 +2170,7 @@ pub enum PersonStyle {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Person {
-    tag: ComponentTag,
+    tag: tags::Person,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub element_id: Option<String>,
     pub user_id: String,
@@ -2218,7 +2188,7 @@ pub struct Person {
 impl Person {
     pub fn new(user_id: impl Into<String>) -> Self {
         Self {
-            tag: ComponentTag::Person,
+            tag: tags::Person::Person,
             element_id: None,
             user_id: user_id.into(),
             size: None,
@@ -2242,7 +2212,7 @@ impl PersonReference {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PersonList {
-    tag: ComponentTag,
+    tag: tags::PersonList,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub element_id: Option<String>,
     pub persons: Vec<PersonReference>,
@@ -2266,7 +2236,7 @@ pub struct PersonList {
 impl PersonList {
     pub fn new() -> Self {
         Self {
-            tag: ComponentTag::PersonList,
+            tag: tags::PersonList::PersonList,
             element_id: None,
             persons: Vec::new(),
             show_name: None,
@@ -2302,7 +2272,7 @@ pub enum ChartColorTheme {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Chart {
-    tag: ComponentTag,
+    tag: tags::Chart,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub element_id: Option<String>,
     pub chart_spec: JsonValue,
@@ -2320,7 +2290,7 @@ pub struct Chart {
 impl Chart {
     pub fn new(chart_spec: JsonValue) -> Self {
         Self {
-            tag: ComponentTag::Chart,
+            tag: tags::Chart::Chart,
             element_id: None,
             chart_spec,
             aspect_ratio: None,
@@ -2453,7 +2423,7 @@ impl<'de> Deserialize<'de> for TableRowHeight {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Table {
-    tag: ComponentTag,
+    tag: tags::Table,
     pub columns: Vec<TableColumn>,
     pub rows: Vec<BTreeMap<String, JsonValue>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2472,7 +2442,7 @@ pub struct Table {
 impl Table {
     pub fn new() -> Self {
         Self {
-            tag: ComponentTag::Table,
+            tag: tags::Table::Table,
             columns: Vec::new(),
             rows: Vec::new(),
             page_size: None,
@@ -2501,7 +2471,7 @@ impl Default for Table {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Hr {
-    tag: ComponentTag,
+    tag: tags::Hr,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub element_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2510,7 +2480,7 @@ pub struct Hr {
 impl Hr {
     pub fn new() -> Self {
         Self {
-            tag: ComponentTag::Hr,
+            tag: tags::Hr::Hr,
             element_id: None,
             margin: None,
         }
@@ -2583,7 +2553,7 @@ pub enum PanelIconExpandedAngle {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CollapsiblePanel {
-    tag: ComponentTag,
+    tag: tags::CollapsiblePanel,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub element_id: Option<String>,
     pub header: CollapsiblePanelHeader,
@@ -2607,9 +2577,21 @@ pub struct CollapsiblePanel {
     pub margin: Option<String>,
 }
 impl CollapsiblePanel {
+    /// Choose whether clients initially show the panel contents.
+    pub fn expanded(mut self, expanded: bool) -> Self {
+        self.expanded = Some(expanded);
+        self
+    }
+
+    /// Identify this panel for CardKit mutations.
+    pub fn element_id(mut self, id: impl Into<String>) -> Self {
+        self.element_id = Some(id.into());
+        self
+    }
+
     pub fn new(header: CollapsiblePanelHeader) -> Self {
         Self {
-            tag: ComponentTag::CollapsiblePanel,
+            tag: tags::CollapsiblePanel::CollapsiblePanel,
             element_id: None,
             header,
             elements: Vec::new(),
@@ -2662,7 +2644,7 @@ impl Border {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InteractiveContainer {
-    tag: ComponentTag,
+    tag: tags::InteractiveContainer,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub element_id: Option<String>,
     pub elements: Vec<Element>,
@@ -2701,7 +2683,7 @@ pub struct InteractiveContainer {
 impl InteractiveContainer {
     pub fn new(behavior: Behavior) -> Self {
         Self {
-            tag: ComponentTag::InteractiveContainer,
+            tag: tags::InteractiveContainer::InteractiveContainer,
             element_id: None,
             elements: Vec::new(),
             behaviors: vec![behavior],
@@ -2832,7 +2814,71 @@ pub enum SelectType {
     Default,
     Text,
 }
-macro_rules! control_element { ($name:ident, $tag:ident, { $($field:ident : $type:ty),* $(,)? }) => { #[derive(Debug, Clone, Serialize, Deserialize)] #[serde(deny_unknown_fields)] pub struct $name { tag: ComponentTag, #[serde(flatten)] pub control: Control, $(#[serde(skip_serializing_if = "Option::is_none")] pub $field: Option<$type>,)* } impl $name { pub fn new() -> Self { Self { tag: ComponentTag::$tag, control: Control::default(), $($field: None,)* } } } impl Default for $name { fn default() -> Self { Self::new() } } }; }
+macro_rules! control_element {
+    ($name:ident, $tag:ident, { $($field:ident : $type:ty),* $(,)? }) => {
+        #[derive(Debug, Clone, Serialize, Deserialize)]
+        #[serde(deny_unknown_fields)]
+        pub struct $name {
+            tag: tags::$tag,
+            #[serde(flatten)]
+            pub control: Control,
+            $(#[serde(skip_serializing_if = "Option::is_none")]
+            pub $field: Option<$type>,)*
+        }
+
+        impl $name {
+            pub fn new() -> Self {
+                Self {
+                    tag: tags::$tag::$tag,
+                    control: Control::default(),
+                    $($field: None,)*
+                }
+            }
+
+            /// Identify this control for CardKit mutations.
+            pub fn element_id(mut self, id: impl Into<String>) -> Self {
+                self.control.element_id = Some(id.into());
+                self
+            }
+
+            /// Choose a unique submission key for a form control.
+            pub fn name(mut self, name: impl Into<String>) -> Self {
+                self.control.name = Some(name.into());
+                self
+            }
+
+            /// Require a value before submitting the form.
+            pub fn required(mut self, required: bool) -> Self {
+                self.control.required = Some(required);
+                self
+            }
+
+            /// Show this plain text until the user chooses a value.
+            pub fn placeholder(mut self, placeholder: Text) -> Self {
+                self.control.placeholder = Some(placeholder);
+                self
+            }
+
+            /// Set `default`, `fill`, or a width of at least 100 pixels.
+            pub fn width(mut self, width: impl Into<String>) -> Self {
+                self.control.width = Some(width.into());
+                self
+            }
+
+            /// Append callback data for this control.
+            pub fn behavior(mut self, behavior: Behavior) -> Self {
+                self.control.behaviors.push(behavior);
+                self
+            }
+        }
+
+        impl Default for $name {
+            fn default() -> Self {
+                Self::new()
+            }
+        }
+    };
+}
 control_element!(Overflow, Overflow, { options: Vec<SelectOption> });
 control_element!(StaticSelect, SelectStatic, { options: Vec<SelectOption>, initial_option: String, initial_index: u32, r#type: SelectType });
 control_element!(MultiStaticSelect, MultiSelectStatic, { options: Vec<SelectOption>, selected_values: Vec<String>, r#type: SelectType });
@@ -2841,6 +2887,47 @@ control_element!(MultiPersonSelect, MultiSelectPerson, { options: Vec<PersonOpti
 control_element!(DatePicker, DatePicker, { initial_date: String });
 control_element!(TimePicker, PickerTime, { initial_time: String });
 control_element!(DatetimePicker, PickerDatetime, { initial_datetime: String });
+
+macro_rules! select_options {
+    ($name:ident, $option:ty) => {
+        impl $name {
+            /// Append an option in display order.
+            pub fn option(mut self, option: $option) -> Self {
+                self.options.get_or_insert_with(Vec::new).push(option);
+                self
+            }
+        }
+    };
+}
+
+select_options!(Overflow, SelectOption);
+select_options!(StaticSelect, SelectOption);
+select_options!(MultiStaticSelect, SelectOption);
+select_options!(PersonSelect, PersonOption);
+select_options!(MultiPersonSelect, PersonOption);
+
+impl StaticSelect {
+    /// Select by option value. This takes precedence over `initial_index`.
+    pub fn initial_option(mut self, value: impl Into<String>) -> Self {
+        self.initial_option = Some(value.into());
+        self
+    }
+
+    /// Use a one-based option index, or zero for no selection.
+    pub fn initial_index(mut self, index: u32) -> Self {
+        self.initial_index = Some(index);
+        self
+    }
+}
+
+impl MultiStaticSelect {
+    /// Choose the initially selected option values.
+    pub fn selected_values(mut self, values: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.selected_values = Some(values.into_iter().map(Into::into).collect());
+        self
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PersonOption {
@@ -2884,7 +2971,7 @@ pub enum ImageSelectAspectRatio {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ImageSelect {
-    tag: ComponentTag,
+    tag: tags::SelectImg,
     #[serde(flatten)]
     pub control: Control,
     pub options: Vec<ImageSelectOption>,
@@ -2902,7 +2989,7 @@ pub struct ImageSelect {
 impl ImageSelect {
     pub fn new(options: Vec<ImageSelectOption>, behavior: Behavior) -> Self {
         Self {
-            tag: ComponentTag::SelectImg,
+            tag: tags::SelectImg::SelectImg,
             control: Control {
                 behaviors: vec![behavior],
                 ..Control::default()
@@ -2919,7 +3006,7 @@ impl ImageSelect {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Checker {
-    tag: ComponentTag,
+    tag: tags::Checker,
     #[serde(flatten)]
     pub control: Control,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2960,7 +3047,7 @@ pub enum CheckerButtonDisplayRule {
 impl Checker {
     pub fn new() -> Self {
         Self {
-            tag: ComponentTag::Checker,
+            tag: tags::Checker::Checker,
             control: Control::default(),
             checked: None,
             text: None,
@@ -2977,91 +3064,184 @@ impl Default for Checker {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum ValidationError {
+    /// The JSON shape cannot be decoded as this version of the card schema.
+    #[error("invalid Card JSON 2.0 document")]
+    InvalidDocument,
+    /// Outbound 2.0 callback behaviors require an object payload.
+    #[error("callback behavior requires an object")]
+    InvalidCallbackValue,
+    /// Only buttons and interactive containers support open_url in behaviors.
+    #[error("open_url is not allowed for this control")]
+    UnsupportedOpenUrl,
+    #[error("Card JSON v2 requires schema 2.0")]
     InvalidSchema,
+    #[error("Card JSON v2 supports shared cards only")]
     V2RequiresSharedCard,
+    #[error("Card JSON v2 requires body.elements")]
     MissingBody,
+    #[error("card_link requires url or all platform-specific URLs")]
     InvalidCardLink,
+    #[error("streaming_config requires streaming_mode true")]
     StreamingConfigRequiresStreamingMode,
+    #[error("header text tags require plain_text")]
     HeaderTagRequiresPlainText,
+    #[error("header title supports at most four lines, got {0}")]
     InvalidHeaderTitleLines(u32),
+    #[error("header subtitle supports at most one line, got {0}")]
     InvalidHeaderSubtitleLines(u32),
+    #[error("invalid spacing {0:?}")]
     InvalidSpacing(String),
+    #[error("invalid padding {0:?}")]
     InvalidPadding(String),
+    #[error("invalid margin {0:?}")]
     InvalidMargin(String),
+    #[error("column_set requires at least one column")]
     EmptyColumnSet,
+    #[error("invalid column width {0:?}")]
     InvalidColumnWidth(String),
+    #[error("column weight requires width weighted and a value from 1 through 5, got {0}")]
     InvalidColumnWeight(u8),
+    #[error("column width and weight require column_set flex_mode none")]
     ColumnWidthRequiresFixedFlexMode,
+    #[error("invalid div width {0:?}")]
     InvalidDivWidth(String),
+    #[error("img size requires crop_center or crop_top scale_type")]
     ImageSizeRequiresCropScale,
+    #[error("img_combination {mode:?} supports at most {} images, got {count}", image_combination_limit(*.mode))]
     TooManyImagesInCombination {
         mode: ImageCombinationMode,
         count: usize,
     },
+    #[error("person_list lines must not be zero")]
     InvalidPersonListLines,
+    #[error("chart_spec must be a JSON object")]
     InvalidChartSpec,
+    #[error("invalid chart height {0:?}")]
     InvalidChartHeight(String),
+    #[error("invalid element_id {0:?}")]
     InvalidElementId(String),
+    #[error("duplicate element_id {0:?}")]
     DuplicateElementId(String),
+    #[error("Card JSON v2 supports at most 200 elements, got {0}")]
     TooManyElements(usize),
+    #[error("form {0:?} has no elements")]
     EmptyForm(String),
+    #[error("invalid form name {0:?}")]
     InvalidFormName(String),
+    #[error("duplicate form name {0:?}")]
     DuplicateFormName(String),
+    #[error("form may only appear in body.elements")]
     FormNestedOutsideBody,
+    #[error("table may only appear in body.elements")]
     TableNestedOutsideBody,
+    #[error("select_img.multi_select requires a form")]
     MultiSelectImageOutsideForm,
+    #[error("interactive_container requires at least one child element")]
     EmptyInteractiveContainer,
+    #[error("interactive_container requires at least one behavior")]
     MissingInteractiveContainerBehavior,
+    #[error("open_url requires a non-empty default_url, got {0:?}")]
     InvalidOpenUrl(String),
+    #[error("invalid interactive_container width {0:?}")]
     InvalidInteractiveContainerWidth(String),
+    #[error("invalid interactive_container height {0:?}")]
     InvalidInteractiveContainerHeight(String),
+    #[error("invalid corner radius {0:?}")]
     InvalidCornerRadius(String),
+    #[error("{0} requires at least one option")]
     EmptyOptions(&'static str),
+    #[error("duplicate option value {0:?}")]
     DuplicateOptionValue(String),
+    #[error("{0} requires initial value or placeholder")]
     MissingPickerValue(&'static str),
+    #[error("{0} requires name inside a form")]
     MissingFormControlName(&'static str),
+    #[error("form button must use form_action_type instead of behaviors")]
     ButtonBehaviorConflict,
+    #[error("form_action_type is only valid for buttons inside a form")]
     FormActionOutsideForm,
+    #[error("button outside a form requires a behavior")]
     MissingButtonBehavior,
+    #[error("checker button_area supports at most three buttons, got {0}")]
     TooManyCheckerButtons(usize),
+    #[error("header supports at most three text tags, got {0}")]
     TooManyHeaderTags(usize),
+    #[error("Card JSON v2 supports at most five tables, got {0}")]
     TooManyTables(usize),
+    #[error("table requires at least one column")]
     EmptyTableColumns,
+    #[error("table requires at least one row")]
     EmptyTableRows,
+    #[error("table supports at most 50 columns, got {0}")]
     TooManyTableColumns(usize),
+    #[error("duplicate table column {0:?}")]
     DuplicateTableColumn(String),
+    #[error("table page_size must be 1 through 10, got {0}")]
     InvalidTablePageSize(u8),
+    #[error("invalid table column width {0:?}")]
     InvalidTableColumnWidth(String),
+    #[error("invalid table row_height {0:?}")]
     InvalidTableRowHeight(String),
+    #[error("invalid table row_max_height {0:?}")]
     InvalidTableRowMaxHeight(String),
+    #[error("table row_max_height requires row_height auto")]
     TableRowMaxHeightRequiresAutoRowHeight,
-    UnknownTableRowColumn(String),
-    DuplicateFormControlName(String),
-    TooDeeplyNestedContainer(usize),
-    MissingFormSubmit(String),
-    MissingFormButtonAction,
-    ButtonTextRequiresPlainText,
-    ButtonTextTooLong(usize),
-    PlainTextRequired(&'static str),
-    TextTooLong {
-        field: &'static str,
-        length: usize,
+    #[error("table row {row} contains an undeclared column")]
+    UnknownTableRowColumn {
+        /// Zero-based index of the affected row.
+        row: usize,
     },
+    #[error("duplicate form control name {0:?}")]
+    DuplicateFormControlName(String),
+    #[error("containers support at most five levels, got {0}")]
+    TooDeeplyNestedContainer(usize),
+    #[error("form {0:?} requires a submit button")]
+    MissingFormSubmit(String),
+    #[error("button inside a form requires form_action_type")]
+    MissingFormButtonAction,
+    #[error("button text requires plain_text")]
+    ButtonTextRequiresPlainText,
+    #[error("button text supports at most 100 characters, got {0}")]
+    ButtonTextTooLong(usize),
+    #[error("{0} requires plain_text")]
+    PlainTextRequired(&'static str),
+    #[error("{field} exceeds its maximum length with {length} characters")]
+    TextTooLong { field: &'static str, length: usize },
+    #[error("invalid control width {0:?}")]
     InvalidControlWidth(String),
+    #[error("input max_length must be 1 through 1000, got {0}")]
     InvalidInputMaxLength(u32),
+    #[error("{0} initial option {1:?} is not in options")]
     InvalidInitialOption(&'static str, String),
+    #[error("select_static initial_index {0} is outside options")]
     InvalidInitialIndex(u32),
+    #[error("invalid {0} initial value {1:?}")]
     InvalidPickerInitialValue(&'static str, String),
+    #[error("select_img requires at least one behavior")]
     MissingImageSelectBehavior,
+    #[error("select_img.can_preview is only supported inside a form")]
     ImagePreviewOutsideForm,
 }
 
 impl ValidationError {
+    fn at(self, path: impl Into<String>) -> Box<CardValidationError> {
+        let mut diagnostic = self.diagnostic();
+        diagnostic.path = path.into();
+        Box::new(CardValidationError {
+            error: self,
+            diagnostic,
+        })
+    }
+
     /// Stable machine-readable identifier for this validation rule.
     pub fn code(&self) -> &'static str {
         match self {
+            Self::InvalidDocument => "invalid_document",
+            Self::InvalidCallbackValue => "invalid_callback_value",
+            Self::UnsupportedOpenUrl => "unsupported_open_url",
             Self::InvalidSchema => "invalid_schema",
             Self::V2RequiresSharedCard => "v2_requires_shared_card",
             Self::MissingBody => "missing_body",
@@ -3121,7 +3301,7 @@ impl ValidationError {
             Self::TableRowMaxHeightRequiresAutoRowHeight => {
                 "table_row_max_height_requires_auto_row_height"
             }
-            Self::UnknownTableRowColumn(_) => "unknown_table_row_column",
+            Self::UnknownTableRowColumn { .. } => "unknown_table_row_column",
             Self::DuplicateFormControlName(_) => "duplicate_form_control_name",
             Self::TooDeeplyNestedContainer(_) => "too_deeply_nested_container",
             Self::MissingFormSubmit(_) => "missing_form_submit",
@@ -3203,739 +3383,336 @@ impl ValidationError {
         }
     }
 }
-impl std::fmt::Display for ValidationError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::InvalidSchema => f.write_str("Card JSON v2 requires schema 2.0"),
-            Self::V2RequiresSharedCard => f.write_str("Card JSON v2 supports shared cards only"),
-            Self::MissingBody => f.write_str("Card JSON v2 requires body.elements"),
-            Self::InvalidCardLink => f.write_str("card_link requires a non-empty url"),
-            Self::StreamingConfigRequiresStreamingMode => {
-                f.write_str("streaming_config requires streaming_mode true")
-            }
-            Self::HeaderTagRequiresPlainText => f.write_str("header text tags require plain_text"),
-            Self::InvalidHeaderTitleLines(lines) => {
-                write!(f, "header title supports at most four lines, got {lines}")
-            }
-            Self::InvalidHeaderSubtitleLines(lines) => {
-                write!(f, "header subtitle supports at most one line, got {lines}")
-            }
-            Self::InvalidSpacing(value) => write!(f, "invalid spacing {value:?}"),
-            Self::InvalidPadding(value) => write!(f, "invalid padding {value:?}"),
-            Self::InvalidMargin(value) => write!(f, "invalid margin {value:?}"),
-            Self::EmptyColumnSet => f.write_str("column_set requires at least one column"),
-            Self::InvalidColumnWidth(value) => write!(f, "invalid column width {value:?}"),
-            Self::InvalidColumnWeight(weight) => {
-                write!(
-                    f,
-                    "column weight requires width weighted and a value from 1 through 5, got {weight}"
-                )
-            }
-            Self::ColumnWidthRequiresFixedFlexMode => {
-                f.write_str("column width and weight require column_set flex_mode none")
-            }
-            Self::InvalidDivWidth(value) => write!(f, "invalid div width {value:?}"),
-            Self::ImageSizeRequiresCropScale => {
-                f.write_str("img size requires crop_center or crop_top scale_type")
-            }
-            Self::TooManyImagesInCombination { mode, count } => {
-                write!(
-                    f,
-                    "img_combination {mode:?} supports at most {} images, got {count}",
-                    image_combination_limit(*mode)
-                )
-            }
-            Self::InvalidPersonListLines => f.write_str("person_list lines must not be zero"),
-            Self::InvalidChartSpec => f.write_str("chart_spec must be a JSON object"),
-            Self::InvalidChartHeight(value) => write!(f, "invalid chart height {value:?}"),
-            Self::InvalidElementId(id) => write!(f, "invalid element_id {id:?}"),
-            Self::DuplicateElementId(id) => write!(f, "duplicate element_id {id:?}"),
-            Self::TooManyElements(count) => {
-                write!(f, "Card JSON v2 supports at most 200 elements, got {count}")
-            }
-            Self::EmptyForm(name) => write!(f, "form {name:?} has no elements"),
-            Self::InvalidFormName(name) => write!(f, "invalid form name {name:?}"),
-            Self::DuplicateFormName(name) => write!(f, "duplicate form name {name:?}"),
-            Self::FormNestedOutsideBody => f.write_str("form may only appear in body.elements"),
-            Self::TableNestedOutsideBody => f.write_str("table may only appear in body.elements"),
-            Self::MultiSelectImageOutsideForm => {
-                f.write_str("select_img.multi_select requires a form")
-            }
-            Self::EmptyInteractiveContainer => {
-                f.write_str("interactive_container requires at least one child element")
-            }
-            Self::MissingInteractiveContainerBehavior => {
-                f.write_str("interactive_container requires at least one behavior")
-            }
-            Self::InvalidOpenUrl(url) => {
-                write!(f, "open_url requires a non-empty default_url, got {url:?}")
-            }
-            Self::InvalidInteractiveContainerWidth(width) => {
-                write!(f, "invalid interactive_container width {width:?}")
-            }
-            Self::InvalidInteractiveContainerHeight(height) => {
-                write!(f, "invalid interactive_container height {height:?}")
-            }
-            Self::InvalidCornerRadius(value) => write!(f, "invalid corner radius {value:?}"),
-            Self::EmptyOptions(tag) => write!(f, "{tag} requires at least one option"),
-            Self::DuplicateOptionValue(value) => write!(f, "duplicate option value {value:?}"),
-            Self::MissingPickerValue(tag) => {
-                write!(f, "{tag} requires initial value or placeholder")
-            }
-            Self::MissingFormControlName(tag) => {
-                write!(f, "{tag} requires name inside a form")
-            }
-            Self::ButtonBehaviorConflict => {
-                f.write_str("form button must use form_action_type instead of behaviors")
-            }
-            Self::FormActionOutsideForm => {
-                f.write_str("form_action_type is only valid for buttons inside a form")
-            }
-            Self::MissingButtonBehavior => f.write_str("button outside a form requires a behavior"),
-            Self::TooManyCheckerButtons(count) => {
-                write!(
-                    f,
-                    "checker button_area supports at most three buttons, got {count}"
-                )
-            }
-            Self::TooManyHeaderTags(count) => {
-                write!(f, "header supports at most three text tags, got {count}")
-            }
-            Self::TooManyTables(count) => {
-                write!(f, "Card JSON v2 supports at most five tables, got {count}")
-            }
-            Self::EmptyTableColumns => f.write_str("table requires at least one column"),
-            Self::EmptyTableRows => f.write_str("table requires at least one row"),
-            Self::TooManyTableColumns(count) => {
-                write!(f, "table supports at most 50 columns, got {count}")
-            }
-            Self::DuplicateTableColumn(column) => write!(f, "duplicate table column {column:?}"),
-            Self::InvalidTablePageSize(size) => {
-                write!(f, "table page_size must be 1 through 10, got {size}")
-            }
-            Self::InvalidTableColumnWidth(value) => {
-                write!(f, "invalid table column width {value:?}")
-            }
-            Self::InvalidTableRowHeight(value) => write!(f, "invalid table row_height {value:?}"),
-            Self::InvalidTableRowMaxHeight(value) => {
-                write!(f, "invalid table row_max_height {value:?}")
-            }
-            Self::TableRowMaxHeightRequiresAutoRowHeight => {
-                f.write_str("table row_max_height requires row_height auto")
-            }
-            Self::UnknownTableRowColumn(column) => {
-                write!(f, "table row has no declared column {column:?}")
-            }
-            Self::DuplicateFormControlName(name) => {
-                write!(f, "duplicate form control name {name:?}")
-            }
-            Self::TooDeeplyNestedContainer(depth) => {
-                write!(f, "containers support at most five levels, got {depth}")
-            }
-            Self::MissingFormSubmit(name) => {
-                write!(f, "form {name:?} requires a submit button")
-            }
-            Self::MissingFormButtonAction => {
-                f.write_str("button inside a form requires form_action_type")
-            }
-            Self::ButtonTextRequiresPlainText => f.write_str("button text requires plain_text"),
-            Self::ButtonTextTooLong(length) => {
-                write!(
-                    f,
-                    "button text supports at most 100 characters, got {length}"
-                )
-            }
-            Self::PlainTextRequired(field) => write!(f, "{field} requires plain_text"),
-            Self::TextTooLong { field, length } => {
-                write!(
-                    f,
-                    "{field} exceeds its maximum length with {length} characters"
-                )
-            }
-            Self::InvalidControlWidth(width) => write!(f, "invalid control width {width:?}"),
-            Self::InvalidInputMaxLength(length) => {
-                write!(f, "input max_length must be 1 through 1000, got {length}")
-            }
-            Self::InvalidInitialOption(tag, value) => {
-                write!(f, "{tag} initial option {value:?} is not in options")
-            }
-            Self::InvalidInitialIndex(index) => {
-                write!(f, "select_static initial_index {index} is outside options")
-            }
-            Self::InvalidPickerInitialValue(tag, value) => {
-                write!(f, "invalid {tag} initial value {value:?}")
-            }
-            Self::MissingImageSelectBehavior => {
-                f.write_str("select_img requires at least one behavior")
-            }
-            Self::ImagePreviewOutsideForm => {
-                f.write_str("select_img.can_preview is only supported inside a form")
-            }
-        }
-    }
-}
-impl std::error::Error for ValidationError {}
 
+// Borrow the names and IDs from the draft. Only an error allocates a path,
+// recording the current node as we unwind, even for repeated siblings.
 #[derive(Default)]
-struct FormValidationState {
-    names: BTreeSet<String>,
+struct ValidationState<'a> {
+    ids: BTreeSet<&'a str>,
+    forms: BTreeSet<&'a str>,
+    controls: BTreeSet<&'a str>,
+    elements: usize,
+    tables: usize,
+    submitted: usize,
 }
 
-fn find_column_path(elements: &[Element], error: &ValidationError, base: &str) -> Option<String> {
-    for (element_index, element) in elements.iter().enumerate() {
-        let element_path = format!("{base}/{element_index}");
-        if let Element::ColumnSet(column_set) = element {
-            for (column_index, column) in column_set.columns.iter().enumerate() {
-                let column_path = format!("{element_path}/columns/{column_index}");
-                match error {
-                    ValidationError::InvalidColumnWidth(value) if matches!(&column.width, Some(ColumnWidth::Pixels(width)) if width == value) =>
-                    {
-                        return Some(format!("{column_path}/width"));
-                    }
-                    ValidationError::InvalidColumnWeight(weight)
-                        if column.weight == Some(*weight)
-                            && (!(1..=5).contains(weight)
-                                || !matches!(column.width, Some(ColumnWidth::Weighted))) =>
-                    {
-                        return Some(format!("{column_path}/weight"));
-                    }
-                    _ => {}
-                }
-                if let Some(path) =
-                    find_column_path(&column.elements, error, &format!("{column_path}/elements"))
-                {
-                    return Some(path);
-                }
+impl<'a> ValidationState<'a> {
+    fn check_header(&mut self, header: &'a Header) -> Result<(), Box<CardValidationError>> {
+        validate_padding(header.padding.as_deref()).map_err(|error| error.at("/header/padding"))?;
+        self.check_tags(&header.text_tag_list)
+            .map_err(|error| error.prefixed("/header/text_tag_list"))?;
+        if let Some(lines) = header.title.lines
+            && lines > 4
+        {
+            return Err(ValidationError::InvalidHeaderTitleLines(lines).at("/header/title/lines"));
+        }
+        if let Some(subtitle) = &header.subtitle
+            && let Some(lines) = subtitle.lines
+            && lines > 1
+        {
+            return Err(
+                ValidationError::InvalidHeaderSubtitleLines(lines).at("/header/subtitle/lines")
+            );
+        }
+        if let Some(localized) = &header.i18n_text_tag_list {
+            for (locale, tags) in localized {
+                self.check_tags(tags).map_err(|error| {
+                    let locale = super::diagnostic::locale_name(locale);
+                    error.prefixed(&format!("/header/i18n_text_tag_list/{locale}"))
+                })?;
             }
         }
-        if let Some(children) = element_children(element)
-            && let Some(path) =
-                find_column_path(children, error, &format!("{element_path}/elements"))
-        {
-            return Some(path);
-        }
+        Ok(())
     }
-    None
-}
 
-fn find_column_set_flex_mode_path(elements: &[Element], base: &str) -> Option<String> {
-    for (element_index, element) in elements.iter().enumerate() {
-        let element_path = format!("{base}/{element_index}");
-        if let Element::ColumnSet(column_set) = element {
-            if column_set
-                .flex_mode
-                .is_some_and(|mode| mode != ColumnFlexMode::None)
-                && column_set
-                    .columns
-                    .iter()
-                    .any(|column| column.width.is_some() || column.weight.is_some())
+    fn check_tags(&mut self, tags: &'a [HeaderTag]) -> Result<(), Box<CardValidationError>> {
+        if tags.len() > 3 {
+            return Err(ValidationError::TooManyHeaderTags(tags.len()).at(""));
+        }
+        for (index, tag) in tags.iter().enumerate() {
+            if tag.text.tag != TextTag::PlainText {
+                return Err(
+                    ValidationError::HeaderTagRequiresPlainText.at(format!("/{index}/text/tag"))
+                );
+            }
+            self.check_id(tag.element_id.as_deref())
+                .map_err(|error| error.at(format!("/{index}/element_id")))?;
+        }
+        Ok(())
+    }
+
+    fn check_id(&mut self, id: Option<&'a str>) -> Result<(), ValidationError> {
+        if let Some(id) = id {
+            if id.is_empty()
+                || id.len() > 20
+                || !id.starts_with(char::is_alphabetic)
+                || !id.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
             {
-                return Some(format!("{element_path}/flex_mode"));
+                return Err(ValidationError::InvalidElementId(id.to_owned()));
             }
-            for (column_index, column) in column_set.columns.iter().enumerate() {
-                if let Some(path) = find_column_set_flex_mode_path(
-                    &column.elements,
-                    &format!("{element_path}/columns/{column_index}/elements"),
-                ) {
-                    return Some(path);
-                }
+            if !self.ids.insert(id) {
+                return Err(ValidationError::DuplicateElementId(id.to_owned()));
             }
         }
-        if let Some(children) = element_children(element)
-            && let Some(path) =
-                find_column_set_flex_mode_path(children, &format!("{element_path}/elements"))
-        {
-            return Some(path);
-        }
+        Ok(())
     }
-    None
-}
 
-fn element_children(element: &Element) -> Option<&[Element]> {
-    match element {
-        Element::CollapsiblePanel(panel) => Some(&panel.elements),
-        Element::Form(form) => Some(&form.elements),
-        Element::InteractiveContainer(container) => Some(&container.elements),
-        _ => None,
-    }
-}
-
-fn find_element_error_path(
-    elements: &[Element],
-    error: &ValidationError,
-    base: &str,
-) -> Option<String> {
-    for (index, element) in elements.iter().enumerate() {
-        let path = format!("{base}/{index}");
-        if let Some(field) = element_error_field(element, error) {
-            return Some(format!("{path}/{field}"));
+    fn check_elements(
+        &mut self,
+        elements: &'a [Element],
+        depth: usize,
+        in_form: bool,
+    ) -> Result<(), Box<CardValidationError>> {
+        for (index, element) in elements.iter().enumerate() {
+            self.elements += 1;
+            self.check_element(element, depth, in_form)
+                .map_err(|error| error.prefixed(&format!("/elements/{index}")))?;
         }
-        if let Element::ColumnSet(column_set) = element {
-            for (column_index, column) in column_set.columns.iter().enumerate() {
-                let column_path = format!("{path}/columns/{column_index}");
-                if matches!(error, ValidationError::EmptyColumnSet) {
-                    return Some(format!("{path}/columns"));
-                }
-                if let Some(path) = find_element_error_path(
-                    &column.elements,
-                    error,
-                    &format!("{column_path}/elements"),
-                ) {
-                    return Some(path);
+        Ok(())
+    }
+
+    fn check_element(
+        &mut self,
+        element: &'a Element,
+        depth: usize,
+        in_form: bool,
+    ) -> Result<(), Box<CardValidationError>> {
+        if let Some((tag, name, behaviors)) = element.control_fields() {
+            if in_form {
+                let name = name
+                    .filter(|name| !name.trim().is_empty())
+                    .ok_or_else(|| ValidationError::MissingFormControlName(tag).at("/name"))?;
+                if !self.controls.insert(name) {
+                    return Err(
+                        ValidationError::DuplicateFormControlName(name.to_owned()).at("/name")
+                    );
                 }
             }
+            check_behaviors(behaviors, matches!(element, Element::Button(_)))?;
         }
-        if let Some(children) = element_children(element)
-            && let Some(path) =
-                find_element_error_path(children, error, &format!("{path}/elements"))
-        {
-            return Some(path);
+        if let Element::InteractiveContainer(container) = element {
+            check_behaviors(&container.behaviors, true)?;
         }
-    }
-    None
-}
+        element
+            .validate_local(depth == 0, in_form)
+            .map_err(|error| {
+                if let ValidationError::UnknownTableRowColumn { row } = error {
+                    return error.at(format!("/rows/{row}"));
+                }
+                let field = element_error_field(element, &error);
+                error.at(format!("/{field}"))
+            })?;
+        self.check_id(element.id())
+            .map_err(|error| error.at("/element_id"))?;
 
-fn element_error_field(element: &Element, error: &ValidationError) -> Option<&'static str> {
-    match (element, error) {
-        (Element::Div(_), ValidationError::InvalidDivWidth(_)) => Some("width"),
-        (Element::Img(_), ValidationError::ImageSizeRequiresCropScale) => Some("scale_type"),
-        (Element::Img(_), ValidationError::InvalidCornerRadius(_)) => Some("corner_radius"),
-        (Element::ImgCombination(_), ValidationError::TooManyImagesInCombination { .. }) => {
-            Some("img_list")
+        match element {
+            Element::Button(button) if button.form_action_type == Some(FormActionType::Submit) => {
+                self.submitted += 1;
+            }
+            Element::Table(_) => self.tables += 1,
+            Element::ColumnSet(set) => {
+                let depth = next_container_depth(depth).map_err(|error| error.at("/columns"))?;
+                for (index, column) in set.columns.iter().enumerate() {
+                    validate_column(column).map_err(|error| {
+                        let field = match error {
+                            ValidationError::InvalidColumnWidth(_) => "width",
+                            ValidationError::InvalidColumnWeight(_) => "weight",
+                            _ => layout_field(&error, column.horizontal_spacing.as_ref()),
+                        };
+                        error.at(format!("/columns/{index}/{field}"))
+                    })?;
+                    if set
+                        .flex_mode
+                        .is_some_and(|mode| mode != ColumnFlexMode::None)
+                        && (column.width.is_some() || column.weight.is_some())
+                    {
+                        return Err(
+                            ValidationError::ColumnWidthRequiresFixedFlexMode.at("/flex_mode")
+                        );
+                    }
+                    self.check_elements(&column.elements, depth, in_form)
+                        .map_err(|error| error.prefixed(&format!("/columns/{index}")))?;
+                }
+            }
+            Element::Form(form) => {
+                if !self.forms.insert(&form.name) {
+                    return Err(ValidationError::DuplicateFormName(form.name.clone()).at("/name"));
+                }
+                let before = self.submitted;
+                self.check_elements(&form.elements, depth + 1, true)?;
+                if self.submitted == before {
+                    return Err(
+                        ValidationError::MissingFormSubmit(form.name.clone()).at("/elements")
+                    );
+                }
+            }
+            Element::CollapsiblePanel(panel) => {
+                let depth = next_container_depth(depth).map_err(|error| error.at("/elements"))?;
+                self.check_elements(&panel.elements, depth, in_form)?;
+            }
+            Element::InteractiveContainer(container) => {
+                let depth = next_container_depth(depth).map_err(|error| error.at("/elements"))?;
+                self.check_elements(&container.elements, depth, in_form)?;
+            }
+            Element::Checker(checker) => {
+                if let Some(area) = &checker.button_area {
+                    for (index, button) in area.buttons.iter().enumerate() {
+                        self.elements += 1;
+                        check_behaviors(&button.behaviors, true).map_err(|error| {
+                            error.prefixed(&format!("/button_area/buttons/{index}"))
+                        })?;
+                        validate_button(button, in_form).map_err(|error| {
+                            let field = button_error_field(&error);
+                            error.at(format!("/button_area/buttons/{index}/{field}"))
+                        })?;
+                        self.check_id(button.element_id.as_deref())
+                            .map_err(|error| {
+                                error.at(format!("/button_area/buttons/{index}/element_id"))
+                            })?;
+                    }
+                }
+            }
+            _ => {}
         }
-        (Element::ImgCombination(_), ValidationError::InvalidCornerRadius(_)) => {
-            Some("corner_radius")
-        }
-        (Element::PersonList(_), ValidationError::InvalidPersonListLines) => Some("lines"),
-        (Element::Chart(_), ValidationError::InvalidChartSpec) => Some("chart_spec"),
-        (Element::Chart(_), ValidationError::InvalidChartHeight(_)) => Some("height"),
-        (Element::Table(_), ValidationError::EmptyTableColumns)
-        | (Element::Table(_), ValidationError::TooManyTableColumns(_))
-        | (Element::Table(_), ValidationError::DuplicateTableColumn(_))
-        | (Element::Table(_), ValidationError::InvalidTableColumnWidth(_)) => Some("columns"),
-        (Element::Table(_), ValidationError::EmptyTableRows)
-        | (Element::Table(_), ValidationError::UnknownTableRowColumn(_)) => Some("rows"),
-        (Element::Table(_), ValidationError::InvalidTablePageSize(_)) => Some("page_size"),
-        (Element::Table(_), ValidationError::InvalidTableRowHeight(_)) => Some("row_height"),
-        (Element::Table(_), ValidationError::InvalidTableRowMaxHeight(_))
-        | (Element::Table(_), ValidationError::TableRowMaxHeightRequiresAutoRowHeight) => {
-            Some("row_max_height")
-        }
-        (Element::ColumnSet(_), ValidationError::EmptyColumnSet) => Some("columns"),
-        (Element::Form(_), ValidationError::EmptyForm(_))
-        | (Element::Form(_), ValidationError::InvalidFormName(_))
-        | (Element::Form(_), ValidationError::DuplicateFormName(_)) => Some("name"),
-        (Element::Form(_), ValidationError::FormNestedOutsideBody) => Some("tag"),
-        (Element::Form(_), ValidationError::MissingFormSubmit(_)) => Some("elements"),
-        (Element::InteractiveContainer(_), ValidationError::EmptyInteractiveContainer) => {
-            Some("elements")
-        }
-        (
-            Element::InteractiveContainer(_),
-            ValidationError::MissingInteractiveContainerBehavior,
-        ) => Some("behaviors"),
-        (
-            Element::InteractiveContainer(_),
-            ValidationError::InvalidInteractiveContainerWidth(_),
-        ) => Some("width"),
-        (
-            Element::InteractiveContainer(_),
-            ValidationError::InvalidInteractiveContainerHeight(_),
-        ) => Some("height"),
-        (Element::InteractiveContainer(_), ValidationError::InvalidCornerRadius(_)) => {
-            Some("corner_radius")
-        }
-        (Element::Button(_), ValidationError::ButtonTextRequiresPlainText)
-        | (Element::Button(_), ValidationError::ButtonTextTooLong(_)) => Some("text"),
-        (Element::Button(_), ValidationError::MissingButtonBehavior) => Some("behaviors"),
-        (Element::Button(_), ValidationError::MissingFormButtonAction)
-        | (Element::Button(_), ValidationError::FormActionOutsideForm) => Some("form_action_type"),
-        (Element::Button(_), ValidationError::ButtonBehaviorConflict) => Some("behaviors"),
-        (Element::Input(_), ValidationError::InvalidInputMaxLength(_)) => Some("max_length"),
-        (Element::Input(_), ValidationError::InvalidControlWidth(_)) => Some("width"),
-        (Element::SelectImg(_), ValidationError::MissingImageSelectBehavior) => Some("behaviors"),
-        (Element::SelectImg(_), ValidationError::ImagePreviewOutsideForm) => Some("can_preview"),
-        (Element::CollapsiblePanel(_), ValidationError::InvalidCornerRadius(_)) => {
-            Some("border/corner_radius")
-        }
-        (Element::Table(_), ValidationError::TableNestedOutsideBody) => Some("tag"),
-        (Element::SelectImg(_), ValidationError::MultiSelectImageOutsideForm) => {
-            Some("multi_select")
-        }
-        (Element::Checker(_), ValidationError::TooManyCheckerButtons(_)) => {
-            Some("button_area/buttons")
-        }
-        (Element::Button(_), ValidationError::InvalidControlWidth(_)) => Some("width"),
-        (_, ValidationError::EmptyOptions(tag)) if element_wire_tag(element) == *tag => {
-            Some("options")
-        }
-        (_, ValidationError::MissingPickerValue(tag)) if element_wire_tag(element) == *tag => {
-            Some("placeholder")
-        }
-        (_, ValidationError::MissingFormControlName(tag)) if element_wire_tag(element) == *tag => {
-            Some("name")
-        }
-        (_, ValidationError::InvalidInitialOption(tag, _)) if element_wire_tag(element) == *tag => {
-            Some(initial_option_field(tag))
-        }
-        (_, ValidationError::InvalidInitialIndex(_))
-            if matches!(element, Element::SelectStatic(_)) =>
-        {
-            Some("initial_index")
-        }
-        (_, ValidationError::InvalidPickerInitialValue(tag, _))
-            if element_wire_tag(element) == *tag =>
-        {
-            Some(initial_picker_field(tag))
-        }
-        (_, ValidationError::DuplicateOptionValue(_)) if element_has_options(element) => {
-            Some("options")
-        }
-        (_, ValidationError::PlainTextRequired(field))
-            if field.starts_with("input.") && matches!(element, Element::Input(_)) =>
-        {
-            Some("placeholder")
-        }
-        (_, ValidationError::TextTooLong { field, .. })
-            if field.starts_with("input.") && matches!(element, Element::Input(_)) =>
-        {
-            Some("placeholder")
-        }
-        (_, ValidationError::InvalidOpenUrl(_)) if element_has_behaviors(element) => {
-            Some("behaviors")
-        }
-        (_, ValidationError::DuplicateFormControlName(_))
-            if matches!(element, Element::Form(_)) =>
-        {
-            Some("elements")
-        }
-        (_, ValidationError::TooDeeplyNestedContainer(_))
-            if element_children(element).is_some() || matches!(element, Element::ColumnSet(_)) =>
-        {
-            Some("elements")
-        }
-        _ => element_id_path(element, error),
+        Ok(())
     }
 }
 
-fn element_wire_tag(element: &Element) -> &'static str {
-    match element {
-        Element::Div(_) => "div",
-        Element::Markdown(_) => "markdown",
-        Element::Img(_) => "img",
-        Element::ImgCombination(_) => "img_combination",
-        Element::Person(_) => "person",
-        Element::PersonList(_) => "person_list",
-        Element::Chart(_) => "chart",
-        Element::Table(_) => "table",
-        Element::Hr(_) => "hr",
-        Element::ColumnSet(_) => "column_set",
-        Element::CollapsiblePanel(_) => "collapsible_panel",
-        Element::Form(_) => "form",
-        Element::InteractiveContainer(_) => "interactive_container",
-        Element::Button(_) => "button",
-        Element::Input(_) => "input",
-        Element::Overflow(_) => "overflow",
-        Element::SelectStatic(_) => "select_static",
-        Element::MultiSelectStatic(_) => "multi_select_static",
-        Element::SelectPerson(_) => "select_person",
-        Element::MultiSelectPerson(_) => "multi_select_person",
-        Element::DatePicker(_) => "date_picker",
-        Element::PickerTime(_) => "picker_time",
-        Element::PickerDatetime(_) => "picker_datetime",
-        Element::SelectImg(_) => "select_img",
-        Element::Checker(_) => "checker",
+fn check_behaviors(
+    behaviors: &[Behavior],
+    allow_open_url: bool,
+) -> Result<(), Box<CardValidationError>> {
+    for (index, behavior) in behaviors.iter().enumerate() {
+        match behavior {
+            Behavior::Callback { value } if !value.is_object() => {
+                return Err(
+                    ValidationError::InvalidCallbackValue.at(format!("/behaviors/{index}/value"))
+                );
+            }
+            Behavior::OpenUrl { .. } if !allow_open_url => {
+                return Err(
+                    ValidationError::UnsupportedOpenUrl.at(format!("/behaviors/{index}/type"))
+                );
+            }
+            Behavior::OpenUrl { default_url, .. } if default_url.trim().is_empty() => {
+                return Err(ValidationError::InvalidOpenUrl(default_url.clone())
+                    .at(format!("/behaviors/{index}/default_url")));
+            }
+            _ => {}
+        }
     }
+    Ok(())
 }
 
-fn element_has_options(element: &Element) -> bool {
-    matches!(
-        element,
-        Element::Overflow(_)
-            | Element::SelectStatic(_)
-            | Element::MultiSelectStatic(_)
-            | Element::SelectPerson(_)
-            | Element::MultiSelectPerson(_)
-            | Element::SelectImg(_)
-    )
-}
-
-fn element_has_behaviors(element: &Element) -> bool {
-    matches!(
-        element,
-        Element::Button(_)
-            | Element::Input(_)
-            | Element::Overflow(_)
-            | Element::SelectStatic(_)
-            | Element::MultiSelectStatic(_)
-            | Element::SelectPerson(_)
-            | Element::MultiSelectPerson(_)
-            | Element::DatePicker(_)
-            | Element::PickerTime(_)
-            | Element::PickerDatetime(_)
-            | Element::SelectImg(_)
-            | Element::Checker(_)
-            | Element::InteractiveContainer(_)
-    )
-}
-
-fn initial_option_field(tag: &str) -> &'static str {
-    match tag {
-        "multi_select_static" | "multi_select_person" => "selected_values",
-        _ => "initial_option",
-    }
-}
-
-fn initial_picker_field(tag: &str) -> &'static str {
-    match tag {
-        "date_picker" => "initial_date",
-        "picker_time" => "initial_time",
-        "picker_datetime" => "initial_datetime",
-        _ => "value",
-    }
-}
-
-fn element_id_path(element: &Element, error: &ValidationError) -> Option<&'static str> {
-    let id = match element {
-        Element::Div(value) => value.element_id.as_deref(),
-        Element::Markdown(value) => value.element_id.as_deref(),
-        Element::Img(value) => value.element_id.as_deref(),
-        Element::ImgCombination(value) => value.element_id.as_deref(),
-        Element::Person(value) => value.element_id.as_deref(),
-        Element::PersonList(value) => value.element_id.as_deref(),
-        Element::Chart(value) => value.element_id.as_deref(),
-        Element::Hr(value) => value.element_id.as_deref(),
-        Element::ColumnSet(value) => value.element_id.as_deref(),
-        Element::CollapsiblePanel(value) => value.element_id.as_deref(),
-        Element::Form(value) => value.element_id.as_deref(),
-        Element::InteractiveContainer(value) => value.element_id.as_deref(),
-        Element::Button(value) => value.element_id.as_deref(),
-        Element::Input(value) => value.element_id.as_deref(),
-        Element::Overflow(value) => value.control.element_id.as_deref(),
-        Element::SelectStatic(value) => value.control.element_id.as_deref(),
-        Element::MultiSelectStatic(value) => value.control.element_id.as_deref(),
-        Element::SelectPerson(value) => value.control.element_id.as_deref(),
-        Element::MultiSelectPerson(value) => value.control.element_id.as_deref(),
-        Element::DatePicker(value) => value.control.element_id.as_deref(),
-        Element::PickerTime(value) => value.control.element_id.as_deref(),
-        Element::PickerDatetime(value) => value.control.element_id.as_deref(),
-        Element::SelectImg(value) => value.control.element_id.as_deref(),
-        Element::Checker(value) => value.control.element_id.as_deref(),
-        Element::Table(_) => None,
-    };
-    matches!(error, ValidationError::InvalidElementId(value) | ValidationError::DuplicateElementId(value) if id == Some(value))
-        .then_some("element_id")
-}
-
-fn find_header_layout_path(header: &Header, error: &ValidationError) -> Option<String> {
-    matches!(error, ValidationError::InvalidPadding(value) if header.padding.as_deref() == Some(value))
-        .then(|| "/header/padding".to_string())
-}
-
-fn find_typed_layout_path(body: &Body, error: &ValidationError) -> Option<String> {
+fn layout_field(error: &ValidationError, horizontal: Option<&Spacing>) -> &'static str {
     match error {
-        ValidationError::InvalidPadding(value) if body.padding.as_deref() == Some(value) => {
-            Some("/body/padding".to_string())
+        ValidationError::InvalidPadding(_) => "padding",
+        ValidationError::InvalidMargin(_) => "margin",
+        ValidationError::InvalidSpacing(value) if matches!(horizontal, Some(Spacing::Pixels(spacing)) if spacing == value) => {
+            "horizontal_spacing"
         }
-        ValidationError::InvalidSpacing(value) if matches!(&body.horizontal_spacing, Some(Spacing::Pixels(spacing)) if spacing == value) => {
-            Some("/body/horizontal_spacing".to_string())
-        }
-        ValidationError::InvalidSpacing(value) if matches!(&body.vertical_spacing, Some(Spacing::Pixels(spacing)) if spacing == value) => {
-            Some("/body/vertical_spacing".to_string())
-        }
-        _ => find_element_layout_path(&body.elements, error, "/body/elements"),
+        _ => "vertical_spacing",
     }
 }
 
-fn find_element_layout_path(
-    elements: &[Element],
-    error: &ValidationError,
-    base: &str,
-) -> Option<String> {
-    for (index, element) in elements.iter().enumerate() {
-        let path = format!("{base}/{index}");
-        if let Some(field) = direct_layout_field(element, error) {
-            return Some(format!("{path}/{field}"));
+fn text_field(field: &'static str) -> &'static str {
+    match field {
+        "confirm.title" => "confirm/title",
+        "confirm.text" => "confirm/text",
+        "select_option.text"
+        | "select_img.option.disabled_tips"
+        | "select_img.option.hover_tips" => "options",
+        _ => field.rsplit('.').next().unwrap_or(field),
+    }
+}
+
+fn button_error_field(error: &ValidationError) -> &'static str {
+    match error {
+        ValidationError::ButtonTextRequiresPlainText | ValidationError::ButtonTextTooLong(_) => {
+            "text"
         }
-        if let Element::ColumnSet(column_set) = element {
-            for (column_index, column) in column_set.columns.iter().enumerate() {
-                let column_path = format!("{path}/columns/{column_index}");
-                if let Some(field) = column_layout_field(column, error) {
-                    return Some(format!("{column_path}/{field}"));
-                }
-                if let Some(path) = find_element_layout_path(
-                    &column.elements,
-                    error,
-                    &format!("{column_path}/elements"),
-                ) {
-                    return Some(path);
-                }
-            }
+        ValidationError::MissingButtonBehavior | ValidationError::ButtonBehaviorConflict => {
+            "behaviors"
         }
-        if let Some(children) = element_children(element)
-            && let Some(path) =
-                find_element_layout_path(children, error, &format!("{path}/elements"))
+        ValidationError::MissingFormButtonAction | ValidationError::FormActionOutsideForm => {
+            "form_action_type"
+        }
+        ValidationError::InvalidControlWidth(_) => "width",
+        ValidationError::InvalidMargin(_) => "margin",
+        ValidationError::PlainTextRequired(field) | ValidationError::TextTooLong { field, .. } => {
+            text_field(field)
+        }
+        _ => "tag",
+    }
+}
+
+fn element_error_field(element: &Element, error: &ValidationError) -> &'static str {
+    if matches!(element, Element::Button(_)) {
+        return button_error_field(error);
+    }
+    match error {
+        ValidationError::InvalidPadding(_)
+        | ValidationError::InvalidMargin(_)
+        | ValidationError::InvalidSpacing(_) => {
+            let horizontal = match element {
+                Element::ColumnSet(set) => set.horizontal_spacing.as_ref(),
+                Element::CollapsiblePanel(panel) => panel.horizontal_spacing.as_ref(),
+                Element::Form(form) => form.horizontal_spacing.as_ref(),
+                _ => None,
+            };
+            layout_field(error, horizontal)
+        }
+        ValidationError::InvalidDivWidth(_)
+        | ValidationError::InvalidControlWidth(_)
+        | ValidationError::InvalidInteractiveContainerWidth(_) => "width",
+        ValidationError::ImageSizeRequiresCropScale => "scale_type",
+        ValidationError::InvalidCornerRadius(_)
+            if matches!(element, Element::CollapsiblePanel(_)) =>
         {
-            return Some(path);
+            "border/corner_radius"
         }
+        ValidationError::InvalidCornerRadius(_) => "corner_radius",
+        ValidationError::TooManyImagesInCombination { .. } => "img_list",
+        ValidationError::InvalidPersonListLines => "lines",
+        ValidationError::InvalidChartSpec => "chart_spec",
+        ValidationError::InvalidChartHeight(_)
+        | ValidationError::InvalidInteractiveContainerHeight(_) => "height",
+        ValidationError::EmptyTableColumns
+        | ValidationError::TooManyTableColumns(_)
+        | ValidationError::DuplicateTableColumn(_)
+        | ValidationError::InvalidTableColumnWidth(_)
+        | ValidationError::EmptyColumnSet => "columns",
+        ValidationError::EmptyTableRows => "rows",
+        ValidationError::InvalidTablePageSize(_) => "page_size",
+        ValidationError::InvalidTableRowHeight(_) => "row_height",
+        ValidationError::InvalidTableRowMaxHeight(_)
+        | ValidationError::TableRowMaxHeightRequiresAutoRowHeight => "row_max_height",
+        ValidationError::InvalidFormName(_) => "name",
+        ValidationError::EmptyForm(_) | ValidationError::EmptyInteractiveContainer => "elements",
+        ValidationError::MissingInteractiveContainerBehavior
+        | ValidationError::MissingImageSelectBehavior => "behaviors",
+        ValidationError::InvalidInputMaxLength(_) => "max_length",
+        ValidationError::ImagePreviewOutsideForm => "can_preview",
+        ValidationError::MultiSelectImageOutsideForm => "multi_select",
+        ValidationError::TooManyCheckerButtons(_) => "button_area/buttons",
+        ValidationError::EmptyOptions(_) | ValidationError::DuplicateOptionValue(_) => "options",
+        ValidationError::MissingPickerValue(_) => "placeholder",
+        ValidationError::InvalidInitialOption("multi_select_static" | "multi_select_person", _) => {
+            "selected_values"
+        }
+        ValidationError::InvalidInitialOption(_, _) => "initial_option",
+        ValidationError::InvalidInitialIndex(_) => "initial_index",
+        ValidationError::InvalidPickerInitialValue("date_picker", _) => "initial_date",
+        ValidationError::InvalidPickerInitialValue("picker_time", _) => "initial_time",
+        ValidationError::InvalidPickerInitialValue(_, _) => "initial_datetime",
+        ValidationError::PlainTextRequired(field) | ValidationError::TextTooLong { field, .. } => {
+            text_field(field)
+        }
+        _ => "tag",
     }
-    None
 }
 
-fn direct_layout_field(element: &Element, error: &ValidationError) -> Option<&'static str> {
-    let margin = match element {
-        Element::Div(value) => value.margin.as_deref(),
-        Element::Markdown(value) => value.margin.as_deref(),
-        Element::Img(value) => value.margin.as_deref(),
-        Element::ImgCombination(value) => value.margin.as_deref(),
-        Element::Person(value) => value.margin.as_deref(),
-        Element::PersonList(value) => value.margin.as_deref(),
-        Element::Chart(value) => value.margin.as_deref(),
-        Element::Table(value) => value.margin.as_deref(),
-        Element::Hr(value) => value.margin.as_deref(),
-        Element::ColumnSet(value) => value.margin.as_deref(),
-        Element::CollapsiblePanel(value) => value.margin.as_deref(),
-        Element::Form(value) => value.margin.as_deref(),
-        Element::InteractiveContainer(value) => value.margin.as_deref(),
-        Element::Button(value) => value.margin.as_deref(),
-        Element::Input(value) => value.margin.as_deref(),
-        Element::Overflow(value) => value.control.margin.as_deref(),
-        Element::SelectStatic(value) => value.control.margin.as_deref(),
-        Element::MultiSelectStatic(value) => value.control.margin.as_deref(),
-        Element::SelectPerson(value) => value.control.margin.as_deref(),
-        Element::MultiSelectPerson(value) => value.control.margin.as_deref(),
-        Element::DatePicker(value) => value.control.margin.as_deref(),
-        Element::PickerTime(value) => value.control.margin.as_deref(),
-        Element::PickerDatetime(value) => value.control.margin.as_deref(),
-        Element::SelectImg(value) => value.control.margin.as_deref(),
-        Element::Checker(value) => value.control.margin.as_deref(),
-    };
-    if matches!(error, ValidationError::InvalidMargin(value) if margin == Some(value)) {
-        return Some("margin");
-    }
-
-    let padding = match element {
-        Element::CollapsiblePanel(value) => value.padding.as_deref(),
-        Element::Form(value) => value.padding.as_deref(),
-        Element::InteractiveContainer(value) => value.padding.as_deref(),
-        Element::Checker(value) => value.padding.as_deref(),
-        _ => None,
-    };
-    if matches!(error, ValidationError::InvalidPadding(value) if padding == Some(value)) {
-        return Some("padding");
-    }
-
-    let (horizontal_spacing, vertical_spacing) = match element {
-        Element::ColumnSet(value) => (value.horizontal_spacing.as_ref(), None),
-        Element::CollapsiblePanel(value) => (
-            value.horizontal_spacing.as_ref(),
-            value.vertical_spacing.as_ref(),
-        ),
-        Element::Form(value) => (
-            value.horizontal_spacing.as_ref(),
-            value.vertical_spacing.as_ref(),
-        ),
-        _ => (None, None),
-    };
-    if let ValidationError::InvalidSpacing(value) = error {
-        if matches!(horizontal_spacing, Some(Spacing::Pixels(spacing)) if spacing == value) {
-            return Some("horizontal_spacing");
-        }
-        if matches!(vertical_spacing, Some(Spacing::Pixels(spacing)) if spacing == value) {
-            return Some("vertical_spacing");
-        }
-    }
-    None
-}
-
-fn column_layout_field(column: &Column, error: &ValidationError) -> Option<&'static str> {
-    if matches!(error, ValidationError::InvalidPadding(value) if column.padding.as_deref() == Some(value))
-    {
-        return Some("padding");
-    }
-    if matches!(error, ValidationError::InvalidMargin(value) if column.margin.as_deref() == Some(value))
-    {
-        return Some("margin");
-    }
-    if let ValidationError::InvalidSpacing(value) = error {
-        if matches!(&column.horizontal_spacing, Some(Spacing::Pixels(spacing)) if spacing == value)
-        {
-            return Some("horizontal_spacing");
-        }
-        if matches!(&column.vertical_spacing, Some(Spacing::Pixels(spacing)) if spacing == value) {
-            return Some("vertical_spacing");
-        }
-    }
-    None
-}
-
-fn validate_optional_element_id(
-    id: Option<&str>,
-    ids: &mut BTreeSet<String>,
-) -> Result<(), ValidationError> {
-    if let Some(id) = id {
-        if id.is_empty()
-            || id.len() > 20
-            || !id.starts_with(char::is_alphabetic)
-            || !id.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
-        {
-            return Err(ValidationError::InvalidElementId(id.to_string()));
-        }
-        if !ids.insert(id.to_string()) {
-            return Err(ValidationError::DuplicateElementId(id.to_string()));
-        }
-    }
-    Ok(())
-}
-
-fn validate_header_tag(tag: &HeaderTag, ids: &mut BTreeSet<String>) -> Result<(), ValidationError> {
-    if tag.text.tag != TextTag::PlainText {
-        return Err(ValidationError::HeaderTagRequiresPlainText);
-    }
-    validate_optional_element_id(tag.element_id.as_deref(), ids)
-}
-
-fn validate_header_tag_list(
-    tags: &[HeaderTag],
-    ids: &mut BTreeSet<String>,
-) -> Result<(), ValidationError> {
-    if tags.len() > 3 {
-        return Err(ValidationError::TooManyHeaderTags(tags.len()));
-    }
-    for tag in tags {
-        validate_header_tag(tag, ids)?;
-    }
-    Ok(())
-}
-
-fn validate_header(header: &Header, ids: &mut BTreeSet<String>) -> Result<(), ValidationError> {
-    validate_padding(header.padding.as_deref())?;
-    validate_header_tag_list(&header.text_tag_list, ids)?;
-    if let Some(lines) = header.title.lines
-        && lines > 4
-    {
-        return Err(ValidationError::InvalidHeaderTitleLines(lines));
-    }
-    if let Some(subtitle) = &header.subtitle
-        && let Some(lines) = subtitle.lines
-        && lines > 1
-    {
-        return Err(ValidationError::InvalidHeaderSubtitleLines(lines));
-    }
-    if let Some(localized) = &header.i18n_text_tag_list {
-        for tags in localized.values() {
-            validate_header_tag_list(tags, ids)?;
-        }
-    }
-    Ok(())
-}
-
-fn validate_control(
-    control: &Control,
-    tag: &'static str,
-    in_form: bool,
-) -> Result<(), ValidationError> {
-    validate_behaviors(&control.behaviors, false)?;
+fn validate_control(control: &Control) -> Result<(), ValidationError> {
     validate_optional_plain_text(control.placeholder.as_ref(), "control.placeholder", None)?;
     validate_optional_plain_text(
         control.disabled_tips.as_ref(),
@@ -3944,9 +3721,6 @@ fn validate_control(
     )?;
     validate_optional_plain_text(control.hover_tips.as_ref(), "control.hover_tips", None)?;
     validate_optional_confirm(control.confirm.as_ref())?;
-    if in_form && control.name.as_deref().is_none_or(str::is_empty) {
-        return Err(ValidationError::MissingFormControlName(tag));
-    }
     validate_margin(control.margin.as_deref())?;
     validate_control_width(control.width.as_deref())?;
     Ok(())
@@ -3983,20 +3757,6 @@ fn validate_optional_confirm(confirm: Option<&Confirm>) -> Result<(), Validation
     if let Some(confirm) = confirm {
         validate_plain_text(&confirm.title, "confirm.title", None)?;
         validate_plain_text(&confirm.text, "confirm.text", None)?;
-    }
-    Ok(())
-}
-
-fn validate_behaviors(behaviors: &[Behavior], required: bool) -> Result<(), ValidationError> {
-    if required && behaviors.is_empty() {
-        return Err(ValidationError::MissingInteractiveContainerBehavior);
-    }
-    for behavior in behaviors {
-        if let Behavior::OpenUrl { default_url, .. } = behavior
-            && default_url.is_empty()
-        {
-            return Err(ValidationError::InvalidOpenUrl(default_url.clone()));
-        }
     }
     Ok(())
 }
@@ -4134,16 +3894,6 @@ fn validate_column_set(column_set: &ColumnSet) -> Result<(), ValidationError> {
     if let Some(spacing) = &column_set.horizontal_spacing {
         validate_spacing(spacing)?;
     }
-    for column in &column_set.columns {
-        validate_column(column)?;
-        if column_set
-            .flex_mode
-            .is_some_and(|mode| mode != ColumnFlexMode::None)
-            && (column.width.is_some() || column.weight.is_some())
-        {
-            return Err(ValidationError::ColumnWidthRequiresFixedFlexMode);
-        }
-    }
     Ok(())
 }
 
@@ -4243,7 +3993,9 @@ fn validate_collapsible_panel(panel: &CollapsiblePanel) -> Result<(), Validation
 }
 
 fn validate_interactive_container(container: &InteractiveContainer) -> Result<(), ValidationError> {
-    validate_behaviors(&container.behaviors, true)?;
+    if container.behaviors.is_empty() {
+        return Err(ValidationError::MissingInteractiveContainerBehavior);
+    }
     validate_optional_plain_text(
         container.disabled_tips.as_ref(),
         "interactive_container.disabled_tips",
@@ -4286,12 +4038,9 @@ fn validate_interactive_container(container: &InteractiveContainer) -> Result<()
     Ok(())
 }
 
-fn validate_form(form: &Form, form_names: &mut BTreeSet<String>) -> Result<(), ValidationError> {
-    if form.name.is_empty() {
+fn validate_form(form: &Form) -> Result<(), ValidationError> {
+    if form.name.trim().is_empty() {
         return Err(ValidationError::InvalidFormName(form.name.clone()));
-    }
-    if !form_names.insert(form.name.clone()) {
-        return Err(ValidationError::DuplicateFormName(form.name.clone()));
     }
     if let Some(padding) = form.padding.as_deref()
         && !valid_box_pixels(padding, -99, 99)
@@ -4308,7 +4057,15 @@ fn validate_form(form: &Form, form_names: &mut BTreeSet<String>) -> Result<(), V
     Ok(())
 }
 
-fn validate_button(button: &Button) -> Result<(), ValidationError> {
+fn validate_button(button: &Button, in_form: bool) -> Result<(), ValidationError> {
+    if button.form_action_type.is_some() {
+        if !in_form {
+            return Err(ValidationError::FormActionOutsideForm);
+        }
+        if !button.behaviors.is_empty() {
+            return Err(ValidationError::ButtonBehaviorConflict);
+        }
+    }
     if let Some(text) = &button.text {
         if text.tag != TextTag::PlainText {
             return Err(ValidationError::ButtonTextRequiresPlainText);
@@ -4321,13 +4078,11 @@ fn validate_button(button: &Button) -> Result<(), ValidationError> {
     validate_optional_plain_text(button.disabled_tips.as_ref(), "button.disabled_tips", None)?;
     validate_optional_plain_text(button.hover_tips.as_ref(), "button.hover_tips", None)?;
     validate_optional_confirm(button.confirm.as_ref())?;
-    validate_behaviors(&button.behaviors, false)?;
     validate_margin(button.margin.as_deref())?;
     validate_control_width(button.width.as_deref())
 }
 
 fn validate_input(input: &Input) -> Result<(), ValidationError> {
-    validate_behaviors(&input.behaviors, false)?;
     validate_optional_plain_text(input.placeholder.as_ref(), "input.placeholder", Some(100))?;
     validate_optional_plain_text(input.label.as_ref(), "input.label", None)?;
     validate_optional_plain_text(input.disabled_tips.as_ref(), "input.disabled_tips", None)?;
@@ -4489,7 +4244,7 @@ fn valid_time(value: &str) -> bool {
 }
 
 fn validate_image_select(select: &ImageSelect) -> Result<(), ValidationError> {
-    validate_control(&select.control, "select_img", false)?;
+    validate_control(&select.control)?;
     if select.control.behaviors.is_empty() {
         return Err(ValidationError::MissingImageSelectBehavior);
     }
@@ -4497,16 +4252,11 @@ fn validate_image_select(select: &ImageSelect) -> Result<(), ValidationError> {
 }
 
 fn validate_checker(checker: &Checker) -> Result<(), ValidationError> {
-    validate_control(&checker.control, "checker", false)?;
+    validate_control(&checker.control)?;
     if let Some(padding) = checker.padding.as_deref()
         && !valid_box_pixels(padding, -99, 99)
     {
         return Err(ValidationError::InvalidPadding(padding.to_string()));
-    }
-    if let Some(button_area) = &checker.button_area {
-        for button in &button_area.buttons {
-            validate_button(button)?;
-        }
     }
     Ok(())
 }
@@ -4539,9 +4289,9 @@ fn validate_table(table: &Table) -> Result<(), ValidationError> {
     {
         return Err(ValidationError::InvalidTablePageSize(page_size));
     }
-    for row in &table.rows {
-        if let Some(column) = row.keys().find(|column| !columns.contains(*column)) {
-            return Err(ValidationError::UnknownTableRowColumn(column.clone()));
+    for (index, row) in table.rows.iter().enumerate() {
+        if row.keys().any(|column| !columns.contains(column)) {
+            return Err(ValidationError::UnknownTableRowColumn { row: index });
         }
     }
     if let Some(TableRowHeight::Pixels(height)) = &table.row_height
@@ -4561,89 +4311,6 @@ fn validate_table(table: &Table) -> Result<(), ValidationError> {
     Ok(())
 }
 
-fn validate_form_control_name(
-    name: Option<&str>,
-    tag: &'static str,
-    names: &mut BTreeSet<String>,
-) -> Result<(), ValidationError> {
-    let name = name
-        .filter(|name| !name.is_empty())
-        .ok_or(ValidationError::MissingFormControlName(tag))?;
-    if !names.insert(name.to_string()) {
-        return Err(ValidationError::DuplicateFormControlName(name.to_string()));
-    }
-    Ok(())
-}
-
-fn validate_form_control_names(
-    element: &Element,
-    names: &mut BTreeSet<String>,
-) -> Result<(), ValidationError> {
-    match element {
-        Element::Button(element) => {
-            validate_form_control_name(element.name.as_deref(), "button", names)
-        }
-        Element::Overflow(element) => {
-            validate_form_control_name(element.control.name.as_deref(), "overflow", names)
-        }
-        Element::Input(element) => {
-            validate_form_control_name(element.name.as_deref(), "input", names)
-        }
-        Element::SelectStatic(element) => {
-            validate_form_control_name(element.control.name.as_deref(), "select_static", names)
-        }
-        Element::MultiSelectStatic(element) => validate_form_control_name(
-            element.control.name.as_deref(),
-            "multi_select_static",
-            names,
-        ),
-        Element::SelectPerson(element) => {
-            validate_form_control_name(element.control.name.as_deref(), "select_person", names)
-        }
-        Element::MultiSelectPerson(element) => validate_form_control_name(
-            element.control.name.as_deref(),
-            "multi_select_person",
-            names,
-        ),
-        Element::DatePicker(element) => {
-            validate_form_control_name(element.control.name.as_deref(), "date_picker", names)
-        }
-        Element::PickerTime(element) => {
-            validate_form_control_name(element.control.name.as_deref(), "picker_time", names)
-        }
-        Element::PickerDatetime(element) => {
-            validate_form_control_name(element.control.name.as_deref(), "picker_datetime", names)
-        }
-        Element::SelectImg(element) => {
-            validate_form_control_name(element.control.name.as_deref(), "select_img", names)
-        }
-        Element::Checker(element) => {
-            validate_form_control_name(element.control.name.as_deref(), "checker", names)
-        }
-        Element::ColumnSet(element) => {
-            for column in &element.columns {
-                for child in &column.elements {
-                    validate_form_control_names(child, names)?;
-                }
-            }
-            Ok(())
-        }
-        Element::CollapsiblePanel(element) => {
-            for child in &element.elements {
-                validate_form_control_names(child, names)?;
-            }
-            Ok(())
-        }
-        Element::InteractiveContainer(element) => {
-            for child in &element.elements {
-                validate_form_control_names(child, names)?;
-            }
-            Ok(())
-        }
-        _ => Ok(()),
-    }
-}
-
 fn next_container_depth(depth: usize) -> Result<usize, ValidationError> {
     let next = depth + 1;
     if next > 5 {
@@ -4652,95 +4319,80 @@ fn next_container_depth(depth: usize) -> Result<usize, ValidationError> {
     Ok(next)
 }
 
-fn has_form_submit(element: &Element) -> bool {
-    match element {
-        Element::Button(button) => button.form_action_type == Some(FormActionType::Submit),
-        Element::ColumnSet(column_set) => column_set
-            .columns
-            .iter()
-            .any(|column| column.elements.iter().any(has_form_submit)),
-        Element::CollapsiblePanel(panel) => panel.elements.iter().any(has_form_submit),
-        Element::InteractiveContainer(container) => container.elements.iter().any(has_form_submit),
-        _ => false,
-    }
-}
-
 impl Element {
-    fn validate(
-        &self,
-        ids: &mut BTreeSet<String>,
-        form_state: &mut FormValidationState,
-        count: &mut usize,
-        root: bool,
-        in_form: bool,
-        container_depth: usize,
-    ) -> Result<(), ValidationError> {
-        let element = self;
-        *count += 1;
-        match element {
-            Element::Div(element) => {
-                validate_div(element)?;
-                validate_optional_element_id(element.element_id.as_deref(), ids)
+    fn id(&self) -> Option<&str> {
+        match self {
+            Element::Div(value) => value.element_id.as_deref(),
+            Element::Markdown(value) => value.element_id.as_deref(),
+            Element::Img(value) => value.element_id.as_deref(),
+            Element::ImgCombination(value) => value.element_id.as_deref(),
+            Element::Person(value) => value.element_id.as_deref(),
+            Element::PersonList(value) => value.element_id.as_deref(),
+            Element::Chart(value) => value.element_id.as_deref(),
+            Element::Hr(value) => value.element_id.as_deref(),
+            Element::ColumnSet(value) => value.element_id.as_deref(),
+            Element::CollapsiblePanel(value) => value.element_id.as_deref(),
+            Element::Form(value) => value.element_id.as_deref(),
+            Element::InteractiveContainer(value) => value.element_id.as_deref(),
+            Element::Button(value) => value.element_id.as_deref(),
+            Element::Input(value) => value.element_id.as_deref(),
+            Element::Overflow(value) => value.control.element_id.as_deref(),
+            Element::SelectStatic(value) => value.control.element_id.as_deref(),
+            Element::MultiSelectStatic(value) => value.control.element_id.as_deref(),
+            Element::SelectPerson(value) => value.control.element_id.as_deref(),
+            Element::MultiSelectPerson(value) => value.control.element_id.as_deref(),
+            Element::DatePicker(value) => value.control.element_id.as_deref(),
+            Element::PickerTime(value) => value.control.element_id.as_deref(),
+            Element::PickerDatetime(value) => value.control.element_id.as_deref(),
+            Element::SelectImg(value) => value.control.element_id.as_deref(),
+            Element::Checker(value) => value.control.element_id.as_deref(),
+            Element::Table(_) => None,
+        }
+    }
+
+    fn control_fields(&self) -> Option<(&'static str, Option<&str>, &[Behavior])> {
+        let (tag, control) = match self {
+            Self::Input(input) => return Some(("input", input.name.as_deref(), &input.behaviors)),
+            Self::Button(button) => {
+                return Some(("button", button.name.as_deref(), &button.behaviors));
             }
-            Element::Markdown(element) => {
-                validate_margin(element.margin.as_deref())?;
-                validate_optional_element_id(element.element_id.as_deref(), ids)
-            }
-            Element::Img(element) => {
-                validate_image(element)?;
-                validate_optional_element_id(element.element_id.as_deref(), ids)
-            }
-            Element::ImgCombination(element) => {
-                validate_image_combination(element)?;
-                validate_optional_element_id(element.element_id.as_deref(), ids)
-            }
-            Element::Person(element) => {
-                validate_person(element)?;
-                validate_optional_element_id(element.element_id.as_deref(), ids)
-            }
-            Element::PersonList(element) => {
-                validate_person_list(element)?;
-                validate_optional_element_id(element.element_id.as_deref(), ids)
-            }
-            Element::Chart(element) => {
-                validate_chart(element)?;
-                validate_optional_element_id(element.element_id.as_deref(), ids)
-            }
-            Element::Hr(element) => {
-                validate_margin(element.margin.as_deref())?;
-                validate_optional_element_id(element.element_id.as_deref(), ids)
-            }
+            Self::Overflow(value) => ("overflow", &value.control),
+            Self::SelectStatic(value) => ("select_static", &value.control),
+            Self::MultiSelectStatic(value) => ("multi_select_static", &value.control),
+            Self::SelectPerson(value) => ("select_person", &value.control),
+            Self::MultiSelectPerson(value) => ("multi_select_person", &value.control),
+            Self::DatePicker(value) => ("date_picker", &value.control),
+            Self::PickerTime(value) => ("picker_time", &value.control),
+            Self::PickerDatetime(value) => ("picker_datetime", &value.control),
+            Self::SelectImg(value) => ("select_img", &value.control),
+            Self::Checker(value) => ("checker", &value.control),
+            _ => return None,
+        };
+        Some((tag, control.name.as_deref(), &control.behaviors))
+    }
+
+    fn validate_local(&self, root: bool, in_form: bool) -> Result<(), ValidationError> {
+        match self {
+            Element::Div(element) => validate_div(element),
+            Element::Markdown(element) => validate_margin(element.margin.as_deref()),
+            Element::Img(element) => validate_image(element),
+            Element::ImgCombination(element) => validate_image_combination(element),
+            Element::Person(element) => validate_person(element),
+            Element::PersonList(element) => validate_person_list(element),
+            Element::Chart(element) => validate_chart(element),
+            Element::Hr(element) => validate_margin(element.margin.as_deref()),
             Element::Button(element) => {
-                validate_button(element)?;
-                if !in_form && element.form_action_type.is_some() {
-                    return Err(ValidationError::FormActionOutsideForm);
-                }
-                if in_form && element.form_action_type.is_some() && !element.behaviors.is_empty() {
-                    return Err(ValidationError::ButtonBehaviorConflict);
-                }
+                validate_button(element, in_form)?;
                 if in_form && element.form_action_type.is_none() {
                     return Err(ValidationError::MissingFormButtonAction);
                 }
                 if !in_form && element.behaviors.is_empty() {
                     return Err(ValidationError::MissingButtonBehavior);
                 }
-                validate_optional_element_id(element.element_id.as_deref(), ids)
-            }
-            Element::Input(element) => {
-                validate_input(element)?;
-                validate_optional_element_id(element.element_id.as_deref(), ids)
-            }
-            Element::ColumnSet(element) => {
-                validate_column_set(element)?;
-                validate_optional_element_id(element.element_id.as_deref(), ids)?;
-                let child_depth = next_container_depth(container_depth)?;
-                for column in &element.columns {
-                    for child in &column.elements {
-                        child.validate(ids, form_state, count, false, in_form, child_depth)?;
-                    }
-                }
                 Ok(())
             }
+            Element::Input(element) => validate_input(element),
+            Element::ColumnSet(element) => validate_column_set(element),
             Element::Form(element) => {
                 if !root {
                     return Err(ValidationError::FormNestedOutsideBody);
@@ -4748,44 +4400,19 @@ impl Element {
                 if element.elements.is_empty() {
                     return Err(ValidationError::EmptyForm(element.name.clone()));
                 }
-                validate_form(element, &mut form_state.names)?;
-                validate_optional_element_id(element.element_id.as_deref(), ids)?;
-                let child_depth = next_container_depth(container_depth)?;
-                let mut control_names = BTreeSet::new();
-                for child in &element.elements {
-                    validate_form_control_names(child, &mut control_names)?;
-                    child.validate(ids, form_state, count, false, true, child_depth)?;
-                }
-                if !element.elements.iter().any(has_form_submit) {
-                    return Err(ValidationError::MissingFormSubmit(element.name.clone()));
-                }
-                Ok(())
+                validate_form(element)
             }
-            Element::CollapsiblePanel(element) => {
-                validate_collapsible_panel(element)?;
-                validate_optional_element_id(element.element_id.as_deref(), ids)?;
-                let child_depth = next_container_depth(container_depth)?;
-                for child in &element.elements {
-                    child.validate(ids, form_state, count, false, in_form, child_depth)?;
-                }
-                Ok(())
-            }
+            Element::CollapsiblePanel(element) => validate_collapsible_panel(element),
             Element::InteractiveContainer(element) => {
                 if element.elements.is_empty() {
                     return Err(ValidationError::EmptyInteractiveContainer);
                 }
-                validate_interactive_container(element)?;
-                validate_optional_element_id(element.element_id.as_deref(), ids)?;
-                let child_depth = next_container_depth(container_depth)?;
-                for child in &element.elements {
-                    child.validate(ids, form_state, count, false, in_form, child_depth)?;
-                }
-                Ok(())
+                validate_interactive_container(element)
             }
             Element::Table(table) if root => validate_table(table),
             Element::Table(_) => Err(ValidationError::TableNestedOutsideBody),
             Element::Overflow(element) => {
-                validate_control(&element.control, "overflow", in_form)?;
+                validate_control(&element.control)?;
                 let options = element
                     .options
                     .as_deref()
@@ -4794,10 +4421,10 @@ impl Element {
                     return Err(ValidationError::EmptyOptions("overflow"));
                 }
                 validate_options(options, Some(100))?;
-                validate_optional_element_id(element.control.element_id.as_deref(), ids)
+                Ok(())
             }
             Element::SelectStatic(element) => {
-                validate_control(&element.control, "select_static", in_form)?;
+                validate_control(&element.control)?;
                 if let Some(options) = &element.options {
                     validate_options(options, None)?;
                 }
@@ -4813,10 +4440,10 @@ impl Element {
                 {
                     return Err(ValidationError::InvalidInitialIndex(index));
                 }
-                validate_optional_element_id(element.control.element_id.as_deref(), ids)
+                Ok(())
             }
             Element::MultiSelectStatic(element) => {
-                validate_control(&element.control, "multi_select_static", in_form)?;
+                validate_control(&element.control)?;
                 if let Some(options) = &element.options {
                     validate_options(options, None)?;
                 }
@@ -4825,10 +4452,10 @@ impl Element {
                     element.selected_values.as_deref(),
                     element.options.as_deref(),
                 )?;
-                validate_optional_element_id(element.control.element_id.as_deref(), ids)
+                Ok(())
             }
             Element::SelectPerson(element) => {
-                validate_control(&element.control, "select_person", in_form)?;
+                validate_control(&element.control)?;
                 if let Some(options) = &element.options {
                     validate_person_options(options)?;
                 }
@@ -4837,10 +4464,10 @@ impl Element {
                     element.initial_option.as_deref(),
                     element.options.as_deref(),
                 )?;
-                validate_optional_element_id(element.control.element_id.as_deref(), ids)
+                Ok(())
             }
             Element::MultiSelectPerson(element) => {
-                validate_control(&element.control, "multi_select_person", in_form)?;
+                validate_control(&element.control)?;
                 if let Some(options) = &element.options {
                     validate_person_options(options)?;
                 }
@@ -4849,10 +4476,10 @@ impl Element {
                     element.selected_values.as_deref(),
                     element.options.as_deref(),
                 )?;
-                validate_optional_element_id(element.control.element_id.as_deref(), ids)
+                Ok(())
             }
             Element::DatePicker(element) => {
-                validate_control(&element.control, "date_picker", in_form)?;
+                validate_control(&element.control)?;
                 if element.initial_date.is_none() && element.control.placeholder.is_none() {
                     return Err(ValidationError::MissingPickerValue("date_picker"));
                 }
@@ -4864,10 +4491,10 @@ impl Element {
                         value.to_string(),
                     ));
                 }
-                validate_optional_element_id(element.control.element_id.as_deref(), ids)
+                Ok(())
             }
             Element::PickerTime(element) => {
-                validate_control(&element.control, "picker_time", in_form)?;
+                validate_control(&element.control)?;
                 if element.initial_time.is_none() && element.control.placeholder.is_none() {
                     return Err(ValidationError::MissingPickerValue("picker_time"));
                 }
@@ -4879,10 +4506,10 @@ impl Element {
                         value.to_string(),
                     ));
                 }
-                validate_optional_element_id(element.control.element_id.as_deref(), ids)
+                Ok(())
             }
             Element::PickerDatetime(element) => {
-                validate_control(&element.control, "picker_datetime", in_form)?;
+                validate_control(&element.control)?;
                 if element.initial_datetime.is_none() && element.control.placeholder.is_none() {
                     return Err(ValidationError::MissingPickerValue("picker_datetime"));
                 }
@@ -4895,13 +4522,10 @@ impl Element {
                         ));
                     }
                 }
-                validate_optional_element_id(element.control.element_id.as_deref(), ids)
+                Ok(())
             }
             Element::SelectImg(element) => {
                 validate_image_select(element)?;
-                if in_form && element.control.name.as_deref().is_none_or(str::is_empty) {
-                    return Err(ValidationError::MissingFormControlName("select_img"));
-                }
                 if element.multi_select == Some(true) && !in_form {
                     return Err(ValidationError::MultiSelectImageOutsideForm);
                 }
@@ -4911,13 +4535,10 @@ impl Element {
                 if element.options.is_empty() {
                     return Err(ValidationError::EmptyOptions("select_img"));
                 }
-                validate_optional_element_id(element.control.element_id.as_deref(), ids)
+                Ok(())
             }
             Element::Checker(element) => {
                 validate_checker(element)?;
-                if in_form && element.control.name.as_deref().is_none_or(str::is_empty) {
-                    return Err(ValidationError::MissingFormControlName("checker"));
-                }
                 if let Some(button_area) = &element.button_area
                     && button_area.buttons.len() > 3
                 {
@@ -4925,12 +4546,11 @@ impl Element {
                         button_area.buttons.len(),
                     ));
                 }
-                validate_optional_element_id(element.control.element_id.as_deref(), ids)
+                Ok(())
             }
         }
     }
 }
 
 #[cfg(test)]
-#[path = "v2_diagnostic_path_tests.rs"]
 mod diagnostic_path_tests;

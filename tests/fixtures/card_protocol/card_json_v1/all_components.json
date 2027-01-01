@@ -10,7 +10,7 @@
     {"tag": "chart", "chart_spec": {"type": "line", "data": {"values": []}}},
     {"tag": "table", "page_size": 5, "columns": [{"name": "name", "display_name": "Name", "data_type": "text"}], "rows": [{"name": "Ada"}]},
     {"tag": "hr"},
-    {"tag": "note", "elements": [{"tag": "plain_text", "content": "note"}]},
+    {"tag": "note", "elements": [{"tag": "plain_text", "content": "note"}, {"tag": "img", "img_key": "img_1", "alt": {"tag": "plain_text", "content": "Preview"}}]},
     {"tag": "column_set", "columns": [{"tag": "column", "width": "weighted", "weight": 1, "elements": [{"tag": "markdown", "content": "column"}]}]},
     {"tag": "interactive_container", "background_style": "default", "elements": [{"tag": "markdown", "content": "container"}]},
     {"tag": "collapsible_panel", "expanded": false, "header": {"title": {"tag": "plain_text", "content": "Details"}}, "elements": [{"tag": "markdown", "content": "body"}]},

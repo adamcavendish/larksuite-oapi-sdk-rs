@@ -3,6 +3,9 @@ use std::collections::{BTreeMap, HashMap};
 use serde::ser::SerializeStruct;
 use serde::{Deserialize, Serialize};
 
+use crate::card::RawCard;
+use crate::card::template::{TemplateData, TemplateMessage};
+
 // ── Typed callback types ──
 
 /// Operator info for card action trigger and URL preview callbacks.
@@ -211,46 +214,35 @@ impl ToastI18n {
     }
 }
 
-/// Card reference in callback responses (template or raw card JSON).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct CallbackCard {
-    #[serde(skip_serializing_if = "Option::is_none", rename = "type")]
-    pub card_type: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub data: Option<crate::JsonValue>,
+/// Checked replacement card for a card action or URL preview response.
+///
+/// For card actions, the replacement must preserve the original JSON version.
+/// The callback does not identify that version. Select it from application state.
+#[derive(Debug, Clone, Serialize)]
+#[serde(transparent)]
+pub struct CallbackCard(CallbackContent);
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "type", content = "data", rename_all = "snake_case")]
+enum CallbackContent {
+    Raw(RawCard),
+    Template(TemplateData),
 }
 
 impl CallbackCard {
-    /// Create a template-based card response.
-    pub fn template(card: TemplateCard) -> Self {
-        Self {
-            card_type: Some("template".to_string()),
-            data: crate::JsonValue::from_serializable(card).ok(),
-        }
+    /// Use a published template with its already-checked variable bindings.
+    pub fn template<T>(template: TemplateMessage<T>) -> Self {
+        Self(CallbackContent::Template(template.into_data()))
     }
 
-    /// Create a raw Card JSON callback response.
-    pub fn raw(card: impl Serialize) -> Result<Self, crate::LarkError> {
-        Ok(Self {
-            card_type: Some("raw".to_string()),
-            data: Some(crate::JsonValue::from_serializable(card)?),
-        })
+    /// Embed a validated 1.0 or 2.0 document as a JSON object.
+    pub fn raw(document: impl Into<RawCard>) -> Self {
+        Self(CallbackContent::Raw(document.into()))
     }
-}
-
-/// Template card with ID, version, and variable bindings.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct TemplateCard {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub template_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub template_variable: Option<HashMap<String, crate::JsonValue>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub template_version_name: Option<String>,
 }
 
 /// Response for `card.action.trigger` callbacks.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct CardActionTriggerResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub toast: Option<Toast>,
@@ -299,7 +291,7 @@ pub struct PreviewUrl {
 }
 
 /// Response for `url.preview.get` callbacks.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct URLPreviewGetResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub inline: Option<InlinePreview>,

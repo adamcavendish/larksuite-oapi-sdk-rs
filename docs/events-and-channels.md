@@ -919,14 +919,14 @@ messaging
 ## Message updates
 
 Use `ChannelMessaging::edit_text` to update a text message. Use
-`ChannelMessaging::edit_card` only for validated interactive-card documents; it
-uses the separate card patch operation. See
+`ChannelMessaging::edit_card` for shared cards or published templates.
+IM PATCH requires the original and replacement to be shared. See
 [`examples/card_send.rs`](../examples/card_send.rs) for Card JSON delivery and
 [`examples/card_action_handler.rs`](../examples/card_action_handler.rs) for
 interactive callback responses.
 
 ```rust,no_run
-use larksuite_oapi_sdk_rs::card::v1::{Card, CardDocument, Div, Element, Header, Text};
+use larksuite_oapi_sdk_rs::card::v1::{Card, CardDocument, Config, Div, Element, Header, Text};
 use larksuite_oapi_sdk_rs::{LarkClient, RequestOption};
 
 # async fn run() -> Result<(), Box<dyn std::error::Error>> {
@@ -934,6 +934,7 @@ let client = LarkClient::builder("APP_ID", "APP_SECRET").build()?;
 let messaging = client.channel_messaging();
 let card = CardDocument::new(
     Card::new()
+        .config(Config::new().update_multi(true))
         .header(Header::new("Done"))
         .element(Element::Div(Div::new(Text::lark_md("Complete")))),
 )?;

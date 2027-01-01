@@ -1,542 +1,444 @@
-#![allow(deprecated)] // Exercises the deprecated compatibility facade.
+use std::collections::BTreeMap;
 
-use larksuite_oapi_sdk_rs::LarkError;
-use larksuite_oapi_sdk_rs::card::{
-    ActionComponent, ActionElement, ActionLayout, ButtonComponent, ButtonType, Card, CardConfig,
-    CardHeader, ChartElement, ColumnElement, ColumnFlexMode, ColumnSetElement, DatePickerComponent,
-    DivElement, DivField, Element, FormElement, ImageMode, ImgElement, MarkdownElement,
-    MultiSelectStaticComponent, NoteElement, OverflowComponent, SelectOption,
-    SelectStaticComponent, TemplateColor, TextAlign, TextObject, TimePickerComponent,
+use larksuite_oapi_sdk_rs::card::cardkit::{
+    CardDocument as CardKitDocument, CardUpdateMetadata, IdempotencyKey, UpdateSequence,
 };
-use serde::{Serialize, Serializer};
+use larksuite_oapi_sdk_rs::card::{TemplateColor, v1, v2};
+use larksuite_oapi_sdk_rs::event::CallbackCard;
+use larksuite_oapi_sdk_rs::service::im::v1::{
+    CreateMessageReqBody, PatchMessageReqBody, ReplyMessageReqBody,
+};
+use larksuite_oapi_sdk_rs::{JsonValue, LarkError};
+use serde_json::{Value, json};
 
-struct FailingSerialize;
+fn shared(body: v2::Body) -> v2::Card {
+    v2::Card::new()
+        .config(v2::Config::new().update_multi())
+        .body(body)
+}
 
-impl Serialize for FailingSerialize {
-    fn serialize<S>(&self, _: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        Err(serde::ser::Error::custom(
-            "intentional serialization failure",
-        ))
+fn markdown(content: &str) -> v2::Element {
+    v2::Element::Markdown(v2::Markdown::new(content))
+}
+
+#[test]
+fn one_document_has_distinct_im_callback_and_cardkit_envelopes() {
+    let expected: Value = serde_json::from_str(include_str!(
+        "fixtures/card_protocol/card_json_v2/stream_controls.json"
+    ))
+    .unwrap();
+    let document = v2::CardDocument::from_json(expected.clone().into()).unwrap();
+    let create = CreateMessageReqBody::interactive_card("oc_test", &document).unwrap();
+    let reply = ReplyMessageReqBody::interactive_card(&document).unwrap();
+    let patch = PatchMessageReqBody::interactive_card(&document).unwrap();
+    let content = create.content.as_deref().unwrap();
+    assert_eq!(serde_json::from_str::<Value>(content).unwrap(), expected);
+    assert_eq!(
+        serde_json::to_value(&create).unwrap(),
+        json!({"receive_id":"oc_test", "msg_type":"interactive", "content": content})
+    );
+    assert_eq!(
+        serde_json::to_value(reply).unwrap(),
+        json!({"msg_type":"interactive", "content": content})
+    );
+    assert_eq!(
+        serde_json::to_value(patch).unwrap(),
+        json!({"content": content})
+    );
+    assert_eq!(
+        serde_json::to_value(CallbackCard::raw(&document)).unwrap(),
+        json!({"type":"raw", "data": expected})
+    );
+
+    let cardkit = CardKitDocument::from(&document);
+    assert!(std::ptr::eq(document.card(), cardkit.card()));
+    let consumed = CardKitDocument::from(document);
+    assert!(std::ptr::eq(consumed.card(), cardkit.card()));
+    let envelope = json!({"type": "card_json", "data": content});
+    assert_eq!(
+        serde_json::to_value(cardkit.create_request().unwrap()).unwrap(),
+        envelope
+    );
+    let metadata = CardUpdateMetadata::new(
+        IdempotencyKey::new("replace").unwrap(),
+        UpdateSequence::new(3).unwrap(),
+    );
+    assert_eq!(
+        serde_json::to_value(consumed.update_request(&metadata).unwrap()).unwrap(),
+        json!({"card": envelope, "uuid": "replace", "sequence": 3})
+    );
+    let mut editing = consumed.into_card();
+    editing.body = None;
+    assert_eq!(
+        v2::CardDocument::new(editing).unwrap_err(),
+        v2::ValidationError::MissingBody
+    );
+    assert_eq!(cardkit.card().to_json().as_value(), &expected);
+}
+
+#[test]
+fn im_patch_requires_a_shared_v1_replacement() {
+    for update in [None, Some(false), Some(true)] {
+        let mut draft = v1::Card::new().element(v1::Element::Markdown(v1::Markdown::new("Ready")));
+        draft.config = update.map(|enabled| v1::Config::new().update_multi(enabled));
+        let document = v1::CardDocument::new(draft).unwrap();
+        let create = CreateMessageReqBody::interactive_card("oc_test", &document).unwrap();
+        let patch = PatchMessageReqBody::interactive_card(&document);
+        if update == Some(true) {
+            assert_eq!(patch.unwrap().content, create.content);
+        } else {
+            assert!(matches!(
+                patch,
+                Err(LarkError::InvalidParameter {
+                    field: "config.update_multi",
+                    ..
+                })
+            ));
+        }
+        let raw = serde_json::to_value(CallbackCard::raw(&document)).unwrap();
+        assert_eq!(raw, json!({"type":"raw", "data": document}));
     }
 }
 
 #[test]
-fn test_card_to_json_basic() {
-    let card = Card::new()
-        .config(CardConfig::new().wide_screen_mode(true))
-        .header(CardHeader::new("Test Title").template(TemplateColor::Blue))
-        .element(larksuite_oapi_sdk_rs::card::div("Hello world"))
-        .element(larksuite_oapi_sdk_rs::card::hr());
-
-    let json = card.to_json();
-    assert_eq!(json["config"]["wide_screen_mode"], true);
-    assert_eq!(json["header"]["title"]["content"], "Test Title");
-    assert_eq!(json["header"]["template"], "blue");
-    assert!(json["elements"].is_array());
-    assert_eq!(json["elements"].as_array().unwrap().len(), 2);
+fn v1_layouts_callbacks_and_localized_fields_survive_editing() {
+    let label = v1::Text::plain("Status")
+        .i18n_content(BTreeMap::from([(v1::Locale::EnUs, "Status".to_owned())]));
+    let extra = v1::Button::new(v1::Text::plain("Open")).url("https://example.com");
+    let fields = v1::Div::new(label)
+        .field(v1::DivField::new(v1::Text::lark_md("**Key**")).short(true))
+        .field(v1::DivField::new(v1::Text::plain("Value")))
+        .extra(v1::Extra::Button(extra));
+    let callback = v1::Button::new(v1::Text::plain("Choose"))
+        .value_typed(&"string data")
+        .unwrap();
+    let action = v1::Action::new()
+        .layout(v1::ActionLayout::Bisected)
+        .action(v1::ActionComponent::Button(callback));
+    let draft = v1::Card::new()
+        .config(v1::Config::new().width_mode(v1::WidthMode::Fill))
+        .header(v1::Header::new("Example").template(TemplateColor::Blue))
+        .element(v1::Element::Div(fields))
+        .element(v1::Element::Action(action));
+    let document = v1::CardDocument::new(draft).unwrap();
+    let value = serde_json::to_value(&document).unwrap();
+    assert_eq!(value["config"]["width_mode"], "fill");
+    assert_eq!(value["header"]["template"], "blue");
+    assert_eq!(
+        value["elements"][0]["text"]["i18n_content"]["en_us"],
+        "Status"
+    );
+    assert_eq!(value["elements"][0]["fields"][0]["is_short"], true);
+    assert_eq!(value["elements"][0]["fields"][1]["is_short"], false);
+    assert_eq!(value["elements"][0]["extra"]["url"], "https://example.com");
+    assert_eq!(value["elements"][1]["layout"], "bisected");
+    assert_eq!(value["elements"][1]["actions"][0]["value"], "string data");
+    let parsed = v1::CardDocument::from_json(value.clone().into()).unwrap();
+    assert_eq!(serde_json::to_value(parsed).unwrap(), value);
+    let mut editing = document.clone().into_card();
+    editing
+        .elements
+        .push(v1::Element::Action(v1::Action::new()));
+    let failure = v1::CardDocument::new_with_diagnostic(editing).unwrap_err();
+    assert_eq!(failure.error, v1::ValidationError::EmptyActionRow);
+    assert_eq!(failure.diagnostic.path, "/elements/2/actions");
+    assert_eq!(serde_json::to_value(document).unwrap(), value);
+    let empty = v1::CardDocument::from_json(json!({}).into()).unwrap();
+    assert_eq!(serde_json::to_value(empty).unwrap(), json!({}));
 }
 
 #[test]
-fn test_card_markdown_element() {
-    let card = Card::new().element(larksuite_oapi_sdk_rs::card::md("**bold**"));
-    let json = card.to_json();
-    let elem = &json["elements"][0];
-    assert_eq!(elem["tag"], "markdown");
-    assert_eq!(elem["content"], "**bold**");
-}
-
-#[test]
-fn test_card_action_button() {
-    let action = ActionElement::new().action(larksuite_oapi_sdk_rs::card::button(
-        "Click me",
-        serde_json::json!({"action": "click"}).into(),
-    ));
-
-    let card = Card::new().element(Element::Action(action));
-    let json = card.to_json();
-    let elem = &json["elements"][0];
-    assert_eq!(elem["tag"], "action");
-    let btn = &elem["actions"][0];
-    assert_eq!(btn["tag"], "button");
-    assert_eq!(btn["text"]["content"], "Click me");
-    assert_eq!(btn["value"]["action"], "click");
-}
-
-#[test]
-fn test_div_with_fields() {
-    let div = DivElement::new()
-        .field(DivField::new(TextObject::lark_md("**Key**")).short())
-        .field(DivField::new(TextObject::plain("Value")));
-
-    let card = Card::new().element(Element::Div(div));
-    let json = card.to_json();
-    let elem = &json["elements"][0];
-    assert_eq!(elem["tag"], "div");
-    assert_eq!(elem["fields"][0]["is_short"], true);
-    assert_eq!(elem["fields"][1]["is_short"], false);
-}
-
-#[test]
-fn test_empty_card_serializes() {
-    let card = Card::new();
-    let json = card.to_json();
-    assert!(json.is_object());
-    assert!(!json.as_object().unwrap().contains_key("elements"));
-}
-
-// ── New tests for untested components ──
-
-#[test]
-fn config_enable_forward() {
-    let config = CardConfig::new().enable_forward(true);
-    let json = serde_json::to_value(config).unwrap();
-    assert_eq!(json["enable_forward"], true);
-}
-
-#[test]
-fn text_object_plain() {
-    let text = TextObject::plain("hello");
-    assert_eq!(text.tag, "plain_text");
-    assert_eq!(text.content, "hello");
-    assert!(text.lines.is_none());
-}
-
-#[test]
-fn text_object_lark_md() {
-    let text = TextObject::lark_md("**bold**");
-    assert_eq!(text.tag, "lark_md");
-    assert_eq!(text.content, "**bold**");
-}
-
-#[test]
-fn text_object_lines() {
-    let text = TextObject::plain("multi").lines(3);
-    assert_eq!(text.lines, Some(3));
-}
-
-#[test]
-fn div_with_text_and_extra() {
-    let div = DivElement::new().text(TextObject::plain("content"));
-    let json = serde_json::to_value(Element::Div(div)).unwrap();
-    assert_eq!(json["text"]["content"], "content");
-}
-
-#[test]
-fn img_element() {
-    let img = ImgElement::new("img_key_abc")
-        .alt(TextObject::plain("alt text"))
-        .mode(ImageMode::CropCenter);
-    let json = serde_json::to_value(Element::Img(img)).unwrap();
-    assert_eq!(json["tag"], "img");
-    assert_eq!(json["img_key"], "img_key_abc");
-    assert_eq!(json["alt"]["content"], "alt text");
-    assert_eq!(json["mode"], "crop_center");
-}
-
-#[test]
-fn note_element_text_and_img() {
-    let note = NoteElement::new()
-        .text(TextObject::plain("note text"))
-        .img(ImgElement::new("note_img"));
-    let json = serde_json::to_value(Element::Note(note)).unwrap();
-    assert_eq!(json["tag"], "note");
-    assert_eq!(json["elements"].as_array().unwrap().len(), 2);
-}
-
-#[test]
-fn markdown_element_with_alignment() {
-    let md = MarkdownElement::new("# Title").text_align(TextAlign::Center);
-    let json = serde_json::to_value(Element::Markdown(md)).unwrap();
-    assert_eq!(json["content"], "# Title");
-    assert_eq!(json["text_align"], "center");
-}
-
-#[test]
-fn column_set_element() {
-    let col1 = ColumnElement::new()
-        .width("weighted")
-        .element(larksuite_oapi_sdk_rs::card::md("Col 1"));
-    let col2 = ColumnElement::new().element(larksuite_oapi_sdk_rs::card::md("Col 2"));
-    let cs = ColumnSetElement::new()
-        .flex_mode(ColumnFlexMode::Bisect)
-        .column(col1)
-        .column(col2);
-    let json = serde_json::to_value(Element::ColumnSet(cs)).unwrap();
-    assert_eq!(json["tag"], "column_set");
-    assert_eq!(json["flex_mode"], "bisect");
-    assert_eq!(json["columns"].as_array().unwrap().len(), 2);
-    assert_eq!(json["columns"][0]["width"], "weighted");
-}
-
-#[test]
-fn form_element() {
-    let form = FormElement::new("my_form").element(larksuite_oapi_sdk_rs::card::md("Form content"));
-    let json = serde_json::to_value(Element::Form(form)).unwrap();
-    assert_eq!(json["tag"], "form");
-    assert_eq!(json["name"], "my_form");
-    assert_eq!(json["elements"].as_array().unwrap().len(), 1);
-}
-
-#[test]
-fn chart_element_uses_documented_wire_tag() {
-    let chart = ChartElement::new(serde_json::json!({"type": "bar"}).into())
-        .color_theme("dark")
-        .height("300px");
-    let json = serde_json::to_value(Element::ChartMd(chart)).unwrap();
-    assert_eq!(json["tag"], "chart");
-    assert_eq!(json["chart_spec"]["type"], "bar");
-    assert_eq!(json["color_theme"], "dark");
-    assert_eq!(json["height"], "300px");
-}
-
-#[allow(deprecated)]
-#[test]
-fn chart_md_type_alias_remains_source_compatible() {
-    use larksuite_oapi_sdk_rs::card::ChartMdElement;
-
-    let chart = ChartMdElement::new(serde_json::json!({"type": "line"}).into());
-    let json = serde_json::to_value(Element::ChartMd(chart)).unwrap();
-    assert_eq!(json["tag"], "chart");
-}
-
-#[test]
-fn button_component_with_url_and_type() {
-    let btn = ButtonComponent::new(TextObject::plain("Open"))
-        .button_type(ButtonType::Primary)
-        .value(serde_json::json!({"k": "v"}).into())
-        .url("https://example.com");
-    let json = serde_json::to_value(ActionComponent::Button(btn)).unwrap();
-    assert_eq!(json["text"]["content"], "Open");
-    assert_eq!(json["type"], "primary");
-    assert_eq!(json["url"], "https://example.com");
-    assert_eq!(json["value"]["k"], "v");
-}
-
-#[test]
-fn select_static_component() {
-    let select = SelectStaticComponent {
-        placeholder: TextObject::plain("Choose one"),
-        options: vec![
-            SelectOption {
-                text: TextObject::plain("Option A"),
-                value: "a".to_string(),
-            },
-            SelectOption {
-                text: TextObject::plain("Option B"),
-                value: "b".to_string(),
-            },
-        ],
-        value: None,
-    };
-    let action = ActionElement::new().action(ActionComponent::SelectStatic(select));
-    let json = serde_json::to_value(Element::Action(action)).unwrap();
-    assert_eq!(json["actions"][0]["tag"], "select_static");
-    assert_eq!(json["actions"][0]["options"].as_array().unwrap().len(), 2);
-}
-
-#[test]
-fn multi_select_static_component() {
-    let ms = MultiSelectStaticComponent::new(TextObject::plain("Select many"))
-        .option(SelectOption {
-            text: TextObject::plain("A"),
-            value: "a".to_string(),
-        })
-        .option(SelectOption {
-            text: TextObject::plain("B"),
-            value: "b".to_string(),
-        });
-    let json = serde_json::to_value(ActionComponent::MultiSelectStatic(ms)).unwrap();
-    assert_eq!(json["tag"], "multi_select_static");
-    assert_eq!(json["options"].as_array().unwrap().len(), 2);
-}
-
-#[test]
-fn date_picker_component() {
-    let dp = DatePickerComponent {
-        placeholder: Some(TextObject::plain("Pick date")),
-        initial_date: Some("2026-01-01".to_string()),
-        value: None,
-    };
-    let json = serde_json::to_value(ActionComponent::DatePicker(dp)).unwrap();
-    assert_eq!(json["tag"], "date_picker");
-    assert_eq!(json["initial_date"], "2026-01-01");
-}
-
-#[test]
-fn time_picker_component() {
-    let tp = TimePickerComponent::new()
-        .placeholder(TextObject::plain("Pick time"))
-        .initial_time("09:30");
-    let json = serde_json::to_value(ActionComponent::TimePicker(tp)).unwrap();
-    assert_eq!(json["tag"], "time_picker");
-    assert_eq!(json["initial_time"], "09:30");
-}
-
-#[test]
-fn overflow_component() {
-    let overflow = OverflowComponent {
-        options: vec![SelectOption {
-            text: TextObject::plain("More"),
-            value: "more".to_string(),
-        }],
-        value: None,
-    };
-    let json = serde_json::to_value(ActionComponent::Overflow(overflow)).unwrap();
-    assert_eq!(json["tag"], "overflow");
-    assert_eq!(json["options"].as_array().unwrap().len(), 1);
-}
-
-#[test]
-fn action_element_layout() {
-    let action = ActionElement::new().layout(ActionLayout::Flow);
-    let json = serde_json::to_value(Element::Action(action)).unwrap();
-    assert_eq!(json["layout"], "flow");
-}
-
-#[test]
-fn card_serde_roundtrip() {
-    let card = Card::new()
-        .config(
-            CardConfig::new()
-                .wide_screen_mode(true)
-                .enable_forward(false),
-        )
-        .header(CardHeader::new("Title").template(TemplateColor::Green))
-        .element(larksuite_oapi_sdk_rs::card::div("content"))
-        .element(larksuite_oapi_sdk_rs::card::hr())
-        .element(larksuite_oapi_sdk_rs::card::md("**bold**"));
-
-    let json_str = serde_json::to_string(&card).unwrap();
-    let deserialized: Card = serde_json::from_str(&json_str).unwrap();
-    assert_eq!(deserialized.elements.len(), 3);
-    assert!(deserialized.config.unwrap().wide_screen_mode.unwrap());
-}
-
-#[test]
-fn test_text_object_i18n() {
-    use larksuite_oapi_sdk_rs::card::TextI18n;
-
-    let text = TextObject::plain("Hello").i18n(TextI18n {
-        zh_cn: Some("你好".to_string()),
-        en_us: Some("Hello".to_string()),
-        ko_kr: Some("안녕하세요".to_string()),
-        ..Default::default()
-    });
-
-    let json = serde_json::to_value(&text).unwrap();
-    assert_eq!(json["content"], "Hello");
-    assert_eq!(json["i18n"]["zh_cn"], "你好");
-    assert_eq!(json["i18n"]["en_us"], "Hello");
-    assert_eq!(json["i18n"]["ko_kr"], "안녕하세요");
-    assert!(json["i18n"].get("ja_jp").is_none());
-}
-
-#[test]
-fn test_template_card_in_callback_card() {
-    use larksuite_oapi_sdk_rs::event::{CallbackCard, TemplateCard};
-
-    let card = CallbackCard::template(TemplateCard {
-        template_id: Some("tpl_abc123".to_string()),
-        template_variable: Some(
-            [("name".to_string(), serde_json::json!("Alice").into())]
-                .into_iter()
-                .collect(),
+fn dynamic_documents_require_the_selected_version_and_shape() {
+    for (value, path) in [
+        (json!([]), ""),
+        (json!({"config":[]}), "/config"),
+        (
+            json!({"elements":[{"tag":"hr","element_id":"discarded"}]}),
+            "/elements/0",
         ),
-        template_version_name: Some("1.0.0".to_string()),
-    });
-
-    let json = serde_json::to_value(&card).unwrap();
-    assert_eq!(json["type"], "template");
-    assert_eq!(json["data"]["template_id"], "tpl_abc123");
-    assert_eq!(json["data"]["template_variable"]["name"], "Alice");
-    assert_eq!(json["data"]["template_version_name"], "1.0.0");
+    ] {
+        let failure = v1::CardDocument::from_json(value.into()).unwrap_err();
+        assert_eq!(failure.error, v1::ValidationError::InvalidDocument);
+        assert_eq!(failure.diagnostic.code, "invalid_document");
+        assert_eq!(failure.diagnostic.path, path);
+    }
+    let divider = json!({"elements":[{"tag":"hr"}]});
+    let document = v1::CardDocument::from_json(divider.clone().into()).unwrap();
+    assert_eq!(serde_json::to_value(document).unwrap(), divider);
+    for value in [json!({"schema":"2.0"}), json!({"schema": null})] {
+        let failure = v1::CardDocument::from_json(value.into()).unwrap_err();
+        assert_eq!(failure.error, v1::ValidationError::InvalidSchema);
+        assert_eq!(failure.diagnostic.code, "invalid_schema");
+        assert_eq!(failure.diagnostic.path, "/schema");
+    }
+    for (value, rule, path) in [
+        (json!([]), "invalid_document", ""),
+        (
+            json!({"schema":"2.0","config":[]}),
+            "invalid_document",
+            "/config",
+        ),
+        (
+            json!({"schema":"2.0","body":[]}),
+            "invalid_document",
+            "/body",
+        ),
+        (json!({}), "invalid_schema", "/schema"),
+        (json!({"schema":"1.0"}), "invalid_schema", "/schema"),
+        (
+            json!({"schema":"2.0", "body":{"elements":[]}}),
+            "v2_requires_shared_card",
+            "/config/update_multi",
+        ),
+        (
+            json!({"schema":"2.0", "config":{"update_multi":true}}),
+            "missing_body",
+            "/body",
+        ),
+        (
+            json!({"schema":"2.0", "config":{"update_multi":true}, "body":{}}),
+            "missing_body",
+            "/body/elements",
+        ),
+        (
+            json!({"schema":"2.0", "config":{"update_multi":true}, "body":{"elements":null}}),
+            "invalid_document",
+            "/body/elements",
+        ),
+        (
+            json!({"schema":"2.0", "config":{"update_multi":true}, "body":{"elements":[{"tag":"unknown"}]}}),
+            "invalid_document",
+            "/body/elements/0",
+        ),
+        (
+            json!({"schema":"2.0", "config":{"update_multi":true}, "body":{"elements":[]}, "x~/y": "private application data"}),
+            "invalid_document",
+            "",
+        ),
+    ] {
+        let failure = v2::CardDocument::from_json(value.into()).unwrap_err();
+        assert_eq!(failure.error.code(), rule);
+        assert_eq!(failure.diagnostic.code, rule);
+        assert_eq!(failure.diagnostic.path, path);
+        assert!(!format!("{failure:?} {failure}").contains("private application data"));
+    }
+    let invalid_v1 = json!({"elements": [{"tag":"button", "text":{"tag":"plain_text", "content":"Send"}, "behaviors":[]}]});
+    assert!(v1::CardDocument::from_json(invalid_v1.into()).is_err());
+    let wrong_tag = json!({"tag":"person", "text":{"tag":"plain_text","content":"bad"}});
+    assert!(serde_json::from_value::<v2::Div>(wrong_tag).is_err());
 }
 
 #[test]
-fn card_option_enums_serialize_to_protocol_values() {
-    for (color, expected) in [
-        (TemplateColor::Default, "default"),
-        (TemplateColor::Blue, "blue"),
-        (TemplateColor::Wathet, "wathet"),
-        (TemplateColor::Turquoise, "turquoise"),
-        (TemplateColor::Green, "green"),
-        (TemplateColor::Yellow, "yellow"),
-        (TemplateColor::Orange, "orange"),
-        (TemplateColor::Red, "red"),
-        (TemplateColor::Carmine, "carmine"),
-        (TemplateColor::Violet, "violet"),
-        (TemplateColor::Purple, "purple"),
-        (TemplateColor::Indigo, "indigo"),
-        (TemplateColor::Grey, "grey"),
+fn diagnostics_identify_private_map_keys_by_container_or_row() {
+    const KEY: &str = "UNTRUSTED~/SECRET_COLUMN";
+    const VALUE: &str = "PRIVATE_VALUE";
+    let assert_private = |rendering: String| {
+        assert!(!rendering.contains("UNTRUSTED"));
+        assert!(!rendering.contains("SECRET_COLUMN"));
+        assert!(!rendering.contains(VALUE));
+    };
+    for (value, path) in [
+        (json!({(KEY): VALUE}), ""),
+        (json!({"i18n_elements": {(KEY): []}}), "/i18n_elements"),
+        (
+            json!({"header":{"title":{"tag":"plain_text","content":"Title"}, (KEY): VALUE}}),
+            "/header",
+        ),
     ] {
-        assert_eq!(serde_json::to_value(color).unwrap(), expected);
+        let failure = v1::CardDocument::from_json(value.into()).unwrap_err();
+        assert_eq!(failure.diagnostic.path, path);
+        assert_private(format!("{failure:?} {failure}"));
+    }
+    for (value, path) in [
+        (json!({"schema":"2.0", (KEY): VALUE}), ""),
+        (
+            json!({"schema":"2.0","config":{"summary":{"content":"Title","i18n_content":{(KEY):VALUE}}}}),
+            "/config/summary/i18n_content",
+        ),
+        (
+            json!({"schema":"2.0","body":{"elements":[], (KEY):VALUE}}),
+            "/body",
+        ),
+    ] {
+        let failure = v2::CardDocument::from_json(value.into()).unwrap_err();
+        assert_eq!(failure.diagnostic.path, path);
+        assert_private(format!("{failure:?} {failure}"));
+    }
+    let table = json!({
+        "tag":"table", "columns":[{"name":"title"}],
+        "rows":[{"title":"Title"}, {(KEY):VALUE}]
+    });
+    let failure = v1::CardDocument::from_json(json!({"elements":[table]}).into()).unwrap_err();
+    assert_eq!(
+        failure.error,
+        v1::ValidationError::UnknownTableRowColumn { row: 1 }
+    );
+    assert_eq!(failure.diagnostic.path, "/elements/0/rows/1");
+    assert_private(format!("{failure:?} {failure}"));
+    let failure = v2::CardDocument::from_json(
+        json!({
+            "schema":"2.0", "config":{"update_multi":true}, "body":{"elements":[table]}
+        })
+        .into(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        failure.error,
+        v2::ValidationError::UnknownTableRowColumn { row: 1 }
+    );
+    assert_eq!(failure.diagnostic.path, "/body/elements/0/rows/1");
+    assert_private(format!("{failure:?} {failure}"));
+}
+
+#[test]
+fn diagnostics_locate_the_failing_sibling_with_repeated_tags_and_ids() {
+    let first = v2::Element::Markdown(v2::Markdown::new("a").element_id("answer"));
+    let nested = v2::Element::ColumnSet(
+        v2::ColumnSet::new().column(v2::Column::new().element(first.clone())),
+    );
+    let draft = shared(v2::Body::new().element(first).element(nested));
+    let failure = v2::CardDocument::new_with_diagnostic(draft).unwrap_err();
+    assert_eq!(
+        failure.error,
+        v2::ValidationError::DuplicateElementId("answer".into())
+    );
+    assert_eq!(failure.diagnostic.code, "duplicate_element_id");
+    assert_eq!(
+        failure.diagnostic.path,
+        "/body/elements/1/columns/0/elements/0/element_id"
+    );
+
+    let input = v2::Input::new("second").max_length(1001);
+    let draft = shared(
+        v2::Body::new()
+            .element(v2::Element::Input(v2::Input::new("first")))
+            .element(v2::Element::Input(input)),
+    );
+    let failure = draft.validate_with_diagnostic().unwrap_err();
+    assert_eq!(failure.code, "invalid_input_max_length");
+    assert_eq!(failure.path, "/body/elements/1/max_length");
+
+    let button = v2::Button::new(v2::Text::plain("Next"))
+        .behavior(v2::Behavior::open_url("https://example.com"))
+        .behavior(v2::Behavior::callback(json!("string")));
+    let draft = shared(v2::Body::new().element(v2::Element::Button(button)));
+    let failure = draft.validate_with_diagnostic().unwrap_err();
+    assert_eq!(failure.code, "invalid_callback_value");
+    assert_eq!(failure.path, "/body/elements/0/behaviors/1/value");
+}
+
+#[test]
+fn checker_buttons_share_card_ids_and_validate_interactions() {
+    let checker_card = |button| {
+        let mut checker = v2::Checker::new();
+        checker.button_area = Some(v2::CheckerButtonArea {
+            pc_display_rule: Some(v2::CheckerButtonDisplayRule::Always),
+            buttons: vec![v2::Button::new(v2::Text::plain("First")), button],
+        });
+        let label = v2::HeaderTag::new(v2::Text::plain("Open"), v2::HeaderTagColor::Green)
+            .element_id("status");
+        shared(v2::Body::new().element(v2::Element::Checker(checker)))
+            .header(v2::Header::new(v2::Text::plain("Status")).text_tag(label))
+    };
+    let button = v2::Button::new(v2::Text::plain("Second"));
+    checker_card(button.clone()).validate().unwrap();
+    for (button, reason, field) in [
+        (
+            button.clone().element_id("status"),
+            v2::ValidationError::DuplicateElementId("status".into()),
+            "element_id",
+        ),
+        (
+            button.clone().behavior(v2::Behavior::callback(json!(42))),
+            v2::ValidationError::InvalidCallbackValue,
+            "behaviors/0/value",
+        ),
+        (
+            button.form_action(v2::FormActionType::Reset),
+            v2::ValidationError::FormActionOutsideForm,
+            "form_action_type",
+        ),
+    ] {
+        let failure = v2::CardDocument::new_with_diagnostic(checker_card(button)).unwrap_err();
+        assert_eq!(failure.error, reason);
         assert_eq!(
-            serde_json::from_value::<TemplateColor>(expected.into()).unwrap(),
-            color
+            failure.diagnostic.path,
+            format!("/body/elements/0/button_area/buttons/1/{field}")
         );
     }
-
-    assert_eq!(
-        serde_json::to_value(ImageMode::FitHorizontal).unwrap(),
-        "fit_horizontal"
-    );
-    assert_eq!(serde_json::to_value(ButtonType::Danger).unwrap(), "danger");
-    assert_eq!(
-        serde_json::to_value(ActionLayout::Trisection).unwrap(),
-        "trisection"
-    );
-    assert_eq!(serde_json::to_value(TextAlign::Left).unwrap(), "left");
-    assert_eq!(
-        serde_json::to_value(ColumnFlexMode::Trisect).unwrap(),
-        "trisect"
-    );
 }
 
 #[test]
-fn message_card_builder() {
-    use larksuite_oapi_sdk_rs::card::*;
-
-    let card = MessageCard::new()
-        .config(
-            MessageCardConfig::new()
-                .wide_screen_mode(true)
-                .enable_forward(false),
-        )
-        .header(MessageCardHeader::new("Hello").template(TemplateColor::Blue))
-        .element(
-            serde_json::json!({"tag": "div", "text": {"tag": "plain_text", "content": "world"}}),
-        )
-        .unwrap()
-        .card_link(MessageCardURL::new("https://example.com"));
-
-    let json = card.to_json();
-    assert_eq!(json["config"]["wide_screen_mode"], true);
-    assert_eq!(json["config"]["enable_forward"], false);
-    assert_eq!(json["header"]["template"], "blue");
-    assert_eq!(json["header"]["title"]["tag"], "plain_text");
-    assert_eq!(json["header"]["title"]["content"], "Hello");
-    assert_eq!(json["elements"][0]["tag"], "div");
-    assert_eq!(json["card_link"]["url"], "https://example.com");
-}
-
-#[test]
-fn message_card_serde_roundtrip() {
-    use larksuite_oapi_sdk_rs::card::*;
-
-    let card = MessageCard::new()
-        .header(MessageCardHeader::new("Test"))
-        .config(MessageCardConfig::new().update_multi(true));
-
-    let json_str = serde_json::to_string(&card).unwrap();
-    let deserialized: MessageCard = serde_json::from_str(&json_str).unwrap();
-    assert_eq!(deserialized.header.unwrap().title.unwrap().content, "Test");
-    assert_eq!(deserialized.config.unwrap().update_multi, Some(true));
-}
-
-#[test]
-fn message_card_action_select_menus() {
-    use larksuite_oapi_sdk_rs::card::*;
-
-    let option_a = MessageCardEmbedSelectOption::new()
-        .value("a")
-        .text(MessageCardPlainText::new("Option A"));
-    let option_b = MessageCardEmbedSelectOption::new()
-        .value("b")
-        .text(MessageCardPlainText::new("Option B"))
-        .url("https://example.com/b")
-        .option_type(ButtonType::Danger);
-
-    let static_menu = MessageCardEmbedSelectMenuStatic::new().base(
-        MessageCardEmbedSelectMenuBase::new()
-            .placeholder(MessageCardPlainText::new("Choose one"))
-            .initial_option("a")
-            .option(option_a.clone())
-            .option(option_b.clone())
-            .value(serde_json::json!({"scope": "single"}).into()),
-    );
-
-    let multi_menu = MessageCardEmbedSelectMenuMulti::new().base(
-        MessageCardEmbedSelectMenuBase::new()
-            .placeholder(MessageCardPlainText::new("Choose many"))
-            .initial_options(vec!["a".to_string(), "b".to_string()])
-            .options(vec![option_a, option_b]),
-    );
-
-    let person_menu = MessageCardEmbedSelectMenuPerson::new().base(
-        MessageCardEmbedSelectMenuBase::new()
-            .placeholder(MessageCardPlainText::new("Choose person"))
-            .confirm(
-                MessageCardActionConfirm::new()
-                    .title(MessageCardPlainText::new("Confirm"))
-                    .text(MessageCardPlainText::new("Continue?")),
-            ),
-    );
-
-    let action = MessageCardAction::new()
-        .layout(MessageCardActionLayout::Flow)
-        .action(static_menu)
-        .unwrap()
-        .action(multi_menu)
-        .unwrap()
-        .action(person_menu);
-    let card = MessageCard::new().element(action.unwrap()).unwrap();
-    let json = card.to_json();
-    let element = &json["elements"][0];
-
-    assert_eq!(element["tag"], "action");
-    assert_eq!(element["layout"], "flow");
-    assert_eq!(element["actions"][0]["tag"], "select_static");
+fn card_links_allow_a_default_or_all_platform_urls() {
+    let links = v1::MultiUrl::default()
+        .android_url("https://example.com/android")
+        .ios_url("https://example.com/ios");
     assert_eq!(
-        element["actions"][0]["placeholder"]["content"],
-        "Choose one"
+        v1::Card::new().card_link(links.clone()).validate(),
+        Err(v1::ValidationError::InvalidCardLink)
     );
-    assert_eq!(element["actions"][0]["initial_option"], "a");
-    assert_eq!(
-        element["actions"][0]["options"][1]["url"],
-        "https://example.com/b"
-    );
-    assert_eq!(element["actions"][0]["options"][1]["type"], "danger");
-    assert_eq!(element["actions"][0]["value"]["scope"], "single");
-    assert_eq!(element["actions"][1]["tag"], "multi_select_static");
-    assert_eq!(element["actions"][1]["initial_options"][1], "b");
-    assert_eq!(element["actions"][2]["tag"], "select_person");
-    assert_eq!(
-        element["actions"][2]["confirm"]["title"]["content"],
-        "Confirm"
-    );
-
-    let decoded: MessageCardAction = serde_json::from_value(element.clone()).unwrap();
-    assert_eq!(decoded.layout, Some(MessageCardActionLayout::Flow));
-    assert_eq!(decoded.actions.len(), 3);
-}
-
-#[test]
-fn message_card_element_propagates_serialization_errors() {
-    use larksuite_oapi_sdk_rs::card::MessageCard;
-
-    let err = MessageCard::new().element(FailingSerialize).unwrap_err();
-
-    assert!(matches!(err, LarkError::Json(_)));
-    assert!(
-        err.to_string()
-            .contains("intentional serialization failure")
-    );
-}
-
-#[test]
-fn message_card_action_propagates_serialization_errors() {
-    use larksuite_oapi_sdk_rs::card::MessageCardAction;
-
-    let err = MessageCardAction::new()
-        .action(FailingSerialize)
+    v1::Card::new()
+        .card_link(links.pc_url("https://example.com/pc"))
+        .validate()
+        .unwrap();
+    let links = v2::MultiUrl::default()
+        .android_url("https://example.com/android")
+        .ios_url("https://example.com/ios")
+        .pc_url("https://example.com/pc");
+    shared(v2::Body::new()).card_link(links).validate().unwrap();
+    let failure = shared(v2::Body::new())
+        .card_link(v2::MultiUrl::new("  "))
+        .validate_with_diagnostic()
         .unwrap_err();
+    assert_eq!(failure.code, "invalid_card_link");
+}
 
-    assert!(matches!(err, LarkError::Json(_)));
-    assert!(
-        err.to_string()
-            .contains("intentional serialization failure")
-    );
+#[test]
+fn only_supported_interactions_enter_authored_documents() {
+    assert!(matches!(
+        v2::Behavior::callback_typed(&"not an object"),
+        Err(LarkError::InvalidParameter { field: "value", .. })
+    ));
+    let input = v2::Input::new("comment").behavior(v2::Behavior::open_url("https://example.com"));
+    let failure = shared(v2::Body::new().element(v2::Element::Input(input)))
+        .validate_with_diagnostic()
+        .unwrap_err();
+    assert_eq!(failure.code, "unsupported_open_url");
+    assert_eq!(failure.path, "/body/elements/0/behaviors/0/type");
+
+    let button = v1::Button::new(v1::Text::plain("Go")).value(JsonValue::from(json!(42)));
+    let action = v1::Action::new().action(v1::ActionComponent::Button(button));
+    let failure = v1::Card::new()
+        .element(v1::Element::Action(action))
+        .validate_with_diagnostic()
+        .unwrap_err();
+    assert_eq!(failure.code, "invalid_callback_value");
+    assert_eq!(failure.path, "/elements/0/actions/0/value");
+}
+
+#[test]
+fn im_content_limit_is_measured_after_encoding_in_bytes() {
+    let document = |content: &str| {
+        v2::CardDocument::new(shared(v2::Body::new().element(markdown(content)))).unwrap()
+    };
+    let overhead = serde_json::to_string(&document("")).unwrap().len();
+    let exact = "x".repeat(30 * 1024 - overhead);
+    let content = document(&exact);
+    assert!(CreateMessageReqBody::interactive_card("oc_test", &content).is_ok());
+    let too_large = document(&format!("{exact}é"));
+    assert!(matches!(
+        ReplyMessageReqBody::interactive_card(&too_large),
+        Err(LarkError::InvalidParameter {
+            field: "content",
+            ..
+        })
+    ));
+    assert!(matches!(
+        PatchMessageReqBody::interactive_card(&too_large),
+        Err(LarkError::InvalidParameter {
+            field: "content",
+            ..
+        })
+    ));
+    assert!(CardKitDocument::from(too_large).create_request().is_ok());
 }

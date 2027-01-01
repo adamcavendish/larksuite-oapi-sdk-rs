@@ -1,0 +1,17 @@
+{
+  "schema": "2.0",
+  "config": {"update_multi": true},
+  "body": {"elements": [
+    {"tag": "column_set", "flex_mode": "none", "columns": [
+      {"tag": "column", "width": "weighted", "weight": 1, "elements": [
+        {"tag": "button", "text": {"tag": "plain_text", "content": "Accept"}, "type": "primary_filled", "width": "fill", "behaviors": [{"type": "callback", "value": {"action": "accept"}}]}
+      ]},
+      {"tag": "column", "width": "weighted", "weight": 1, "elements": [
+        {"tag": "button", "text": {"tag": "plain_text", "content": "Decline"}, "type": "default", "width": "fill", "behaviors": [{"type": "callback", "value": {"action": "decline"}}]}
+      ]}
+    ]},
+    {"tag": "collapsible_panel", "header": {"title": {"tag": "plain_text", "content": "Details"}}, "expanded": false, "elements": [
+      {"tag": "markdown", "content": "Requested **today**"}
+    ]}
+  ]}
+}

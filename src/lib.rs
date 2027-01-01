@@ -64,6 +64,9 @@ mod guide_doctests {
     #[doc = include_str!("../docs/drive-media-preview.md")]
     mod drive_media_preview {}
 
+    #[doc = include_str!("../docs/cards.md")]
+    mod cards {}
+
     #[doc = include_str!("../docs/file-downloads.md")]
     mod file_downloads {}
 
@@ -158,8 +161,8 @@ pub use event::{
     CardActionHandler, CardActionTriggerRequest, CardActionTriggerResponse, CardHandlerFn,
     CardHandlerResult, CustomResp, CustomizedEventHandlerFn, EventBase, EventDispatcher,
     EventHandlerFn, EventHeader, EventReq, EventResp, EventV1Header, EventV2Base, EventV2Body,
-    InlinePreview, PreviewUrl, TemplateCard, Toast, ToastI18n, URLPreviewGetRequest,
-    URLPreviewGetResponse, WebhookCredentials, WebhookCredentialsError, WebhookCredentialsProvider,
+    InlinePreview, PreviewUrl, Toast, ToastI18n, URLPreviewGetRequest, URLPreviewGetResponse,
+    WebhookCredentials, WebhookCredentialsError, WebhookCredentialsProvider,
 };
 pub use http::Method as HttpMethod;
 pub use json::JsonValue;

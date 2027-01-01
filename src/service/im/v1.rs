@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::card::SendReadyCard;
+use crate::card::{PatchableCard, SendReadyCard};
 use crate::config::Config;
 use crate::constants::AccessTokenType;
 use crate::error::LarkError;
@@ -596,7 +596,7 @@ impl CreateMessageReqBody {
         Ok(Self {
             receive_id: Some(receive_id.into()),
             msg_type: Some(MessageType::INTERACTIVE.to_string()),
-            content: Some(card_content(card)?),
+            content: Some(card.encoded_content()?),
             uuid: None,
         })
     }
@@ -627,7 +627,7 @@ impl ReplyMessageReqBody {
 
     pub fn interactive_card(card: &impl SendReadyCard) -> Result<Self, LarkError> {
         Ok(Self {
-            content: Some(card_content(card)?),
+            content: Some(card.encoded_content()?),
             msg_type: Some(MessageType::INTERACTIVE.to_string()),
             reply_in_thread: None,
             uuid: None,
@@ -647,9 +647,11 @@ pub struct PatchMessageReqBody {
 }
 
 impl PatchMessageReqBody {
-    pub fn interactive_card(card: &impl SendReadyCard) -> Result<Self, LarkError> {
+    /// Replace a shared card using IM PATCH. CardKit entities are updated
+    /// through CardKit and are never valid message replacement bodies.
+    pub fn interactive_card(card: &impl PatchableCard) -> Result<Self, LarkError> {
         Ok(Self {
-            content: Some(card_content(card)?),
+            content: Some(card.patch_content()?),
         })
     }
 }
@@ -667,17 +669,6 @@ impl UpdateMessageReqBody {
         self.msg_type = Some(msg_type.into().into());
         self
     }
-
-    pub fn interactive_card(card: &impl SendReadyCard) -> Result<Self, LarkError> {
-        Ok(Self {
-            msg_type: Some(MessageType::INTERACTIVE.to_string()),
-            content: Some(card_content(card)?),
-        })
-    }
-}
-
-fn card_content(card: &impl SendReadyCard) -> Result<String, LarkError> {
-    card.encoded_content()
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
