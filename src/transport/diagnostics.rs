@@ -19,6 +19,7 @@ pub(super) const MAIL_MESSAGE_MODIFY: &str =
 pub(crate) enum SensitiveResource {
     /// Typed service requests that can carry private records, credentials or identifiers.
     PrivateOperation(&'static str),
+    Messaging(super::messaging::Route),
     Agent(&'static str),
     Coworker(&'static str),
     ApprovalInitiation,
@@ -346,6 +347,19 @@ fn base_schema_template(tail: &str) -> Option<&'static str> {
     }
 }
 
+pub(super) fn matches_template(path: &str, template: &str) -> bool {
+    let mut segments = path.split('/');
+    for part in template.split('/') {
+        let Some(value) = segments.next() else {
+            return false;
+        };
+        if (value.is_empty() && !part.is_empty()) || (!part.starts_with(':') && value != part) {
+            return false;
+        }
+    }
+    segments.next().is_none()
+}
+
 impl SensitiveResource {
     pub(super) const MINUTES_CLIP: Self =
         Self::MinutesEdit("/open-apis/minutes/v1/minutes/:minute_token/clip");
@@ -381,6 +395,9 @@ impl SensitiveResource {
 
     pub(super) fn from_path(path: &str, method: &http::Method) -> Option<Self> {
         let path = path.split(['?', '#']).next()?;
+        if let Some(route) = super::messaging::Route::find(path, method) {
+            return Some(Self::Messaging(route));
+        }
         if let Some(template) = service_operations::template(path, method) {
             return Some(Self::PrivateOperation(template));
         }
@@ -1138,19 +1155,6 @@ impl SensitiveResource {
         }
         let (_, raw_route) = path.rsplit_once("/open-apis/")?;
         let route = raw_route.trim_end_matches('/');
-        if method == http::Method::GET
-            && let Some((message, key)) = route
-                .strip_prefix("im/v1/messages/")
-                .and_then(|tail| tail.split_once("/resources/"))
-            && !message.is_empty()
-            && !message.contains('/')
-            && !key.is_empty()
-            && !key.contains('/')
-        {
-            return Some(Self::ImRead(
-                "/open-apis/im/v1/messages/:message_id/resources/:file_key",
-            ));
-        }
         if method == http::Method::POST
             && let Some(operation) = route.strip_prefix("calendar/v4/freebusy/")
         {
@@ -1178,20 +1182,6 @@ impl SensitiveResource {
             "drive/v2/my_secure_labels" if method == http::Method::GET => {
                 return Some(Self::DriveSecureLabel(
                     "/open-apis/drive/v2/my_secure_labels",
-                ));
-            }
-            "im/v1/messages" if method == http::Method::GET => {
-                return Some(Self::ImRead("/open-apis/im/v1/messages"));
-            }
-            "im/v1/messages/mget" if method == http::Method::GET => {
-                return Some(Self::ImRead("/open-apis/im/v1/messages/mget"));
-            }
-            "im/v1/messages/search" if method == http::Method::POST => {
-                return Some(Self::ImRead("/open-apis/im/v1/messages/search"));
-            }
-            "im/v1/messages/reactions/batch_query" if method == http::Method::POST => {
-                return Some(Self::ImRead(
-                    "/open-apis/im/v1/messages/reactions/batch_query",
                 ));
             }
             "im/v2/chats/search" if method == http::Method::POST => {
@@ -1329,6 +1319,7 @@ impl SensitiveResource {
     /// Raw paths can contain literal IDs even when the typed route uses placeholders.
     pub(super) fn path_template(self) -> Option<&'static str> {
         match self {
+            Self::Messaging(route) => Some(route.template),
             Self::AutomationTriggerList => Some("/open-apis/spark/v1/apps/:app_id/triggers"),
             Self::AutomationTrigger => Some("/open-apis/spark/v1/apps/:app_id/triggers/:name"),
             Self::AutomationWebhook(template) => Some(template),
@@ -1458,7 +1449,7 @@ impl SensitiveResource {
 
     pub(crate) fn name(self) -> &'static str {
         match self {
-            Self::PrivateOperation(_) => "service request",
+            Self::PrivateOperation(_) | Self::Messaging(_) => "service request",
             Self::ApprovalInitiation => "Approval initiation",
             Self::CalendarSearch | Self::CalendarShare | Self::CalendarEvent(_) => "Calendar event",
             Self::CalendarFreeBusy(_) => "Calendar scheduling",
@@ -1559,6 +1550,7 @@ impl SensitiveResource {
         matches!(
             self,
             Self::PrivateOperation(_)
+                | Self::Messaging(_)
                 | Self::Agent(_)
                 | Self::Coworker(_)
                 | Self::Collaborator

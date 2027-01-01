@@ -10,7 +10,6 @@ use larksuite_oapi_sdk_rs::card::cardkit::{
     UpdateSequence,
 };
 use larksuite_oapi_sdk_rs::card::v2::{Config, Element, Markdown};
-use larksuite_oapi_sdk_rs::req::RequestOption;
 
 fn client_for(addr: std::net::SocketAddr) -> LarkClient {
     LarkClient::builder("test_app_id", "test_secret")
@@ -37,7 +36,7 @@ async fn cardkit_session_orders_settings_element_and_batch_mutations() {
     ])
     .await;
     let client = client_for(addr);
-    let option = RequestOption::default();
+    let option = common::tenant_option();
     let mut session = client.cardkit_cards().update_session("card-1").unwrap();
     let settings = CardSettings::new().config(Config::new().update_multi());
     let element = CardElement::new(Element::Markdown(
@@ -172,7 +171,7 @@ async fn cardkit_template_instances_and_message_conversion_are_typed() {
     ])
     .await;
     let client = client_for(addr);
-    let option = RequestOption::default();
+    let option = common::tenant_option();
     let template = CardTemplate::new("tpl-1").unwrap().variables(
         TemplateVariables::new(serde_json::json!({"title": "Deployment"}).into()).unwrap(),
     );
@@ -266,7 +265,7 @@ fn cardkit_mutation_inputs_reject_invalid_shapes_before_a_request() {
 async fn cardkit_direct_mutations_reject_invalid_element_ids_before_dispatch() {
     let (addr, _handle, requests) = mock_server_with_requests(Vec::new()).await;
     let client = client_for(addr);
-    let option = RequestOption::default();
+    let option = common::tenant_option();
     let key = IdempotencyKey::new("key").unwrap();
     let element = CardElement::new(Element::Markdown(Markdown::new("text")));
     let patch = PartialCardElement::new(serde_json::json!({"content": "text"}).into()).unwrap();

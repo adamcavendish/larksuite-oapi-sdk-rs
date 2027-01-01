@@ -19,7 +19,9 @@ use crate::resp::{ApiResp, CodeError, RawResponse, diagnostic_header_id};
 use crate::token::{AppTicketManager, TokenManager, usable_token};
 
 mod diagnostics;
+mod messaging;
 pub(crate) use diagnostics::SensitiveResource;
+pub(crate) use messaging::validate_message_key;
 
 type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -43,6 +45,7 @@ impl RequestPolicy {
         let sensitive = SensitiveResource::for_request(config, req);
         // Apply single-attempt policies to raw and compatibility calls as well.
         let replay = match (&req.http_method, sensitive) {
+            (_, Some(SensitiveResource::Messaging(route))) => route.replay(req),
             (
                 &http::Method::POST | &http::Method::PATCH | &http::Method::DELETE,
                 Some(SensitiveResource::Agent(_)),
@@ -80,25 +83,26 @@ impl RequestPolicy {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum SendMode {
+enum SendMode<'a> {
     Resource(RequestPolicy),
+    Delivery(RequestPolicy, &'a str),
     ResolvedAbsolute,
     OAuthGrantOnce,
 }
 
-impl SendMode {
+impl SendMode<'_> {
     fn restrict_http_replay(self) -> bool {
         self == Self::OAuthGrantOnce
-            || matches!(self, Self::Resource(policy) if policy.replay != ReplayPolicy::Standard)
+            || matches!(self, Self::Resource(policy) | Self::Delivery(policy, _) if policy.replay != ReplayPolicy::Standard)
     }
 
     fn without_replay(self) -> bool {
-        matches!(self, Self::Resource(policy) if policy.replay == ReplayPolicy::Never)
+        matches!(self, Self::Resource(policy) | Self::Delivery(policy, _) if policy.replay == ReplayPolicy::Never)
     }
 
     fn sensitive(self) -> Option<SensitiveResource> {
         match self {
-            Self::Resource(policy) => policy.sensitive,
+            Self::Resource(policy) | Self::Delivery(policy, _) => policy.sensitive,
             Self::ResolvedAbsolute | Self::OAuthGrantOnce => None,
         }
     }
@@ -113,7 +117,7 @@ pub(crate) fn request<'a>(
     Box::pin(async move {
         let span = request_span(api_req, policy);
 
-        let source = span.in_scope(|| prepare_request(config, api_req, option))?;
+        let source = span.in_scope(|| prepare_request(config, api_req, option, policy))?;
 
         do_request(config, api_req, option, source, policy)
             .instrument(span)
@@ -140,7 +144,7 @@ pub(crate) fn request_stream<'a>(
     Box::pin(async move {
         let span = request_span(api_req, policy);
 
-        let source = span.in_scope(|| prepare_request(config, api_req, option))?;
+        let source = span.in_scope(|| prepare_request(config, api_req, option, policy))?;
 
         do_request_stream(config, api_req, option, source, policy, stream_mode)
             .instrument(span)
@@ -263,8 +267,12 @@ fn prepare_request<'a>(
     config: &Config,
     api_req: &ApiReq,
     option: &'a RequestOption,
+    policy: RequestPolicy,
 ) -> Result<CredentialSource<'a>, LarkError> {
     validate(config, api_req, option)?;
+    if let Some(SensitiveResource::Messaging(route)) = policy.sensitive {
+        route.validate(config, api_req, option)?;
+    }
     let supported = &api_req.supported_access_token_types;
     if supported.is_empty() || supported.contains(&AccessTokenType::None) {
         return Ok(CredentialSource::Anonymous);
@@ -415,40 +423,44 @@ async fn do_request(
     source: CredentialSource<'_>,
     policy: RequestPolicy,
 ) -> Result<ApiResp, LarkError> {
-    send_request(
-        config,
-        option,
-        source,
-        policy,
-        |credentials, mode| async move {
-            let mut attempt = option.clone();
-            if attempt.dpop_binding.is_none() {
-                attempt.dpop_binding = credentials.binding;
-            }
-            let resp = raw_send_inner(
-                config,
-                api_req,
-                &attempt,
-                credentials.token.as_deref(),
-                mode,
-            )
-            .await?;
-            let Some(error) = token_rejection(config, &resp, mode).await else {
-                return Ok(RequestAttempt::Done(resp));
-            };
-            Ok(RequestAttempt::TokenRejected(
-                error.into(),
-                credentials.token,
-            ))
-        },
-    )
+    // Resolve a delivery once so even a stateful gateway cannot change the
+    // target between SDK attempts. Authentication proofs are still fresh.
+    let destination = match policy.sensitive {
+        Some(SensitiveResource::Messaging(route)) => route.resolve_delivery(config, api_req)?,
+        _ => None,
+    };
+    let mode = match destination.as_deref() {
+        Some(url) => SendMode::Delivery(policy, url),
+        None => SendMode::Resource(policy),
+    };
+    send_request(config, option, source, policy, |credentials| async move {
+        let mut attempt = option.clone();
+        if attempt.dpop_binding.is_none() {
+            attempt.dpop_binding = credentials.binding;
+        }
+        let resp = raw_send_inner(
+            config,
+            api_req,
+            &attempt,
+            credentials.token.as_deref(),
+            mode,
+        )
+        .await?;
+        let Some(error) = token_rejection(config, &resp, mode).await else {
+            return Ok(RequestAttempt::Done(resp));
+        };
+        Ok(RequestAttempt::TokenRejected(
+            error.into(),
+            credentials.token,
+        ))
+    })
     .await
 }
 
 fn token_rejection<'a>(
     config: &'a Config,
     resp: &'a ApiResp,
-    mode: SendMode,
+    mode: SendMode<'a>,
 ) -> BoxFuture<'a, Option<CodeError>> {
     Box::pin(async move {
         // Single-attempt responses belong to the resource decoder, including token errors.
@@ -502,31 +514,26 @@ async fn do_request_stream(
     policy: RequestPolicy,
     stream_mode: StreamMode,
 ) -> Result<StreamResp, LarkError> {
-    send_request(
-        config,
-        option,
-        source,
-        policy,
-        |credentials, mode| async move {
-            let mut attempt = option.clone();
-            if attempt.dpop_binding.is_none() {
-                attempt.dpop_binding = credentials.binding;
-            }
-            let resp = raw_send_stream_inner(
-                config,
-                api_req,
-                &attempt,
-                credentials.token.as_deref(),
-                mode,
-                stream_mode,
-            )
-            .await?;
-            Ok(match token_rejection(config, &resp.api_resp, mode).await {
-                Some(error) => RequestAttempt::TokenRejected(error.into(), credentials.token),
-                None => RequestAttempt::Done(resp),
-            })
-        },
-    )
+    let mode = SendMode::Resource(policy);
+    send_request(config, option, source, policy, |credentials| async move {
+        let mut attempt = option.clone();
+        if attempt.dpop_binding.is_none() {
+            attempt.dpop_binding = credentials.binding;
+        }
+        let resp = raw_send_stream_inner(
+            config,
+            api_req,
+            &attempt,
+            credentials.token.as_deref(),
+            mode,
+            stream_mode,
+        )
+        .await?;
+        Ok(match token_rejection(config, &resp.api_resp, mode).await {
+            Some(error) => RequestAttempt::TokenRejected(error.into(), credentials.token),
+            None => RequestAttempt::Done(resp),
+        })
+    })
     .await
 }
 
@@ -543,10 +550,9 @@ async fn send_request<T, F, Fut>(
     mut send: F,
 ) -> Result<T, LarkError>
 where
-    F: FnMut(ResolvedCredentials, SendMode) -> Fut,
+    F: FnMut(ResolvedCredentials) -> Fut,
     Fut: Future<Output = Result<RequestAttempt<T>, LarkError>>,
 {
-    let mode = SendMode::Resource(policy);
     let attempts = match policy.replay {
         ReplayPolicy::Standard | ReplayPolicy::SameRequest => config.max_attempts,
         ReplayPolicy::Never => 1,
@@ -558,7 +564,7 @@ where
             Some(replacement) => replacement.clone(),
             None => resolve_credentials(config, option, source, None).await?,
         };
-        match send(credentials, mode).await {
+        match send(credentials).await {
             Ok(RequestAttempt::Done(value)) => return Ok(value),
             Ok(RequestAttempt::TokenRejected(error, rejected)) => {
                 if refreshed.is_some()
@@ -695,7 +701,7 @@ struct HttpDiagnostics {
 }
 
 impl HttpDiagnostics {
-    fn new(raw_url: &str, method: &http::Method, mode: SendMode) -> Self {
+    fn new(raw_url: &str, method: &http::Method, mode: SendMode<'_>) -> Self {
         let Some(mut url) = crate::url_resolver::sanitized_url(raw_url) else {
             return Self {
                 url: "<invalid destination>".into(),
@@ -729,7 +735,7 @@ fn receive_response<'a>(
     api_req: &'a ApiReq,
     option: &'a RequestOption,
     bearer_token: Option<&'a str>,
-    mode: SendMode,
+    mode: SendMode<'a>,
 ) -> BoxFuture<'a, Result<ReceivedResponse, LarkError>> {
     Box::pin(async move {
         let received = send_http_response(config, api_req, option, bearer_token, mode).await?;
@@ -779,7 +785,7 @@ async fn raw_send_inner(
     api_req: &ApiReq,
     option: &RequestOption,
     bearer_token: Option<&str>,
-    mode: SendMode,
+    mode: SendMode<'_>,
 ) -> Result<ApiResp, LarkError> {
     let ReceivedResponse {
         diagnostics,
@@ -816,7 +822,7 @@ async fn raw_send_stream_inner(
     api_req: &ApiReq,
     option: &RequestOption,
     bearer_token: Option<&str>,
-    mode: SendMode,
+    mode: SendMode<'_>,
     stream_mode: StreamMode,
 ) -> Result<StreamResp, LarkError> {
     let ReceivedResponse {
@@ -881,15 +887,20 @@ async fn send_http_response(
     api_req: &ApiReq,
     option: &RequestOption,
     bearer_token: Option<&str>,
-    mode: SendMode,
+    mode: SendMode<'_>,
 ) -> Result<ReceivedResponse, LarkError> {
-    let full_url = if matches!(mode, SendMode::ResolvedAbsolute | SendMode::OAuthGrantOnce) {
-        api_req.api_path.clone()
-    } else {
-        let full_url = build_url(config, api_req);
-        crate::url_resolver::resolve(config.platform_url_resolver.as_ref(), &full_url)?
+    let resolved;
+    let full_url = match mode {
+        SendMode::Delivery(_, url) => url,
+        SendMode::ResolvedAbsolute | SendMode::OAuthGrantOnce => api_req.api_path.as_str(),
+        SendMode::Resource(_) => {
+            let logical = build_url(config, api_req);
+            resolved =
+                crate::url_resolver::resolve(config.platform_url_resolver.as_ref(), &logical)?;
+            &resolved
+        }
     };
-    let diagnostics = HttpDiagnostics::new(&full_url, &api_req.http_method, mode);
+    let diagnostics = HttpDiagnostics::new(full_url, &api_req.http_method, mode);
     let has_dpop = config.default_headers.contains_key("dpop")
         || option.dpop_binding.is_some()
         || option
@@ -904,7 +915,7 @@ async fn send_http_response(
         &config.http_client
     };
     let mut builder = client
-        .request(api_req.http_method.clone(), &full_url)
+        .request(api_req.http_method.clone(), full_url)
         .map_err(|e| LarkError::IllegalParam(format!("invalid url: {e}")))?;
 
     builder = builder.header(UA_HEADER, HeaderValue::from_static(USER_AGENT));
@@ -948,7 +959,7 @@ async fn send_http_response(
             ));
         }
         let now = config.dpop_clock.now_unix_seconds()?;
-        let proof = binding.proof(api_req.http_method.as_str(), &full_url, now)?;
+        let proof = binding.proof(api_req.http_method.as_str(), full_url, now)?;
         builder = builder
             .header_str("Authorization", &format!("DPoP {}", binding.access_token()))
             .map_err(|e| LarkError::DPoPBinding(format!("invalid DPoP authorization: {e}")))?
@@ -1537,8 +1548,11 @@ mod tests {
         assert!(is_sensitive_log_endpoint(
             "https://open.feishu.cn/open-apis/auth/v3/app_ticket/resend"
         ));
-        assert!(!is_sensitive_log_endpoint(
+        assert!(is_sensitive_log_endpoint(
             "https://open.feishu.cn/open-apis/im/v1/messages"
+        ));
+        assert!(!is_sensitive_log_endpoint(
+            "https://open.feishu.cn/open-apis/im/v1/messages/neighbor/extra"
         ));
     }
 

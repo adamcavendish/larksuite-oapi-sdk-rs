@@ -261,7 +261,6 @@ impl CompleteMessageResourceStream<'_> {
             config: self.config,
         }
         .request(&self.query, &self.option)
-        .sensitive(RESOURCE)
         .retry_same_request()
         .download_stream_with_error_limit(Some(ERROR_LIMIT))
         .await

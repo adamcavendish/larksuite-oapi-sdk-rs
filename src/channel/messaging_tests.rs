@@ -2,8 +2,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::LarkClient;
 use crate::card::v1::{Card, CardDocument, Config, Header};
-use crate::{LarkClient, RequestOption};
 
 use super::{SendInput, SendTarget, StreamUpdate};
 
@@ -108,7 +108,7 @@ async fn public_send_and_reply_operations_preserve_their_routes() {
     let (addr, requests, _handle) = mock_server(responses).await;
     let client = client_for(addr);
     let messaging = client.channel_messaging();
-    let option = RequestOption::default();
+    let option = super::tests::tenant_option();
     let target = SendTarget::new("chat_id", "oc_chat");
 
     messaging
@@ -191,7 +191,7 @@ async fn public_update_chunk_and_stream_operations_preserve_their_contracts() {
     let (addr, requests, _handle) = mock_server(responses).await;
     let client = client_for(addr);
     let messaging = client.channel_messaging();
-    let option = RequestOption::default();
+    let option = super::tests::tenant_option();
 
     messaging
         .edit_text("om_text", "updated", &option)
@@ -248,7 +248,7 @@ async fn public_upload_and_download_operations_remain_separate() {
     let (addr, requests, _handle) = mock_server(responses).await;
     let client = client_for(addr);
     let messaging = client.channel_messaging();
-    let option = RequestOption::default();
+    let option = super::tests::tenant_option();
 
     let image = messaging
         .upload_image("message", b"image".to_vec(), &option)

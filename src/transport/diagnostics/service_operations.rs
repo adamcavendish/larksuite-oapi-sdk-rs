@@ -141,13 +141,6 @@ fn match_route(route: &str, method: &http::Method) -> Option<&'static str> {
             return None;
         }
         let template = meta.path.strip_prefix("/open-apis/")?;
-        let mut segments = route.split('/');
-        for part in template.split('/') {
-            let value = segments.next()?;
-            if value.is_empty() || (!part.starts_with(':') && value != part) {
-                return None;
-            }
-        }
-        segments.next().is_none().then_some(meta.path)
+        super::matches_template(route, template).then_some(meta.path)
     })
 }

@@ -33,16 +33,55 @@ async fn forward(client: &LarkClient, token: String, uuid: &str) -> Result<(), L
 }
 ```
 
-Generate one UUID per logical forward. Reuse it for the same destination
-if you retry within Lark's one-hour deduplication window. The three typed
-forwarding methods carry the UUID in the query string. They never follow
-redirects, which can drop the query. With a nonblank UUID the SDK can retry
-the original request within the configured attempt limit. With a missing
-or blank UUID it submits the forward once, even after a token rejection.
-Check the destination before resubmitting after an ambiguous timeout.
+Generate a unique key per logical delivery. Reuse it only with the same
+destination and content within Lark's one-hour deduplication window.
+The typed methods accept up to 50 characters and reject blank keys and
+control characters before token lookup. Omit the key to submit once.
+See [send](https://open.feishu.cn/document/server-docs/im-v1/message/create),
+[reply](https://open.feishu.cn/document/server-docs/im-v1/message/reply),
+[forward](https://open.feishu.cn/document/server-docs/im-v1/message/forward),
+[merge forward](https://open.feishu.cn/document/server-docs/im-v1/message/merge_forward)
+and [forward a topic](https://open.feishu.cn/document/im-v1/message/forward-2).
 
 Pass unescaped message and thread IDs to reply and forward methods. The
 SDK encodes each ID as a single path segment.
+
+### Request policy
+
+The following rules cover the typed and raw APIs. IM paths start with
+`/open-apis/im/v1/`. The Go compatibility bridge also exposes message
+search and reaction batch queries. It has no other entries in this table.
+All listed routes omit identifiers, queries, bodies and server echoes from
+SDK diagnostics. The raw API still returns the original response bytes.
+
+| Method and path | Token | Replay |
+| --- | --- | --- |
+| POST `messages`, `messages/:id/reply` | User or tenant | Only with a JSON body `uuid` |
+| POST `messages/:id/forward`, `messages/merge_forward`, `threads/:id/forward` | User or tenant | Only with a single query `uuid` |
+| POST `files`, `images` | User or tenant | Once |
+| PUT, PATCH, DELETE `messages/:id` | User or tenant | Once |
+| POST `messages/:id/reactions`, DELETE `messages/:id/reactions/:reaction_id` | User or tenant | Once |
+| POST `messages/:id/push_follow_up`, PATCH `messages/:id/urgent_app`, `urgent_phone`, `urgent_sms` | Tenant | Once |
+| GET `messages`, `messages/mget`, `messages/:id`, `messages/:id/read_users`, `messages/:id/reactions` | User or tenant | Read |
+| POST `messages/search`, `messages/reactions/batch_query` | User or tenant | Read |
+| POST `messages/read_status` | User | Read |
+| GET `files/:key`, `images/:key`, `messages/:id/resources/:key` | User or tenant | Read with separate download recovery |
+| CardKit v1 POST `cards`, `card_instances` and element or batch creation, PUT, PATCH or DELETE of cards, instances, settings and elements | Tenant | Once, even with a mutation UUID |
+| GET `/open-apis/docx/v1/documents/:id/raw_content` | User or tenant | Read |
+| GET `/open-apis/application/v6/scopes` | Tenant | Read |
+
+Reads keep the usual attempt and redirect policy. Writes never follow
+redirects. A keyed delivery may retry within `max_attempts` at the same
+resolved URL. A gateway must preserve the forwarding key. A rejected
+managed token can be replaced once if another attempt is available. A
+caller-supplied token stays selected. With managed tokens disabled, pass
+an explicit token. Use `RequestOption` for credentials and keep download
+mode off for JSON operations.
+
+For raw requests, declare the supported token type and use `ReqBody::Json`.
+Put forwarding keys in `query_params`. A blank key, duplicate query keys,
+an embedded query string or an unrecognized payload cannot enable a retry.
+Check the destination before resubmitting after an ambiguous timeout.
 
 ## Uploading files and images
 

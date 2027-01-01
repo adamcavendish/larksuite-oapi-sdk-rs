@@ -172,7 +172,7 @@ async fn download_timeout_covers_buffered_errors_but_leaves_successful_streams_o
             client
                 .im()
                 .message_resource
-                .get_stream_by_query(&query, &RequestOption::default()),
+                .get_stream_by_query(&query, &common::tenant_option()),
         )
         .await
         .expect("SDK-owned error body exceeded the outer deadline");
@@ -1217,7 +1217,7 @@ async fn transport_formdata_file_no_content_type() {
 
     let client = client_for(addr);
     let mut api_req = ApiReq::new(http::Method::POST, "/open-apis/im/v1/images");
-    api_req.supported_access_token_types = vec![AccessTokenType::None];
+    api_req.supported_access_token_types = vec![AccessTokenType::Tenant];
     api_req.body = Some(ReqBody::FormData(vec![FormDataField {
         name: "image".to_string(),
         value: FormDataValue::File {
@@ -1228,7 +1228,7 @@ async fn transport_formdata_file_no_content_type() {
     }]));
 
     let resp = client
-        .raw_request(&api_req, &RequestOption::default())
+        .raw_request(&api_req, &common::tenant_option())
         .await
         .unwrap();
     assert_eq!(resp.status_code, 200);

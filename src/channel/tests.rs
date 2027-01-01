@@ -29,6 +29,13 @@ fn text_content_uses_sdk_error_surface() {
     assert_eq!(content.unwrap(), r#"{"text":"hello"}"#);
 }
 
+pub(super) fn tenant_option() -> RequestOption {
+    RequestOption {
+        tenant_access_token: Some("tenant-token".to_owned()),
+        ..Default::default()
+    }
+}
+
 fn client_for(addr: std::net::SocketAddr) -> LarkClient {
     LarkClient::builder("app_id", "app_secret")
         .base_url(format!("http://{addr}"))
@@ -656,7 +663,7 @@ async fn deprecated_channel_methods_delegate_across_wire_families() {
     .await;
     let client = client_for(addr);
     let channel = Channel::builder(&client, EventDispatcher::new("", "")).build();
-    let option = RequestOption::default();
+    let option = tenant_option();
 
     channel
         .send_text(&SendTarget::new("chat_id", "oc_chat"), "send", &option)
@@ -715,7 +722,7 @@ async fn channel_send_text_detects_receive_id_and_mentions() {
                 }],
                 ..Default::default()
             },
-            &RequestOption::default(),
+            &tenant_option(),
         )
         .await
         .unwrap();
@@ -746,7 +753,7 @@ async fn channel_send_user_id_uses_user_id_receive_type() {
                 text: Some("hello".into()),
                 ..Default::default()
             },
-            &RequestOption::default(),
+            &tenant_option(),
         )
         .await
         .unwrap();
@@ -774,7 +781,7 @@ async fn channel_send_markdown_uses_post_content() {
                 title: Some("Title".into()),
                 ..Default::default()
             },
-            &RequestOption::default(),
+            &tenant_option(),
         )
         .await
         .unwrap();
@@ -804,7 +811,7 @@ async fn channel_send_direct_image_and_file_keys() {
                 image_key: Some("img_direct".into()),
                 ..Default::default()
             },
-            &RequestOption::default(),
+            &tenant_option(),
         )
         .await
         .unwrap();
@@ -815,7 +822,7 @@ async fn channel_send_direct_image_and_file_keys() {
                 file_key: Some("file_direct".into()),
                 ..Default::default()
             },
-            &RequestOption::default(),
+            &tenant_option(),
         )
         .await
         .unwrap();
@@ -848,7 +855,7 @@ async fn channel_send_image_path_uploads_then_sends_image_key() {
                 image_path: Some(path.to_string_lossy().to_string()),
                 ..Default::default()
             },
-            &RequestOption::default(),
+            &tenant_option(),
         )
         .await
         .unwrap();
@@ -881,7 +888,7 @@ async fn channel_send_file_path_uploads_then_sends_file_key() {
                 file_path: Some(path.to_string_lossy().to_string()),
                 ..Default::default()
             },
-            &RequestOption::default(),
+            &tenant_option(),
         )
         .await
         .unwrap();
@@ -917,7 +924,7 @@ async fn channel_send_audio_source_bytes_infers_duration() {
                 }),
                 ..Default::default()
             },
-            &RequestOption::default(),
+            &tenant_option(),
         )
         .await
         .unwrap();
@@ -954,7 +961,7 @@ async fn channel_send_audio_zero_duration_infers_duration() {
                 }),
                 ..Default::default()
             },
-            &RequestOption::default(),
+            &tenant_option(),
         )
         .await
         .unwrap();
@@ -985,7 +992,7 @@ async fn channel_send_source_url_to_private_host_is_rejected() {
                 }),
                 ..Default::default()
             },
-            &RequestOption::default(),
+            &tenant_option(),
         )
         .await
         .unwrap_err();
@@ -1009,7 +1016,7 @@ async fn channel_send_empty_input_is_rejected_without_request() {
                 chat_id: Some("oc_group".into()),
                 ..Default::default()
             },
-            &RequestOption::default(),
+            &tenant_option(),
         )
         .await
         .unwrap_err();
@@ -1036,7 +1043,7 @@ async fn channel_send_text_chunks_long_messages() {
                 text: Some(text),
                 ..Default::default()
             },
-            &RequestOption::default(),
+            &tenant_option(),
         )
         .await
         .unwrap();
@@ -1068,7 +1075,7 @@ async fn channel_send_passes_uuid_and_derives_keys_for_chunks() {
                 uuid: Some("delivery-42".into()),
                 ..Default::default()
             },
-            &RequestOption::default(),
+            &tenant_option(),
         )
         .await
         .unwrap();
@@ -1096,7 +1103,7 @@ async fn channel_reply_in_thread_stays_on_reply_endpoint() {
                 uuid: Some("delivery-43".into()),
                 ..Default::default()
             },
-            &RequestOption::default(),
+            &tenant_option(),
         )
         .await
         .unwrap();
@@ -1120,7 +1127,7 @@ async fn channel_edit_text_uses_message_update_contract() {
     let messaging = client.channel_messaging();
 
     let response = messaging
-        .edit_text("om_text", "updated text", &RequestOption::default())
+        .edit_text("om_text", "updated text", &tenant_option())
         .await
         .unwrap();
 
@@ -1149,7 +1156,7 @@ async fn channel_edit_card_uses_message_patch_contract() {
                     .header(Header::new("Updated")),
             )
             .expect("test Card JSON 1.0 document must be valid"),
-            &RequestOption::default(),
+            &tenant_option(),
         )
         .await
         .unwrap();
@@ -1177,7 +1184,7 @@ async fn channel_strict_reply_never_falls_back_to_top_level_send() {
                 text: Some("must remain a reply".into()),
                 ..Default::default()
             },
-            &RequestOption::default(),
+            &tenant_option(),
         )
         .await
         .unwrap_err();
@@ -1208,7 +1215,7 @@ async fn channel_send_falls_back_when_its_reply_target_is_gone() {
                 uuid: Some("delivery-44".into()),
                 ..Default::default()
             },
-            &RequestOption::default(),
+            &tenant_option(),
         )
         .await
         .unwrap();
@@ -1241,7 +1248,7 @@ async fn channel_strict_reply_chunks_keep_reply_routing_and_derived_uuids() {
                 uuid: Some("delivery-45".into()),
                 ..Default::default()
             },
-            &RequestOption::default(),
+            &tenant_option(),
         )
         .await
         .unwrap();
@@ -1278,7 +1285,7 @@ async fn channel_strict_reply_rejects_ambiguous_target_without_request() {
                 text: Some("ambiguous".into()),
                 ..Default::default()
             },
-            &RequestOption::default(),
+            &tenant_option(),
         )
         .await
         .unwrap_err();
@@ -1304,7 +1311,7 @@ async fn channel_send_rejects_invalid_or_ambiguous_uuids_without_request() {
                 uuid: Some(String::new()),
                 ..Default::default()
             },
-            &RequestOption::default(),
+            &tenant_option(),
         )
         .await
         .unwrap_err();
@@ -1318,7 +1325,7 @@ async fn channel_send_rejects_invalid_or_ambiguous_uuids_without_request() {
                 uuid: Some("a".repeat(51)),
                 ..Default::default()
             },
-            &RequestOption::default(),
+            &tenant_option(),
         )
         .await
         .unwrap_err();
@@ -1332,7 +1339,7 @@ async fn channel_send_rejects_invalid_or_ambiguous_uuids_without_request() {
                 uuid: Some("a".repeat(49)),
                 ..Default::default()
             },
-            &RequestOption::default(),
+            &tenant_option(),
         )
         .await
         .unwrap_err();
@@ -1362,7 +1369,7 @@ async fn channel_send_retries_format_error_as_text() {
                 uuid: Some("format-1".into()),
                 ..Default::default()
             },
-            &RequestOption::default(),
+            &tenant_option(),
         )
         .await
         .unwrap();

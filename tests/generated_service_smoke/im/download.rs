@@ -14,14 +14,17 @@ fn message_resource_download_query() -> GetMessageResourceDownloadQuery<'static>
     GetMessageResourceDownloadQuery::new("msg-1", "file-key-1", "image")
 }
 
-async fn open_message_resource_stream(client: &LarkClient) -> DownloadStreamResp {
+async fn open_message_resource_stream(
+    client: &LarkClient,
+    option: &RequestOption,
+) -> DownloadStreamResp {
     let query = message_resource_download_query();
     tokio::time::timeout(
         Duration::from_secs(1),
         client
             .im()
             .message_resource
-            .get_stream_by_query(&query, &RequestOption::default()),
+            .get_stream_by_query(&query, option),
     )
     .await
     .unwrap()
@@ -58,7 +61,7 @@ async fn im_message_resource_download_smoke() {
     let resp = client
         .im()
         .message_resource
-        .get("msg-1", "file-key-1", "image", &RequestOption::default())
+        .get("msg-1", "file-key-1", "image", &download_user())
         .await
         .unwrap();
 
@@ -81,17 +84,12 @@ async fn im_download_status_errors_leave_buffered_and_streamed_bodies_readable()
             http_response_with_headers(status, &format!("Content-Type: {content_type}\r\n"), body);
         let (addr, _server, _) = mock_server_with_requests(vec![reply.clone(), reply]).await;
         let client = client_for(addr);
-        let buffered = client
-            .im()
-            .file
-            .get("key", &RequestOption::default())
-            .await
-            .unwrap();
+        let buffered = client.im().file.get("key", &download_user()).await.unwrap();
         assert_eq!(buffered.api_resp.status_code, status);
         assert!(buffered.api_resp.check_status().is_err());
         assert_eq!(buffered.data, body.as_bytes());
 
-        let mut streamed = open_message_resource_stream(&client).await;
+        let mut streamed = open_message_resource_stream(&client, &download_user()).await;
         assert_eq!(streamed.api_resp.status_code, status);
         assert!(streamed.api_resp.check_status().is_err());
         assert_eq!(collect_body(&mut streamed.body).await, body.as_bytes());
@@ -109,7 +107,7 @@ async fn im_message_resource_stream_download_smoke() {
     .await;
 
     let client = client_for(addr);
-    let mut resp = open_message_resource_stream(&client).await;
+    let mut resp = open_message_resource_stream(&client, &download_user()).await;
 
     assert_eq!(resp.file_name.as_deref(), Some("resource-stream.bin"));
     assert_eq!(resp.content_length, Some(body.len() as u64));
@@ -136,7 +134,7 @@ async fn im_message_resource_stream_by_query_download_smoke() {
     let mut resp = client
         .im()
         .message_resource
-        .get_stream_by_query(&query, &RequestOption::default())
+        .get_stream_by_query(&query, &download_user())
         .await
         .unwrap();
 
@@ -155,7 +153,7 @@ async fn im_message_resource_stream_yields_multiple_chunks() {
     .await;
 
     let client = client_for(addr);
-    let mut resp = open_message_resource_stream(&client).await;
+    let mut resp = open_message_resource_stream(&client, &download_user()).await;
 
     assert_eq!(resp.file_name.as_deref(), Some("resource-stream.bin"));
     assert_eq!(resp.content_length, None);
@@ -197,7 +195,7 @@ async fn im_message_resource_stream_retries_non_success_json_token_error() {
         .base_url(format!("http://{addr}"))
         .build()
         .unwrap();
-    let mut resp = open_message_resource_stream(&client).await;
+    let mut resp = open_message_resource_stream(&client, &RequestOption::default()).await;
 
     assert_eq!(resp.file_name.as_deref(), Some("resource-stream.bin"));
     assert_eq!(resp.content_length, Some(body.len() as u64));
@@ -213,7 +211,7 @@ async fn im_message_resource_stream_retries_non_success_json_token_error() {
 }
 
 #[tokio::test]
-async fn im_message_resource_stream_returns_token_rejection_without_credentials() {
+async fn im_message_resource_stream_does_not_replace_a_rejected_explicit_token() {
     let (addr, _server, requests) = mock_server_with_requests(vec![
         http_response(
             401,
@@ -226,10 +224,7 @@ async fn im_message_resource_stream_returns_token_rejection_without_credentials(
     let error = client
         .im()
         .message_resource
-        .get_stream_by_query(
-            &message_resource_download_query(),
-            &RequestOption::default(),
-        )
+        .get_stream_by_query(&message_resource_download_query(), &download_user())
         .await
         .unwrap_err();
     assert!(
@@ -245,7 +240,7 @@ async fn im_message_resource_stream_replays_non_success_json_body() {
         mock_server_with_requests(vec![http_response(400, body)]).await;
 
     let client = client_for(addr);
-    let mut resp = open_message_resource_stream(&client).await;
+    let mut resp = open_message_resource_stream(&client, &download_user()).await;
 
     assert_eq!(resp.file_name, None);
     assert_eq!(resp.content_length, Some(body.len() as u64));
@@ -266,7 +261,7 @@ async fn im_message_resource_stream_json_without_disposition_does_not_prebuffer(
     .await;
 
     let client = client_for(addr);
-    let mut resp = open_message_resource_stream(&client).await;
+    let mut resp = open_message_resource_stream(&client, &download_user()).await;
 
     resp.api_resp.check_status().unwrap();
     assert_eq!(resp.file_name, None);
@@ -294,7 +289,7 @@ async fn im_message_resource_stream_json_file_with_disposition_does_not_prebuffe
     .await;
 
     let client = client_for(addr);
-    let mut resp = open_message_resource_stream(&client).await;
+    let mut resp = open_message_resource_stream(&client, &download_user()).await;
 
     assert_eq!(resp.file_name.as_deref(), Some("resource.json"));
     assert_eq!(
@@ -327,7 +322,7 @@ async fn im_file_download_smoke() {
     let resp = client
         .im()
         .file
-        .get("file-key-1", &RequestOption::default())
+        .get("file-key-1", &download_user())
         .await
         .unwrap();
 
@@ -351,7 +346,7 @@ async fn im_image_download_smoke() {
     let resp = client
         .im()
         .image
-        .get("image-key-1", &RequestOption::default())
+        .get("image-key-1", &download_user())
         .await
         .unwrap();
 
@@ -367,7 +362,7 @@ async fn im_download_ids_are_encoded_as_individual_raw_path_segments() {
         http_response_with_headers(200, "Content-Type: application/octet-stream\r\n", "data");
     let (addr, _server, requests) = mock_server_with_requests(vec![reply; 4]).await;
     let client = client_for(addr);
-    let option = RequestOption::default();
+    let option = download_user();
     let im = client.im();
     let key = "a/b %2F中?#";
     let query = GetMessageResourceDownloadQuery::new("m/中 1%", key, "image");
