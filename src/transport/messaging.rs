@@ -72,6 +72,10 @@ impl Route {
         matches!(self.operation, Send | Forward) && code == 230049
     }
 
+    pub(super) fn is_download(self) -> bool {
+        self.operation == Operation::Download
+    }
+
     pub(super) fn replay(self, req: &ApiReq) -> ReplayPolicy {
         match self.operation {
             Operation::Read | Operation::Download => ReplayPolicy::Standard,

@@ -85,11 +85,65 @@ Check the destination before resubmitting after an ambiguous timeout.
 
 ## Uploading files and images
 
-`client.im().file.create` and `client.im().image.create` accept a user or
-tenant token. Each call sends at most one upload POST, even after a gateway
-timeout, a redirect or rejection of an SDK-managed token. Neither endpoint
-accepts an idempotency key. A message UUID only covers the subsequent
-message. If an upload times out, resubmitting it may create another resource.
+Call `client.im().upload` with one `UploadSource` and a user or tenant token.
+Both [message images](https://open.feishu.cn/document/server-docs/im-v1/image/create)
+and [files](https://open.feishu.cn/document/server-docs/im-v1/file/create)
+require `im:resource` or `im:resource:upload`. The SDK accepts nonempty images
+up to 10 MiB and files up to 30 MiB. Lower the limit with `max_bytes`.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::service::im::{Attachment, MediaUpload, UploadFileType, UploadSource};
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+
+async fn upload_report(client: &LarkClient, option: &RequestOption, pdf: Vec<u8>)
+    -> Result<Attachment, LarkError>
+{
+    let upload = MediaUpload::file(UploadSource::Bytes(pdf), "report.pdf", UploadFileType::Pdf)
+        .max_bytes(2 * 1024 * 1024);
+    client.im().upload(upload, option).await
+}
+```
+
+Save the returned `Attachment` before submitting a message. The upload needs
+no recipient. Sending a message with the resulting key performs no file read
+or upload. If delivery fails, reconcile it using the original delivery key.
+An upload timeout or an incomplete receipt may mean the platform already
+stored the file. Uploads have no idempotency key. Each call, including the
+lower-level `file.create` and `image.create` methods, sends at most one upload
+POST even after a timeout, redirect or token rejection.
+
+For bot delivery, use file and image keys uploaded by the sending bot.
+A key from an incoming message identifies an attachment for download and
+does not prove ownership. The [send API](https://open.feishu.cn/document/server-docs/im-v1/message/create)
+can reject a resource owned by someone else with code `230017`. If your
+application is authorized to copy it, explicitly download and upload it
+under the sending identity. A [sticker](https://open.feishu.cn/document/server-docs/im-v1/message/create_json)
+uses the key the bot received for that sticker.
+
+| Constructor | File type sent | Other inputs |
+| --- | --- | --- |
+| `MediaUpload::image` | Message image | None |
+| `MediaUpload::file` | `stream`, `pdf`, `doc`, `xls` or `ppt` | Display name with extension and `UploadFileType` |
+| `MediaUpload::audio` | `opus` | Display name with extension and `MediaDuration` |
+| `MediaUpload::video` | `mp4` | Display name with extension and `MediaDuration` |
+
+Use `MediaDuration::Omit` or `MediaDuration::Milliseconds` with a positive
+value. The `messaging` feature adds `Infer` for a single Ogg Opus stream or
+an MP4 movie header. Missing or invalid timing data stops the upload.
+These checks do not validate the media contents.
+
+Owned bytes work with default features. Enable `messaging` for
+[`Path` and `File` sources](../examples/im_upload_download.rs) or a public
+HTTP(S) `Url`. The application authorizes the source, including symlinks.
+The SDK reads regular files from the start on a blocking worker. It checks
+both the handle's size and the bytes read. A URL fetch uses a separate
+15-second deadline, pins a resolved public address, sends no Lark credentials
+and rejects redirects. The SDK buffers the selected source before submission.
+
+When migrating from `UploadInput`, choose a single source explicitly. For
+low-level multipart requests, `FormDataBuilder::file` still takes a
+`Vec<u8>`. Direct literals now use `FormDataValue::File { data: bytes.into(),
+.. }` to share the allocation when the request is cloned.
 
 ## Downloading message attachments
 
@@ -102,16 +156,39 @@ untrusted. Later ranges cannot replace them. The content type includes
 parameters such as `charset`. Missing, empty, repeated or non-text
 Content-Type headers yield `None`.
 
-For example, a PDF importer can check the declared type before staging the
+A received `Attachment` can construct the query from its source message ID.
+Images select the image route. Files, audio and video select the file route.
+A sticker has no documented download type and returns `None`.
+For small attachments, call `collect_limited` **before** reading any chunks.
+The limit applies to the declared length and to the bytes actually received.
+The result includes the bytes and initial metadata only after successful EOF.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::id::MessageId;
+use larksuite_oapi_sdk_rs::service::im::{Attachment, DownloadedAttachment};
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+
+async fn read_small(client: &LarkClient, option: &RequestOption,
+    source: &MessageId, attachment: &Attachment)
+    -> Result<Option<DownloadedAttachment>, LarkError>
+{
+    let Some(query) = attachment.download(source) else { return Ok(None) };
+    let stream = client.im().message_resource
+        .get_complete_stream_by_query(&query, option).await?;
+    stream.collect_limited(1024 * 1024).await.map(Some)
+}
+```
+
+A PDF importer can check the declared type before staging the
 file. It should still validate the contents before publishing the file.
 Here the download can resume once even on a client with `max_attempts(1)`.
 
 ```rust,no_run
-use std::io::Write;
+use tokio::io::AsyncWriteExt;
 use larksuite_oapi_sdk_rs::service::im::{CompleteDownloadOptions, GetMessageResourceDownloadQuery};
 use larksuite_oapi_sdk_rs::{LarkClient, RequestOption};
 
-# async fn save(client: &LarkClient, option: &RequestOption, mut staging: std::fs::File) -> Result<(), Box<dyn std::error::Error>> {
+# async fn save(client: &LarkClient, option: &RequestOption, mut staging: tokio::fs::File) -> Result<(), Box<dyn std::error::Error>> {
 let message = "om_message".parse()?;
 let file = "file_key".parse()?;
 let query = GetMessageResourceDownloadQuery::file(&message, &file);
@@ -124,9 +201,9 @@ if !media_type.eq_ignore_ascii_case("application/pdf") {
     return Err("expected a PDF attachment".into());
 }
 while let Some(chunk) = stream.next_chunk().await? {
-    staging.write_all(&chunk)?;
+    staging.write_all(&chunk).await?;
 }
-staging.flush()?;
+staging.flush().await?;
 # Ok(())
 # }
 ```

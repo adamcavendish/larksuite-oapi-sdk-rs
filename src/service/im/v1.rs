@@ -17,7 +17,7 @@ use crate::id::{
     ReceivedId, ThreadId,
 };
 pub use crate::id::{SyncToChatInfo, UserIdentity};
-use crate::req::{FormDataField, FormDataValue, RequestOption};
+use crate::req::{FormDataBuilder, RequestOption};
 use crate::service::common::{
     DownloadResp, DownloadStreamResp, EmptyResp, PageIteratorState, RestRequest,
     impl_page_iterator_controls, validate_path_id, validate_user_json,
@@ -32,13 +32,15 @@ mod feed_groups;
 mod flags;
 mod identities;
 mod join_requests;
+mod media;
 mod message_search;
 mod reaction_batch;
 pub use attachment::Attachment;
 pub use batch::*;
 pub use chat_preferences::*;
 pub use complete_download::{
-    CompleteDownloadOptions, CompleteMessageResourceStream, MessageResourceDownloadFailure,
+    CompleteDownloadOptions, CompleteMessageResourceStream, DownloadedAttachment,
+    MessageResourceDownloadFailure,
 };
 pub use discovery::*;
 pub use feed_groups::*;
@@ -46,6 +48,7 @@ pub use flags::*;
 pub(crate) use identities::user_id_type;
 pub use identities::{ActorId, Recipient, UserIdType, UserIds};
 pub use join_requests::*;
+pub use media::{MediaDuration, MediaUpload, UploadFileType, UploadSource};
 pub use message_search::*;
 pub use reaction_batch::*;
 
@@ -2713,30 +2716,37 @@ impl<'a> FileResource<'a> {
         data: Vec<u8>,
         option: &RequestOption,
     ) -> Result<CreateFileResp, LarkError> {
-        let mut fields = vec![
-            FormDataField {
-                name: "file_type".into(),
-                value: FormDataValue::Text(file_type.to_string()),
-            },
-            FormDataField {
-                name: "file_name".into(),
-                value: FormDataValue::Text(file_name.to_string()),
-            },
-            FormDataField {
-                name: "file".into(),
-                value: FormDataValue::File {
-                    filename: file_name.to_string(),
-                    data,
-                    content_type: None,
-                },
-            },
-        ];
-        if let Some(d) = duration {
-            fields.push(FormDataField {
-                name: "duration".into(),
-                value: FormDataValue::Text(d.to_string()),
-            });
+        Self::submit_upload(
+            self.upload_request(option),
+            file_type,
+            file_name,
+            duration,
+            data,
+        )
+        .await
+    }
+
+    async fn submit_upload(
+        request: RestRequest<'_>,
+        file_type: &str,
+        file_name: &str,
+        duration: Option<i64>,
+        data: Vec<u8>,
+    ) -> Result<CreateFileResp, LarkError> {
+        let mut form = FormDataBuilder::new()
+            .field("file_type", file_type)
+            .field("file_name", file_name)
+            .file("file", file_name, data, None::<String>);
+        if let Some(duration) = duration {
+            form = form.field("duration", duration.to_string());
         }
+        request
+            .form_body(form.build())
+            .send_response::<CreateFileRespData, CreateFileResp>()
+            .await
+    }
+
+    fn upload_request<'r>(&'r self, option: &'r RequestOption) -> RestRequest<'r> {
         RestRequest::new(
             self.config,
             http::Method::POST,
@@ -2745,9 +2755,7 @@ impl<'a> FileResource<'a> {
             option,
         )
         .without_replay()
-        .form_body(fields)
-        .send_response::<CreateFileRespData, CreateFileResp>()
-        .await
+        .file_upload()
     }
 
     /// Pass a raw file key. The SDK encodes it as a single path segment,
@@ -2783,20 +2791,25 @@ impl<'a> ImageResource<'a> {
         data: Vec<u8>,
         option: &RequestOption,
     ) -> Result<CreateImageResp, LarkError> {
-        let fields = vec![
-            FormDataField {
-                name: "image_type".into(),
-                value: FormDataValue::Text(image_type.to_string()),
-            },
-            FormDataField {
-                name: "image".into(),
-                value: FormDataValue::File {
-                    filename: "image".to_string(),
-                    data,
-                    content_type: None,
-                },
-            },
-        ];
+        Self::submit_upload(self.upload_request(option), image_type, data).await
+    }
+
+    async fn submit_upload(
+        request: RestRequest<'_>,
+        image_type: &str,
+        data: Vec<u8>,
+    ) -> Result<CreateImageResp, LarkError> {
+        let fields = FormDataBuilder::new()
+            .field("image_type", image_type)
+            .file("image", "image", data, None::<String>)
+            .build();
+        request
+            .form_body(fields)
+            .send_response::<CreateImageRespData, CreateImageResp>()
+            .await
+    }
+
+    fn upload_request<'r>(&'r self, option: &'r RequestOption) -> RestRequest<'r> {
         RestRequest::new(
             self.config,
             http::Method::POST,
@@ -2805,9 +2818,7 @@ impl<'a> ImageResource<'a> {
             option,
         )
         .without_replay()
-        .form_body(fields)
-        .send_response::<CreateImageRespData, CreateImageResp>()
-        .await
+        .file_upload()
     }
 
     /// Pass a raw image key. The SDK encodes it as a single path segment,

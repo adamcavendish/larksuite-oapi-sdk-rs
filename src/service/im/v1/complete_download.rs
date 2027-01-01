@@ -48,6 +48,15 @@ pub enum MessageResourceDownloadFailure {
     /// Too many responses were needed for the advertised size.
     #[error("too many partial responses")]
     ResponseLimit,
+    /// The declared or accumulated length exceeded the collection limit.
+    #[error("attachment exceeds the {max_bytes}-byte limit")]
+    ByteLimit {
+        /// Maximum complete attachment size selected by the caller.
+        max_bytes: usize,
+    },
+    /// The process could not allocate space for another chunk.
+    #[error("could not allocate the attachment buffer")]
+    AllocationFailed,
 }
 
 fn failure(response: &ApiResp, reason: Failure) -> LarkError {
@@ -114,6 +123,24 @@ impl CompleteDownloadOptions {
         self
     }
 }
+
+/// A complete message attachment read through verified EOF. The name and
+/// media type are untrusted hints. An application should choose a safe output
+/// path independently.
+#[derive(Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct DownloadedAttachment {
+    /// First accepted response's file name, when supplied.
+    pub file_name: Option<String>,
+    /// First accepted response's unique, nonempty Content-Type, if available.
+    pub content_type: Option<String>,
+    /// Declared length of the entire attachment, when known.
+    pub content_length: Option<u64>,
+    /// Bytes received in order across all accepted responses.
+    pub data: Vec<u8>,
+}
+
+redacted_debug!(DownloadedAttachment);
 
 /// A pull-based, validated IM attachment download. Read to successful EOF
 /// before publishing the file. Drop the stream to cancel outstanding work.
@@ -225,6 +252,57 @@ impl CompleteMessageResourceStream<'_> {
     /// Size in bytes of the entire attachment, if known.
     pub fn content_length(&self) -> Option<u64> {
         self.total
+    }
+
+    /// Buffer a fresh stream within a byte limit, returning bytes only at
+    /// verified EOF. A known total exceeding the limit fails before the first
+    /// body read. An unknown length is checked as each chunk arrives.
+    ///
+    /// Call this before `next_chunk`. A stream already consumed, partially
+    /// read or terminated by an error cannot provide a complete buffer.
+    pub async fn collect_limited(
+        mut self,
+        max_bytes: usize,
+    ) -> Result<DownloadedAttachment, LarkError> {
+        let first = self
+            .part
+            .as_ref()
+            .filter(|_| self.delivered == 0 && !self.finished)
+            .ok_or_else(|| {
+                LarkError::invalid("stream", "collection requires an unread attachment")
+            })?;
+        let status = first.response.api_resp.status_code;
+        let log_id = first.response.api_resp.diagnostic_id().map(str::to_owned);
+        let failure = |reason| LarkError::MessageResourceDownload {
+            reason,
+            status,
+            log_id: log_id.clone(),
+        };
+        if self
+            .content_length()
+            .is_some_and(|size| size > max_bytes as u64)
+        {
+            return Err(failure(Failure::ByteLimit { max_bytes }));
+        }
+        let mut data = Vec::new();
+        while let Some(chunk) = self.next_chunk().await? {
+            if data
+                .len()
+                .checked_add(chunk.len())
+                .is_none_or(|size| size > max_bytes)
+            {
+                return Err(failure(Failure::ByteLimit { max_bytes }));
+            }
+            data.try_reserve(chunk.len())
+                .map_err(|_| failure(Failure::AllocationFailed))?;
+            data.extend_from_slice(&chunk);
+        }
+        Ok(DownloadedAttachment {
+            file_name: self.file_name.take(),
+            content_type: self.content_type().map(str::to_owned),
+            content_length: self.content_length(),
+            data,
+        })
     }
 
     fn range_end(&self) -> u64 {
@@ -432,6 +510,9 @@ mod tests {
             Failure::LengthMismatch,
             Failure::Interrupted,
             Failure::ResponseLimit,
+            Failure::ByteLimit { max_bytes: 1 },
+            Failure::ByteLimit { max_bytes: 2 },
+            Failure::AllocationFailed,
         ];
         for (index, reason) in reasons.iter().enumerate() {
             let error = LarkError::MessageResourceDownload {

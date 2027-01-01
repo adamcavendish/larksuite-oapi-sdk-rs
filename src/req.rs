@@ -56,7 +56,9 @@ pub enum FormDataValue {
     Text(String),
     File {
         filename: String,
-        data: Vec<u8>,
+        /// Shared binary content. Use `data.into()` when constructing
+        /// a file field directly. Cloning the field reuses the allocation.
+        data: bytes::Bytes,
         content_type: Option<String>,
     },
 }
@@ -153,7 +155,7 @@ impl FormDataBuilder {
             name: name.into(),
             value: FormDataValue::File {
                 filename: filename.into(),
-                data,
+                data: data.into(),
                 content_type: content_type.map(|s| s.into()),
             },
         });

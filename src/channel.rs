@@ -1,7 +1,6 @@
 #[cfg(feature = "channel")]
 mod builder;
 mod composition;
-mod duration;
 #[cfg(feature = "channel")]
 mod handler;
 #[cfg(feature = "channel")]
@@ -13,7 +12,6 @@ mod normalize;
 mod policy;
 #[cfg(feature = "channel")]
 mod runtime;
-mod safety;
 #[cfg(feature = "channel")]
 mod state;
 mod stream;
@@ -23,7 +21,7 @@ mod util;
 
 pub use messaging::ChannelMessaging;
 pub use stream::{StreamUpdate, split_markdown, split_text, text_content};
-pub use types::{ChannelMention, MediaKind, SendInput, SendResult, UploadInput};
+pub use types::{ChannelMention, SendInput, SendResult};
 
 #[cfg(feature = "channel")]
 pub use builder::ChannelBuilder;

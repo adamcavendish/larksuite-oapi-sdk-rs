@@ -254,6 +254,11 @@ impl<'a> RestRequest<'a> {
         }
     }
 
+    /// Check local options before reading a potentially remote upload source.
+    pub(crate) fn validate_options(&self) -> Result<(), LarkError> {
+        transport::validate_options(self.config, &self.api_req, self.option, self.policy)
+    }
+
     /// Send the resource request once, without retries or redirects.
     pub(crate) fn without_replay(mut self) -> Self {
         self.policy.replay = ReplayPolicy::Never;

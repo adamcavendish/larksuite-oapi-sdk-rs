@@ -1,8 +1,8 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 #[cfg(feature = "channel")]
-use std::time::Instant;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::card::v1::{Card, CardDocument, Config, Header};
 #[cfg(feature = "channel")]
@@ -858,171 +858,6 @@ async fn channel_send_direct_image_and_file_keys() {
 }
 
 #[tokio::test]
-async fn channel_send_image_path_uploads_then_sends_image_key() {
-    let (addr, _handle, requests) = mock_json_server_with_requests(vec![
-        r#"{"code":0,"msg":"ok","data":{"image_key":"img_uploaded"}}"#,
-        r#"{"code":0,"msg":"ok","data":{"message_id":"om_image","chat_id":"oc_group"}}"#,
-    ])
-    .await;
-    let client = client_for(addr);
-    let messaging = client.channel_messaging();
-    let path = std::env::temp_dir().join(format!("lark-channel-{}.png", now_ms()));
-    std::fs::write(&path, b"image-bytes").unwrap();
-
-    let result = messaging
-        .send(
-            &SendInput {
-                recipient: Some(Recipient::Chat("oc_group".parse().unwrap())),
-                image_path: Some(path.to_string_lossy().to_string()),
-                ..Default::default()
-            },
-            &tenant_option(),
-        )
-        .await
-        .unwrap();
-    std::fs::remove_file(&path).unwrap();
-
-    assert_eq!(result.message_id.as_str(), "om_image");
-    let request_dump = requests.lock().unwrap().join("\n---\n");
-    assert!(request_dump.contains("POST /open-apis/im/v1/images"));
-    assert!(request_dump.contains("POST /open-apis/im/v1/messages?receive_id_type=chat_id"));
-    assert!(request_dump.contains(r#""msg_type":"image""#));
-    assert!(request_dump.contains(r#"\"image_key\":\"img_uploaded\""#));
-}
-
-#[tokio::test]
-async fn channel_send_file_path_uploads_then_sends_file_key() {
-    let (addr, _handle, requests) = mock_json_server_with_requests(vec![
-        r#"{"code":0,"msg":"ok","data":{"file_key":"file_uploaded"}}"#,
-        r#"{"code":0,"msg":"ok","data":{"message_id":"om_file","chat_id":"oc_group"}}"#,
-    ])
-    .await;
-    let client = client_for(addr);
-    let messaging = client.channel_messaging();
-    let path = std::env::temp_dir().join(format!("lark-channel-{}.txt", now_ms()));
-    std::fs::write(&path, b"file-bytes").unwrap();
-
-    let result = messaging
-        .send(
-            &SendInput {
-                recipient: Some(Recipient::Chat("oc_group".parse().unwrap())),
-                file_path: Some(path.to_string_lossy().to_string()),
-                ..Default::default()
-            },
-            &tenant_option(),
-        )
-        .await
-        .unwrap();
-    std::fs::remove_file(&path).unwrap();
-
-    assert_eq!(result.message_id.as_str(), "om_file");
-    let request_dump = requests.lock().unwrap().join("\n---\n");
-    assert!(request_dump.contains("POST /open-apis/im/v1/files"));
-    assert!(request_dump.contains("POST /open-apis/im/v1/messages?receive_id_type=chat_id"));
-    assert!(request_dump.contains(r#""msg_type":"file""#));
-    assert!(request_dump.contains(r#"\"file_key\":\"file_uploaded\""#));
-}
-
-#[tokio::test]
-async fn channel_send_audio_source_bytes_infers_duration() {
-    let (addr, _handle, requests) = mock_json_server_with_requests(vec![
-        r#"{"code":0,"msg":"ok","data":{"file_key":"audio_uploaded"}}"#,
-        r#"{"code":0,"msg":"ok","data":{"message_id":"om_audio","chat_id":"oc_group"}}"#,
-    ])
-    .await;
-    let client = client_for(addr);
-    let messaging = client.channel_messaging();
-
-    let result = messaging
-        .send(
-            &SendInput {
-                recipient: Some(Recipient::Chat("oc_group".parse().unwrap())),
-                media: Some(UploadInput {
-                    kind: Some(MediaKind::Audio),
-                    source_bytes: Some(ogg_duration_bytes(48_000)),
-                    file_name: Some("voice.opus".into()),
-                    ..Default::default()
-                }),
-                ..Default::default()
-            },
-            &tenant_option(),
-        )
-        .await
-        .unwrap();
-
-    assert_eq!(result.message_id.as_str(), "om_audio");
-    let request_dump = requests.lock().unwrap().join("\n---\n");
-    assert!(request_dump.contains("POST /open-apis/im/v1/files"));
-    assert!(request_dump.contains(r#"name="duration""#));
-    assert!(request_dump.contains("\r\n\r\n1000\r\n"));
-    assert!(request_dump.contains(r#""msg_type":"audio""#));
-    assert!(request_dump.contains(r#"\"file_key\":\"audio_uploaded\""#));
-}
-
-#[tokio::test]
-async fn channel_send_audio_zero_duration_infers_duration() {
-    let (addr, _handle, requests) = mock_json_server_with_requests(vec![
-        r#"{"code":0,"msg":"ok","data":{"file_key":"audio_uploaded"}}"#,
-        r#"{"code":0,"msg":"ok","data":{"message_id":"om_audio","chat_id":"oc_group"}}"#,
-    ])
-    .await;
-    let client = client_for(addr);
-    let messaging = client.channel_messaging();
-
-    let result = messaging
-        .send(
-            &SendInput {
-                recipient: Some(Recipient::Chat("oc_group".parse().unwrap())),
-                media: Some(UploadInput {
-                    kind: Some(MediaKind::Audio),
-                    source_bytes: Some(ogg_duration_bytes(48_000)),
-                    file_name: Some("voice.opus".into()),
-                    duration: Some(0),
-                    ..Default::default()
-                }),
-                ..Default::default()
-            },
-            &tenant_option(),
-        )
-        .await
-        .unwrap();
-
-    assert_eq!(result.message_id.as_str(), "om_audio");
-    let request_dump = requests.lock().unwrap().join("\n---\n");
-    assert!(request_dump.contains(r#"name="duration""#));
-    assert!(request_dump.contains("\r\n\r\n1000\r\n"));
-}
-
-#[tokio::test]
-async fn channel_send_source_url_to_private_host_is_rejected() {
-    let (addr, _handle, requests) = mock_json_server_with_requests(vec![
-        r#"{"code":0,"msg":"ok","data":{"file_key":"unused"}}"#,
-    ])
-    .await;
-    let client = client_for(addr);
-    let messaging = client.channel_messaging();
-
-    let err = messaging
-        .send(
-            &SendInput {
-                recipient: Some(Recipient::Chat("oc_group".parse().unwrap())),
-                media: Some(UploadInput {
-                    kind: Some(MediaKind::File),
-                    source_url: Some(format!("http://{addr}/file.bin")),
-                    ..Default::default()
-                }),
-                ..Default::default()
-            },
-            &tenant_option(),
-        )
-        .await
-        .unwrap_err();
-
-    assert!(err.to_string().contains("blocked address"));
-    assert!(requests.lock().unwrap().is_empty());
-}
-
-#[tokio::test]
 async fn channel_send_empty_input_is_rejected_without_request() {
     let (addr, _handle, requests) = mock_json_server_with_requests(vec![
         r#"{"code":0,"msg":"ok","data":{"message_id":"unused"}}"#,
@@ -1662,18 +1497,12 @@ async fn channel_registration_preserves_existing_card_action_handler() {
     assert!(!*channel_called.lock().unwrap());
 }
 
+#[cfg(feature = "channel")]
 fn now_ms() -> u128 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("system time")
         .as_millis()
-}
-
-fn ogg_duration_bytes(granule: i64) -> Vec<u8> {
-    let mut data = vec![0u8; 64];
-    data[10..14].copy_from_slice(b"OggS");
-    data[16..24].copy_from_slice(&granule.to_le_bytes());
-    data
 }
 
 #[cfg(feature = "channel")]

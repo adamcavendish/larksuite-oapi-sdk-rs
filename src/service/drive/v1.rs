@@ -926,7 +926,7 @@ mod multipart_form {
             name: name.to_string(),
             value: FormDataValue::File {
                 filename: filename.to_string(),
-                data,
+                data: data.into(),
                 content_type: None,
             },
         }

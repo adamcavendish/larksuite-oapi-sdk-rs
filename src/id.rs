@@ -253,7 +253,6 @@ impl<T> ReceivedId<T> {
         }
     }
 
-    #[cfg(feature = "messaging")]
     pub(crate) fn into_response_field(
         self,
         response: &crate::resp::ApiResp,
