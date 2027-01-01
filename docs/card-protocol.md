@@ -165,13 +165,20 @@ Creation returns a CardKit entity ID, not an IM message. Send it through an IM
 separate `{"type":"card","data":{"card_id":"..."}}` content envelope.
 Do not reuse the CardKit `card_json` REST envelope for this step.
 
-Each CardKit update carries a caller-provided idempotency key and a positive
-sequence. One `CardKitUpdateSession` owns the sequence across document and
-content, settings, element, and batch updates, advancing it only after a
-successful request; a failed update can therefore be retried with the same
-sequence and key. Content updates intentionally send the complete current
-value: Lark renders a prefix extension as a typewriter update and otherwise
-replaces the element content.
+An entity supports one IM delivery and expires 14 days after creation.
+Use a distinct IM delivery UUID. The `messaging` feature adds a serializable
+`CardDelivery` and a buffer for the latest unsent text. Each content request
+carries the full current value. Lark renders a prefix extension incrementally.
+A separate settings update sets `streaming_mode` to `false` after the final
+content is confirmed.
+
+Each mutation carries a positive, increasing sequence. REST callers may omit
+the CardKit UUID. A `CardKitUpdateSession` requires it, holds one exact pending
+request and advances only on confirmation. A batch consumes one sequence.
+Each CardKit submission makes at most one resource attempt. A timeout or
+cancellation requires reconciliation or an explicit replay of the original
+operation. The platform does not document a mutation deduplication window.
+See [recovery and migration](cards.md#recover-an-ordered-cardkit-update).
 
 The typed mutation surface retains Card JSON 2.0 settings and full elements,
 validates partial-element and insertion constraints, and encodes the nested

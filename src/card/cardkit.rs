@@ -5,7 +5,19 @@
 //! stringly-typed `card_json` envelope for a Card JSON 2.0 document and owns
 //! sequence progression for text-content streaming updates.
 
-use serde::Serialize;
+#[cfg(feature = "messaging")]
+mod delivery;
+mod session;
+#[cfg(feature = "messaging")]
+mod stream;
+
+#[cfg(feature = "messaging")]
+pub use delivery::{CardDelivery, CardMessageReceipt, DeliveryStatus};
+pub use session::{CardKitUpdateSession, PendingUpdate, UpdateConfirmation};
+#[cfg(feature = "messaging")]
+pub use stream::{CardContentStream, StreamStatus};
+
+use serde::{Deserialize, Serialize};
 
 pub use super::template::TemplateVariables;
 use super::{SendReadyCard, template::TemplateMessage, v2};
@@ -15,12 +27,8 @@ use crate::error::LarkError;
 use crate::id::{CardId, ElementId, InstanceId, TemplateId};
 use crate::req::RequestOption;
 use crate::service::cardkit::v1::{
-    BatchUpdateCardReqBody, BatchUpdateCardResp, ContentCardElementReqBody, ContentCardElementResp,
-    CreateCardElementReqBody, CreateCardElementResp, CreateCardInstanceReqBody,
-    CreateCardInstanceResp, CreateCardReqBody, CreateCardResp, DeleteCardElementReqBody,
-    DeleteCardElementResp, PatchCardElementReqBody, PatchCardElementResp, SettingsCardReqBody,
-    SettingsCardResp, UpdateCardElementReqBody, UpdateCardElementResp, UpdateCardInstanceReqBody,
-    UpdateCardReqBody, UpdateCardResp,
+    CreateCardInstanceReqBody, CreateCardInstanceResp, CreateCardReqBody, CreateCardResp,
+    UpdateCardInstanceReqBody, UpdateCardReqBody,
 };
 use crate::service::common::EmptyResp;
 
@@ -77,8 +85,8 @@ impl CardDocument {
                 r#type: Some("card_json".to_string()),
                 data: Some(encode_data(&self.document, 1_000_000)?),
             }),
-            uuid: Some(metadata.idempotency_key.as_str().to_string()),
-            sequence: Some(metadata.sequence.get()),
+            uuid: Some(metadata.idempotency_key.clone()),
+            sequence: metadata.sequence,
         })
     }
 }
@@ -92,12 +100,7 @@ fn create_request(kind: &str, data: &impl Serialize) -> Result<CreateCardReqBody
 
 fn encode_data(value: &impl Serialize, max_chars: usize) -> Result<String, LarkError> {
     let data = serde_json::to_string(value).map_err(LarkError::json_encode)?;
-    if data.len() > max_chars && data.chars().count() > max_chars {
-        return Err(LarkError::out_of_range(
-            "data",
-            "encoded card data exceeds the operation limit",
-        ));
-    }
+    crate::service::cardkit::v1::validate_length("data", &data, max_chars)?;
     Ok(data)
 }
 
@@ -148,20 +151,34 @@ impl CardEntityMessage {
 }
 
 /// An idempotency key supplied with one CardKit mutation.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String")]
 pub struct IdempotencyKey(String);
 
+redacted_debug!(IdempotencyKey);
+
+impl TryFrom<String> for IdempotencyKey {
+    type Error = LarkError;
+
+    fn try_from(key: String) -> Result<Self, LarkError> {
+        Self::new(key)
+    }
+}
+
 impl IdempotencyKey {
-    /// Create a non-empty CardKit idempotency key.
+    /// Create a nonblank CardKit idempotency key of up to 64 characters.
     ///
     /// Lark documents UUIDs for this field. The SDK preserves the caller's key
     /// verbatim so applications can use their existing idempotency-key format.
     pub fn new(value: impl Into<String>) -> Result<Self, LarkError> {
         let value = value.into();
-        if value.is_empty() {
-            return Err(LarkError::missing(
-                "idempotency_key",
-                "CardKit idempotency key must not be empty",
+        if value.trim().is_empty()
+            || value.chars().any(char::is_control)
+            || value.chars().count() > 64
+        {
+            return Err(LarkError::invalid(
+                "uuid",
+                "expected a nonblank CardKit key of up to 64 characters without control characters",
             ));
         }
         Ok(Self(value))
@@ -174,8 +191,17 @@ impl IdempotencyKey {
 }
 
 /// A positive, CardKit update sequence number.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "i32")]
 pub struct UpdateSequence(i32);
+
+impl TryFrom<i32> for UpdateSequence {
+    type Error = LarkError;
+
+    fn try_from(value: i32) -> Result<Self, LarkError> {
+        Self::new(value)
+    }
+}
 
 impl UpdateSequence {
     /// The first valid update sequence number.
@@ -202,8 +228,9 @@ impl UpdateSequence {
     }
 }
 
-/// Idempotency and ordering metadata for one CardKit full-card update.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Idempotency and ordering metadata for one CardKit update.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CardUpdateMetadata {
     /// Unique caller-supplied idempotency key for this update.
     pub idempotency_key: IdempotencyKey,
@@ -678,277 +705,6 @@ impl<'a> CardKitCards<'a> {
             .card_instance
             .update(instance_id, &request, option)
             .await
-    }
-
-    /// Start ordered CardKit mutations for one card entity.
-    pub fn update_session(&self, card_id: CardId) -> CardKitUpdateSession<'a> {
-        CardKitUpdateSession::new(self.client, card_id, UpdateSequence::FIRST)
-    }
-
-    /// Resume ordered CardKit mutations at a caller-supplied next sequence number.
-    pub fn resume_update_session(
-        &self,
-        card_id: CardId,
-        next_sequence: UpdateSequence,
-    ) -> CardKitUpdateSession<'a> {
-        CardKitUpdateSession::new(self.client, card_id, next_sequence)
-    }
-}
-
-/// Stateful ordered CardKit mutations for one card entity.
-///
-/// Both full-document and content updates advance the same sequence only after
-/// their request succeeds. Use one session for all updates to one card; resume
-/// it with the next known sequence after a process restart or external update.
-pub struct CardKitUpdateSession<'a> {
-    client: &'a LarkClient,
-    card_id: CardId,
-    next_sequence: Option<UpdateSequence>,
-}
-
-impl<'a> CardKitUpdateSession<'a> {
-    fn new(client: &'a LarkClient, card_id: CardId, next_sequence: UpdateSequence) -> Self {
-        Self {
-            client,
-            card_id,
-            next_sequence: Some(next_sequence),
-        }
-    }
-
-    /// Return the sequence that the next successful update will use.
-    pub fn next_sequence(&self) -> Option<UpdateSequence> {
-        self.next_sequence
-    }
-
-    /// Fully replace this card with a validated Card JSON 2.0 document.
-    pub async fn replace_document(
-        &mut self,
-        document: &CardDocument,
-        idempotency_key: &IdempotencyKey,
-        option: &RequestOption,
-    ) -> Result<UpdateCardResp, LarkError> {
-        let sequence = self.current_sequence()?;
-        let metadata = CardUpdateMetadata::new(idempotency_key.clone(), sequence);
-        let request = document.update_request(&metadata)?;
-        let response = self
-            .client
-            .cardkit()
-            .card
-            .update(&self.card_id, &request, option)
-            .await?;
-        self.advance_sequence(sequence);
-        Ok(response)
-    }
-
-    /// Update the Card JSON 2.0 settings fields supported by CardKit.
-    pub async fn update_settings(
-        &mut self,
-        settings: &CardSettings,
-        idempotency_key: &IdempotencyKey,
-        option: &RequestOption,
-    ) -> Result<SettingsCardResp, LarkError> {
-        let sequence = self.current_sequence()?;
-        let request = SettingsCardReqBody {
-            settings: Some(settings.encoded_data()?),
-            uuid: Some(idempotency_key.as_str().to_string()),
-            sequence: Some(sequence.get()),
-        };
-        let response = self
-            .client
-            .cardkit()
-            .card
-            .settings(&self.card_id, &request, option)
-            .await?;
-        self.advance_sequence(sequence);
-        Ok(response)
-    }
-
-    /// Insert typed Card JSON 2.0 elements at the requested position.
-    pub async fn insert_elements(
-        &mut self,
-        insertion: &ElementInsertion,
-        idempotency_key: &IdempotencyKey,
-        option: &RequestOption,
-    ) -> Result<CreateCardElementResp, LarkError> {
-        let sequence = self.current_sequence()?;
-        let request = CreateCardElementReqBody {
-            r#type: Some(insertion.position.wire_value().to_string()),
-            target_element_id: insertion.target_element_id.clone(),
-            uuid: Some(idempotency_key.as_str().to_string()),
-            sequence: Some(sequence.get()),
-            elements: Some(insertion.encoded_elements()?),
-        };
-        let response = self
-            .client
-            .cardkit()
-            .card_element
-            .create(&self.card_id, &request, option)
-            .await?;
-        self.advance_sequence(sequence);
-        Ok(response)
-    }
-
-    /// Replace one element with a typed Card JSON 2.0 element.
-    pub async fn replace_element(
-        &mut self,
-        element_id: &ElementId,
-        element: &CardElement,
-        idempotency_key: &IdempotencyKey,
-        option: &RequestOption,
-    ) -> Result<UpdateCardElementResp, LarkError> {
-        let sequence = self.current_sequence()?;
-        let request = UpdateCardElementReqBody {
-            uuid: Some(idempotency_key.as_str().to_string()),
-            element: Some(element.encoded_data()?),
-            sequence: Some(sequence.get()),
-        };
-        let response = self
-            .client
-            .cardkit()
-            .card_element
-            .update(&self.card_id, element_id, &request, option)
-            .await?;
-        self.advance_sequence(sequence);
-        Ok(response)
-    }
-
-    /// Patch one element without changing its Card JSON tag.
-    pub async fn patch_element(
-        &mut self,
-        element_id: &ElementId,
-        patch: &PartialCardElement,
-        idempotency_key: &IdempotencyKey,
-        option: &RequestOption,
-    ) -> Result<PatchCardElementResp, LarkError> {
-        let sequence = self.current_sequence()?;
-        let request = PatchCardElementReqBody {
-            partial_element: Some(patch.encoded_data()?),
-            uuid: Some(idempotency_key.as_str().to_string()),
-            sequence: Some(sequence.get()),
-        };
-        let response = self
-            .client
-            .cardkit()
-            .card_element
-            .patch(&self.card_id, element_id, &request, option)
-            .await?;
-        self.advance_sequence(sequence);
-        Ok(response)
-    }
-
-    /// Delete one element as an ordered CardKit mutation.
-    pub async fn delete_element(
-        &mut self,
-        element_id: &ElementId,
-        idempotency_key: &IdempotencyKey,
-        option: &RequestOption,
-    ) -> Result<DeleteCardElementResp, LarkError> {
-        let sequence = self.current_sequence()?;
-        let request = DeleteCardElementReqBody {
-            uuid: Some(idempotency_key.as_str().to_string()),
-            sequence: Some(sequence.get()),
-        };
-        let response = self
-            .client
-            .cardkit()
-            .card_element
-            .delete_with_body(&self.card_id, element_id, &request, option)
-            .await?;
-        self.advance_sequence(sequence);
-        Ok(response)
-    }
-
-    /// Apply typed settings and element actions atomically at one sequence number.
-    pub async fn batch_update(
-        &mut self,
-        actions: impl IntoIterator<Item = CardBatchAction>,
-        idempotency_key: &IdempotencyKey,
-        option: &RequestOption,
-    ) -> Result<BatchUpdateCardResp, LarkError> {
-        let actions: Vec<_> = actions.into_iter().collect();
-        if actions.is_empty() {
-            return Err(LarkError::missing(
-                "actions",
-                "CardKit batch update requires an action",
-            ));
-        }
-        let sequence = self.current_sequence()?;
-        let actions: Result<Vec<_>, _> =
-            actions.iter().map(CardBatchAction::encoded_data).collect();
-        let request = BatchUpdateCardReqBody {
-            uuid: Some(idempotency_key.as_str().to_string()),
-            sequence: Some(sequence.get()),
-            actions: Some(serde_json::to_string(&actions?).map_err(LarkError::json_encode)?),
-        };
-        let response = self
-            .client
-            .cardkit()
-            .card
-            .batch_update(&self.card_id, &request, option)
-            .await?;
-        self.advance_sequence(sequence);
-        Ok(response)
-    }
-
-    /// Start ordered full-content updates for one CardKit text or Markdown element.
-    pub fn content_stream(&mut self, element_id: ElementId) -> CardContentStream<'_, 'a> {
-        CardContentStream::new(self, element_id)
-    }
-
-    fn current_sequence(&self) -> Result<UpdateSequence, LarkError> {
-        self.next_sequence
-            .ok_or_else(|| LarkError::out_of_range("sequence", "CardKit sequence is exhausted"))
-    }
-
-    fn advance_sequence(&mut self, sequence: UpdateSequence) {
-        self.next_sequence = sequence.next();
-    }
-}
-
-/// Ordered full-content updates borrowed from one [`CardKitUpdateSession`].
-pub struct CardContentStream<'session, 'client> {
-    session: &'session mut CardKitUpdateSession<'client>,
-    element_id: ElementId,
-}
-
-impl<'session, 'client> CardContentStream<'session, 'client> {
-    fn new(session: &'session mut CardKitUpdateSession<'client>, element_id: ElementId) -> Self {
-        Self {
-            session,
-            element_id,
-        }
-    }
-
-    /// Return the sequence that the next successful update will use.
-    pub fn next_sequence(&self) -> Option<UpdateSequence> {
-        self.session.next_sequence()
-    }
-
-    /// Send a complete new text value for the configured element.
-    ///
-    /// If the new content extends the prior content by prefix, Lark renders the
-    /// suffix as a typewriter update; otherwise it replaces the content.
-    pub async fn replace(
-        &mut self,
-        content: impl Into<String>,
-        idempotency_key: &IdempotencyKey,
-        option: &RequestOption,
-    ) -> Result<ContentCardElementResp, LarkError> {
-        let sequence = self.session.current_sequence()?;
-        let request = ContentCardElementReqBody {
-            uuid: Some(idempotency_key.as_str().to_string()),
-            content: Some(content.into()),
-            sequence: Some(sequence.get()),
-        };
-        let response = self
-            .session
-            .client
-            .cardkit()
-            .card_element
-            .content(&self.session.card_id, &self.element_id, &request, option)
-            .await?;
-        self.session.advance_sequence(sequence);
-        Ok(response)
     }
 }
 

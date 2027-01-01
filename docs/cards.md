@@ -386,15 +386,145 @@ let entity = CardEntityMessage::new("card-id".parse().unwrap());
 let _ = CallbackCard::raw(&entity);
 ```
 
+## Recover an ordered CardKit update
+
+Use a tenant access token for the creating application and tenant, with
+`cardkit:card:write`. The [CardKit creation contract](https://open.feishu.cn/document/cardkit-v1/card/create)
+allows one IM delivery per entity and a 14-day lifetime from creation.
+The same application needs permission to send to the recipient. A successful
+create returns a `CardId`. Save it before attempting the IM write. Creation
+has no UUID, so an interrupted response requires investigation before another
+create. The SDK cannot tell whether another process already used an ID.
+
+The default build includes creation and all ordered updates. One
+`CardKitUpdateSession` owns the entity, its next sequence and the exact pending
+request. It never borrows an HTTP client across calls. Bind the creating app
+and explicit tenant key before the first checkpoint. An initial submission
+also binds the session, but a pending checkpoint saved without the owner
+cannot be retried. Reconcile such a checkpoint independently.
+
+```rust
+use larksuite_oapi_sdk_rs::card::cardkit::{
+    CardKitUpdateSession, IdempotencyKey, UpdateSequence,
+};
+# use larksuite_oapi_sdk_rs::{LarkClient, RequestOption};
+# let client = LarkClient::builder("app", "secret").build()?;
+# let option = RequestOption::default();
+
+let card_id = "7371713483664506900".parse()?;
+let mut session = CardKitUpdateSession::new(card_id);
+session.bind_owner(&client, &option)?;
+session.prepare_content(
+    &"answer".parse()?,
+    "First complete answer",
+    IdempotencyKey::new("d385215e-95fe-4bfc-89bf-5cffe0bddec5")?,
+)?;
+let bytes = serde_json::to_vec(&session)?;
+let recovered: CardKitUpdateSession = serde_json::from_slice(&bytes)?;
+assert!(recovered.is_unconfirmed());
+let pending = recovered.pending().unwrap();
+assert_eq!(pending.metadata()?.sequence, UpdateSequence::FIRST);
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+1. Assign a new UUID for each logical CardKit write. Persist the whole
+   prepared session atomically, then call `session.submit(&client, &option)`.
+   Persist the resulting session even on error. Stop if persistence fails.
+2. A success advances the sequence once, including for a batch. A first
+   definite rejection or local failure releases that sequence. A timeout,
+   cancellation, interrupted response or restored pending write locks the
+   original operation, target, key and content.
+3. Inspect `pending()` and `is_unconfirmed()`. After independent verification,
+   call `confirm_applied()` or `confirm_not_applied()`. Only use `retry` if
+   resubmitting the identical request is safe. CardKit documents no UUID
+   deduplication window. A rejection on retry leaves the earlier result
+   uncertain. Never rebuild a pending operation with new content.
+4. Keep a single writer across tasks, processes and restarts. Bind storage
+   to the application, tenant and logical job. Protect snapshots against
+   disclosure, tampering and rollback. They contain IDs, keys and potentially
+   private text. Retain the UUID ledger separately. The SDK rejects reuse of
+   the immediately preceding key and never stores credentials.
+
+If the next sequence is independently known and nothing is pending, use
+`CardKitUpdateSession::resume(card_id, next)`. Pass the known creation time
+to `with_creation_time` to enable the local expiration check. Never guess
+a missing value. Sequences run from 1 to `i32::MAX` per entity. After the
+last confirmation `next_sequence()` returns `None` and further preparations
+fail locally. Template instances use `InstanceId` and variable updates
+outside this sequence.
+
+### Upgrading CardKit calls from 0.4
+
+| Earlier call | Replacement |
+| --- | --- |
+| `client.cardkit_cards().update_session(id)` | `CardKitUpdateSession::new(id)` or restore the entire session |
+| A method that submitted its update immediately | `prepare_document`, `prepare_content`, `prepare_settings`, `prepare_insert`, `prepare_element`, `prepare_patch`, `prepare_delete` or `prepare_batch`, then `submit` |
+| A borrowed content stream | `prepare_content` for a single update or `CardContentStream` with `messaging` for buffering |
+| Optional raw integers and strings in REST mutation bodies | Required `UpdateSequence` and optional `IdempotencyKey`. Element deletion takes a required request body. Sessions require a key. |
+
+The REST request and session paths use the same validation and single-attempt
+CardKit writes. Content and encoded settings accept 1–100,000 characters.
+Encoded element, batch and full replacement data accept 1–1,000,000.
+A CardKit mutation UUID accepts 1–64 characters. IM uses a separate key
+of up to 50 characters, with its own
+[attempt policy and one-hour deduplication window](im-chat-and-feed-groups.md#request-policy).
+
+## Deliver and finish a streaming card
+
+Enable `messaging` for `CardDelivery` and `CardContentStream`. Start with
+a validated `v2::CardDocument` that enables `streaming_mode` and gives the
+text or Markdown element an ID. The delivery and subsequent entity updates
+check the creating client's app ID and explicit tenant key. Use the
+creating application's tenant token throughout the flow. User access
+tokens are rejected. The application verifies the owner of any supplied
+token, including after rotation. The
+[live example](../examples/cardkit_stream.rs) uses one private directory and
+saves `state.json` before and after every submission.
+
+| Saved state | Next step |
+| --- | --- |
+| Created | Call `prepare_delivery`, persist it, then `submit`. IM may retry the same keyed request within the configured attempt limit. |
+| Unconfirmed IM delivery | Stop sending. Match the exact sender, tenant, target and card before `confirm_from_history` or `confirm_delivered`. Deleted messages and items inside merged forwards cannot confirm a delivery. A chat destination requires a matching chat ID. Use `confirm_not_delivered` only with independent evidence. A missing message ID or a pending platform result cannot justify fallback. |
+| Confirmed non-delivery | If the reason permits, explicitly select `prepare_ordinary` with a fresh IM UUID, persist and submit. The destination stays fixed. |
+| Ordinary shared card | `patch_ordinary` uses the original message ID. There is no entity or sequence. Use `CardDelivery::ordinary` to retain an existing shared card receipt. |
+| Delivered entity | Use `updates_mut` for ordered CardKit operations. When a text operation is definitively unsupported, explicitly prepare a full document replacement on the same entity. Never resend or use IM PATCH. |
+
+`CardContentStream::push` replaces any unsent snapshot with the latest **full**
+value. The platform renders a prefix extension incrementally. Use `is_due` to
+respect the chosen minimum interval, then `prepare_flush`, persist and `flush`.
+An explicit flush bypasses the interval. The application owns timers, platform
+rate limits and any cross-process coordination. The stream reserves the last
+available sequence for disabling streaming mode. At `i32::MAX` only shutdown
+without a new snapshot is possible.
+
+`prepare_finish` freezes the final snapshot and reserves a separate key for
+turning off streaming. Persist it, then call `finish_step` once per write,
+saving again between the final text and the settings change. `finish` runs
+both steps when an intermediate checkpoint is unnecessary. A confirmed
+shutdown returns the last confirmation again without writing. Stale text
+cannot reopen the stream.
+
+After an interruption, deserialize the latest snapshot as
+`CardContentStream` if it contains `delivery`, or as `CardDelivery` for the
+earlier stages. A restored pending write requires verification. Use
+`confirm_applied` after proving success, or `retry_pending` only when safe.
+To switch to an explicit full replacement, `into_delivery` discards the
+unsent buffer and preserves any pending write. Resolve it before preparing
+the replacement. Local tests exercise request order and recovery. They do
+not verify server deduplication or delivery to a device.
+
 ## Run a live example
 
 The following examples use application credentials and send real requests.
 Set `APP_ID`, `APP_SECRET` and `CHAT_ID` in the environment first.
 
 * [card_send](../examples/card_send.rs) sends a validated 1.0 card.
-* [cardkit_stream](../examples/cardkit_stream.rs) creates a 2.0 entity,
-  sends it once and replaces the complete content of a Markdown element.
-  Keep a single update session per entity. CardKit entities expire after 14 days.
+* [cardkit_stream](../examples/cardkit_stream.rs) creates and delivers a 2.0
+  entity, streams Markdown and turns off streaming mode. Use
+  `cargo run --features messaging --example cardkit_stream` with a new
+  `CARDKIT_CHECKPOINT_DIR` path in a private parent directory. Reusing an
+  existing directory stops before creation. An empty directory after a crash
+  can indicate an unconfirmed create. Investigate before another run.
 * [card_template_send](../examples/card_template_send.rs) sends a published
   template and additionally requires `CARD_TEMPLATE_ID`.
 

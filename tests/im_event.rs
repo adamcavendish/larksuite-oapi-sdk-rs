@@ -614,7 +614,7 @@ fn identifiers_parse_and_serialize_without_changing_wire_values() {
     verify::<AppId>(&value);
     verify::<OpenBotId>(&value);
     verify::<DocumentId>(&value);
-    verify::<CardId>(&value);
+    verify::<CardId>(&"中".repeat(20));
     verify::<ElementId>("private_ID100");
     verify::<TemplateId>(&value);
     verify::<InstanceId>(&value);
@@ -622,6 +622,12 @@ fn identifiers_parse_and_serialize_without_changing_wire_values() {
     verify::<FileKey>(&value);
     verify::<ReactionId>(&value);
     assert_eq!(value.parse::<MessageId>().unwrap().into_string(), value);
+
+    let too_long = "中".repeat(21);
+    let error = too_long.parse::<CardId>().unwrap_err();
+    assert!(!format!("{error} {error:?}").contains(&too_long));
+    assert!(CardId::try_from(too_long.clone()).is_err());
+    assert!(serde_json::from_value::<CardId>(serde_json::json!(too_long)).is_err());
 
     assert!("a".repeat(20).parse::<ElementId>().is_ok());
     for invalid in [

@@ -27,7 +27,7 @@ assert_eq!(id.into_string(), "om_a/b%20中文");
 | User ID format filters | Select `UserIdType` on message, reaction and chat queries. Use `UserIds` for search filters and `UrgentMessageReqBody::new` so each list has one namespace. |
 | Message lookup and reaction batches | Supply owned message IDs to `MgetMessageQuery::new` and borrow them for `MessageReactionQuery::new`. Delete a reaction with its `ReactionId`. |
 | A resource key and a string type | Use `GetMessageResourceDownloadQuery::file` or `::image`. Video, audio and ordinary files use `FileKey`. Covers use `ImageKey`. |
-| CardKit IDs | Borrow the ID with `created.card_id()?`. Use `CardId` and `ElementId` for entity and element mutations. A template and its instance have separate `TemplateId` and `InstanceId` types. |
+| CardKit IDs | Borrow the ID with `created.card_id()?`. Use `CardId` (up to 20 characters) and `ElementId` for [ordered mutations](cards.md#recover-an-ordered-cardkit-update). A template and its instance have separate `TemplateId` and `InstanceId` types. |
 | `docx().document.raw_content` response envelope | Pass a `DocumentId` and receive the plain text directly. Use `raw_content_response_by_query` for access to the response metadata. |
 
 All these types are available with default features. They reject blank
@@ -208,22 +208,26 @@ let _query = GetMessageResourceDownloadQuery::file(&message, &image);
 
 ```rust
 use larksuite_oapi_sdk_rs::id::{CardId, ElementId, MessageId};
-use larksuite_oapi_sdk_rs::service::cardkit::DeleteCardElementQuery;
+use larksuite_oapi_sdk_rs::card::cardkit::UpdateSequence;
+use larksuite_oapi_sdk_rs::service::cardkit::{DeleteCardElementQuery, DeleteCardElementReqBody};
 
 let message: MessageId = "om_first".parse().unwrap();
 let card: CardId = "card".parse().unwrap();
 let element: ElementId = "status".parse().unwrap();
-let _query = DeleteCardElementQuery::new(&card, &element);
+let body = DeleteCardElementReqBody { sequence: UpdateSequence::FIRST, uuid: None };
+let _query = DeleteCardElementQuery::new(&card, &element, &body);
 ```
 
 ```compile_fail,E0308
 use larksuite_oapi_sdk_rs::id::{CardId, ElementId, MessageId};
-use larksuite_oapi_sdk_rs::service::cardkit::DeleteCardElementQuery;
+use larksuite_oapi_sdk_rs::card::cardkit::UpdateSequence;
+use larksuite_oapi_sdk_rs::service::cardkit::{DeleteCardElementQuery, DeleteCardElementReqBody};
 
 let message: MessageId = "om_first".parse().unwrap();
 let card: CardId = "card".parse().unwrap();
 let element: ElementId = "status".parse().unwrap();
-let _query = DeleteCardElementQuery::new(&message, &element);
+let body = DeleteCardElementReqBody { sequence: UpdateSequence::FIRST, uuid: None };
+let _query = DeleteCardElementQuery::new(&message, &element, &body);
 ```
 
 ### Reading plain text

@@ -64,6 +64,10 @@ name = "im_upload_download"
 required-features = ["messaging"]
 
 [[example]]
+name = "cardkit_stream"
+required-features = ["messaging"]
+
+[[example]]
 name = "channel_send"
 required-features = ["messaging"]
 
