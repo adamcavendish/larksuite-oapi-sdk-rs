@@ -25,6 +25,8 @@ jobs:
   messaging:
     name: Messaging without WebSocket dependencies
     runs-on: ubuntu-latest
+    env:
+      CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
@@ -56,16 +58,22 @@ jobs:
       - run: just fmt-check
 
   clippy:
-    name: Clippy
+    name: Clippy (${{ matrix.features }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        features: [default, messaging, ws, channel, all-features]
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.features }}
       - uses: taiki-e/install-action@just
-      - run: just clippy
+      - run: just clippy-${{ matrix.features }}
 
   doc:
     name: Documentation
@@ -103,15 +111,23 @@ jobs:
       - run: just reference-alignment-check "$GITHUB_WORKSPACE/.go-sdk" "$GITHUB_WORKSPACE/.lark-cli"
 
   test:
-    name: Test
+    name: Test (${{ matrix.features }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        features: [default, all-features]
+    env:
+      CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.features }}
       - uses: taiki-e/install-action@nextest
       - uses: taiki-e/install-action@just
-      - run: just test-default-and-all-features
+      - run: just test-${{ matrix.features }}
 
   coverage:
     name: Coverage

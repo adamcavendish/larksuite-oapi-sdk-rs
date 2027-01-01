@@ -26,12 +26,22 @@ msrv:
 
 # ---------- Lint ----------
 
-# Run clippy across all feature combinations
-clippy:
+# Run all five Clippy checks locally or select one configuration in CI
+clippy: clippy-default clippy-messaging clippy-ws clippy-channel clippy-all-features
+
+clippy-default:
     cargo clippy --workspace --all-targets -- -D warnings
+
+clippy-messaging:
     cargo clippy --workspace --all-targets --no-default-features --features messaging -- -D warnings
+
+clippy-ws:
     cargo clippy --workspace --all-targets --no-default-features --features ws -- -D warnings
+
+clippy-channel:
     cargo clippy --workspace --all-targets --no-default-features --features channel -- -D warnings
+
+clippy-all-features:
     cargo clippy --workspace --all-targets --all-features -- -D warnings
 
 # Check formatting
@@ -44,20 +54,25 @@ fmt:
 
 # ---------- Test ----------
 
-# Run tests with default features
-test:
-    cargo nextest run --workspace
+# Run tests and doctests with default features
+test: test-default
     cargo test --doc --workspace
+
+# Run the default nextest suite
+test-default:
+    cargo nextest run --workspace
 
 # Test messaging on its own with protoc unavailable
 test-bare-messaging:
     PROTOC=/definitely/unavailable/protoc cargo test --workspace --all-targets --no-default-features --features messaging
 
-# Run default and all-feature test suites and compile the guide examples
-test-default-and-all-features:
-    cargo nextest run --workspace
+# Run the all-feature nextest suite and guide doctests
+test-all-features:
     PROTOC=/definitely/unavailable/protoc cargo nextest run --workspace --all-features
     PROTOC=/definitely/unavailable/protoc cargo test --doc --workspace --all-features
+
+# Run both CI test configurations locally
+test-default-and-all-features: test-default test-all-features
 
 # Run the default, bare messaging, and all-feature test suites
 test-all: test-bare-messaging test-default-and-all-features
