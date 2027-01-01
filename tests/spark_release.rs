@@ -465,7 +465,7 @@ async fn scope_and_release_updates_never_replay_and_redact_diagnostics() {
         let (addr, server, requests) = mock_server_with_requests(vec![response.clone()]).await;
         let api = LarkClient::builder("app", "secret")
             .base_url(format!("http://{addr}"))
-            .max_retries(3)
+            .max_attempts(3)
             .build()
             .unwrap();
         let spark = api.spark();

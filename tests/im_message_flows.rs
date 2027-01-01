@@ -512,7 +512,7 @@ async fn im_uploads_do_not_replay_after_a_gateway_timeout_redirect_or_token_reje
             let mut builder =
                 LarkClient::builder("app", "secret").base_url(format!("http://{addr}"));
             if status == 307 {
-                builder = builder.max_retries(1);
+                builder = builder.max_attempts(1);
             }
             let client = builder.build().unwrap();
             let option = RequestOption::default();
@@ -564,7 +564,7 @@ async fn single_attempt_writes_decode_api_errors_even_with_the_download_flag() {
     .await;
     let client = LarkClient::builder("app", "secret")
         .base_url(format!("http://{addr}"))
-        .max_retries(0)
+        .max_attempts(2)
         .build()
         .unwrap();
     let option = RequestOption {

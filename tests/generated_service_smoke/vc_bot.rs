@@ -562,7 +562,7 @@ mod controls {
                     .await;
             let client = LarkClient::builder("app", "secret")
                 .base_url(format!("http://{addr}"))
-                .max_retries(3)
+                .max_attempts(3)
                 .build()
                 .unwrap();
             for error in control_errors(&client, ID, &tenant()).await {

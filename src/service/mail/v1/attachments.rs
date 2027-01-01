@@ -233,7 +233,7 @@ mod tests {
         let client = LarkClient::builder("app", "secret")
             .default_headers(headers)
             .platform_url_resolver(Arc::new(|_: &str| panic!("unexpected platform request")))
-            .max_retries(3)
+            .max_attempts(3)
             .timeout(Duration::from_secs(1))
             .build()
             .unwrap();

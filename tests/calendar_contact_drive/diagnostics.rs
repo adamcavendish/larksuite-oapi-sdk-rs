@@ -185,7 +185,7 @@ async fn response_and_gateway_logs_hide_ids_even_without_body_logging() {
     .await;
     let client = LarkClient::builder("app", "secret")
         .base_url(format!("http://{addr}/open-apis"))
-        .max_retries(1)
+        .max_attempts(1)
         .build()
         .unwrap();
     for status in [200, 429, 504] {
@@ -601,7 +601,7 @@ async fn secure_label_diagnostics_keep_approval_codes_and_hide_labels_and_target
     let client = LarkClient::builder("app", "secret")
         .base_url(format!("http://{addr}"))
         .log_req_at_debug()
-        .max_retries(3)
+        .max_attempts(3)
         .build()
         .unwrap();
     let labels = client.drive_v2().secure_labels();
@@ -688,7 +688,7 @@ async fn permission_requests_keep_quota_and_refusal_codes_but_hide_tokens_and_no
     let client = LarkClient::builder("app", "secret")
         .base_url(format!("http://{addr}"))
         .log_req_at_debug()
-        .max_retries(3)
+        .max_attempts(3)
         .build()
         .unwrap();
     let members = client.drive().permission_member;

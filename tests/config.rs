@@ -17,7 +17,7 @@ async fn config_new_defaults() {
     assert!(config.helpdesk_token().is_none());
     assert!(config.helpdesk_auth_token().is_none());
     assert!(!config.skip_sign_verify());
-    assert_eq!(config.max_retries(), 2);
+    assert_eq!(config.max_attempts(), 2);
     assert_eq!(config.req_timeout(), Duration::from_secs(30));
     assert!(config.log_level().is_none());
     assert!(config.default_headers().is_empty());

@@ -879,7 +879,7 @@ async fn comment_writes_require_a_user_and_never_replay() {
                 .await;
         let client = LarkClient::builder("app", "secret")
             .base_url(format!("http://{addr}"))
-            .max_retries(3)
+            .max_attempts(3)
             .build()
             .unwrap();
         for option in [RequestOption::default(), tenant_option()] {

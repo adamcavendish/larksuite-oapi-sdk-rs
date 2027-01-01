@@ -221,7 +221,7 @@ async fn proxy_child() {
         } else {
             let mut builder = LarkClient::builder("test-app", "test-secret")
                 .base_url(&destination)
-                .max_retries(1);
+                .max_attempts(1);
             let (token_type, option) = if operation == "dpop" {
                 // A resolver makes the builder create a separate DPoP HTTP client.
                 builder = builder.platform_url_resolver(Arc::new(|url: &str| Ok(url.to_owned())));

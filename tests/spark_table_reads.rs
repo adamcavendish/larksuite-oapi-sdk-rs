@@ -21,7 +21,7 @@ fn client(addr: std::net::SocketAddr) -> LarkClient {
     LarkClient::builder("app", "secret")
         .base_url(format!("http://{addr}"))
         .disable_token_cache()
-        .max_retries(1)
+        .max_attempts(1)
         .build()
         .unwrap()
 }
@@ -432,7 +432,7 @@ async fn import_never_replays_but_export_retries_gateway_timeouts() {
     .await;
     let sdk = LarkClient::builder("app", "secret")
         .base_url(format!("http://{addr}"))
-        .max_retries(3)
+        .max_attempts(3)
         .build()
         .unwrap();
     let tables = sdk.spark().app_table;

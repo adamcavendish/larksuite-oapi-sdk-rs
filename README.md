@@ -104,13 +104,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-Use `LarkClient::builder` to set a base URL, timeout, retry limit, token cache,
+Use `LarkClient::builder` to set a base URL, timeout, attempt limit, token cache,
 custom headers, marketplace mode, helpdesk credentials, or a JWT client
 assertion provider. See [`examples/client_config.rs`](examples/client_config.rs)
 for the complete setup.
 
-For requests that allow retries, `max_retries` counts the initial resource
-request. If the platform rejects an SDK-managed app or tenant token and
+For requests that allow retries, `max_attempts` includes the first resource
+request and defaults to 2. When migrating from `max_retries(n)`, keep the same
+positive value. Use `max_attempts(1)` to disable SDK retries. Zero now fails
+at build time. Single-attempt writes keep their limit regardless of this
+setting. IM downloads can still set `max_resume_attempts(0)` to disable
+interrupted body recovery.
+
+If the platform rejects an SDK-managed app or tenant token and
 another attempt remains, the SDK checks for a newer cached token or requests
 a replacement once. An unchanged token or a second rejection stops the retry.
 If you provide a token in `RequestOption`, handle its rejection in your

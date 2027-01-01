@@ -516,7 +516,7 @@ async fn complete_can_resume_once_without_retrying_other_requests() {
     .await;
     let client = LarkClient::builder("app", "secret")
         .base_url(format!("http://{addr}"))
-        .max_retries(1)
+        .max_attempts(1)
         .build()
         .unwrap();
     let user = download_user();

@@ -15,7 +15,7 @@ use serde_json::json;
 fn client_for(addr: std::net::SocketAddr) -> LarkClient {
     LarkClient::builder("app", "secret")
         .base_url(format!("http://{addr}"))
-        .max_retries(3)
+        .max_attempts(3)
         .build()
         .unwrap()
 }

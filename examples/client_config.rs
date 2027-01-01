@@ -25,7 +25,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .disable_token_cache()
         .helpdesk_credential("helpdesk_id", "helpdesk_token")
         .default_headers(headers)
-        .max_retries(3)
+        .max_attempts(3)
         .log_level(tracing::Level::DEBUG)
         .log_req_at_debug()
         .build()?;
@@ -33,7 +33,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config = tuned_client.config();
     println!("configured base URL: {}", config.base_url());
     println!("configured timeout: {:?}", config.req_timeout());
-    println!("configured max retries: {}", config.max_retries());
+    println!("configured max attempts: {}", config.max_attempts());
     println!("token cache enabled: {}", config.enable_token_cache());
     println!("default header count: {}", config.default_headers().len());
 

@@ -45,7 +45,7 @@ pub struct Config {
     pub(crate) token_cache: Arc<dyn Cache>,
     pub(crate) default_headers: HeaderMap,
     pub(crate) skip_sign_verify: bool,
-    pub(crate) max_retries: u32,
+    pub(crate) max_attempts: u32,
     pub(crate) log_level: Option<tracing::Level>,
     pub(crate) log_req_at_debug: bool,
     pub(crate) client_assertion_provider: Option<Arc<dyn ClientAssertionProvider>>,
@@ -103,7 +103,7 @@ impl Config {
             token_cache: Arc::new(LocalCache::new()),
             default_headers: HeaderMap::new(),
             skip_sign_verify: false,
-            max_retries: 2,
+            max_attempts: 2,
             log_level: None,
             log_req_at_debug: false,
             client_assertion_provider: None,
@@ -193,10 +193,11 @@ impl Config {
         self.skip_sign_verify
     }
 
+    /// Maximum SDK attempts per eligible resource request, including the first.
     #[must_use]
     #[inline]
-    pub fn max_retries(&self) -> u32 {
-        self.max_retries
+    pub fn max_attempts(&self) -> u32 {
+        self.max_attempts
     }
 
     #[must_use]

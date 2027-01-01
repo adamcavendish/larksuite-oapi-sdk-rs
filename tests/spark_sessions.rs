@@ -124,7 +124,7 @@ async fn session_mutations_do_not_replay_ambiguous_gateway_failures() {
         .await;
         let client = LarkClient::builder("app", "secret")
             .base_url(format!("http://{addr}"))
-            .max_retries(3)
+            .max_attempts(3)
             .build()
             .unwrap();
         let user = RequestOption {
@@ -179,7 +179,7 @@ async fn session_reads_retain_configured_gateway_retries() {
         .await;
         let client = LarkClient::builder("app", "secret")
             .base_url(format!("http://{addr}"))
-            .max_retries(2)
+            .max_attempts(2)
             .build()
             .unwrap();
         let user = RequestOption {

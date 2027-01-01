@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 fn client_for(addr: SocketAddr) -> LarkClient {
     LarkClient::builder("app", "secret")
         .base_url(format!("http://{addr}"))
-        .max_retries(3)
+        .max_attempts(3)
         .build()
         .unwrap()
 }
@@ -236,7 +236,7 @@ async fn handle_sends_once_when_the_client_times_out() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let client = LarkClient::builder("app", "secret")
         .base_url(format!("http://{}", listener.local_addr().unwrap()))
-        .max_retries(3)
+        .max_attempts(3)
         .timeout(Duration::from_millis(200))
         .build()
         .unwrap();

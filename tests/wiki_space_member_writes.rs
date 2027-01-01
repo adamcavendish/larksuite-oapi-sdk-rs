@@ -182,7 +182,7 @@ async fn timed_out_writes_send_only_one_request() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let client = LarkClient::builder("app", "secret")
             .base_url(format!("http://{}", listener.local_addr().unwrap()))
-            .max_retries(3)
+            .max_attempts(3)
             .timeout(Duration::from_millis(200))
             .build()
             .unwrap();

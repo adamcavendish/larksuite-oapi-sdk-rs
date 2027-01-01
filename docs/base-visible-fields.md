@@ -19,6 +19,6 @@ fields should remain visible. The SDK does not fetch/merge lists, sort them,
 add business-level retries, or make implicit read-modify-write changes. The
 configured transport retry policy still applies: by default it allows two
 attempts, including a retry after HTTP 504. Use the client builder's
-`.max_retries(1)` if the caller requires a single transport attempt; this does
+`.max_attempts(1)` if the caller requires a single transport attempt; this does
 not resolve whether a timed-out write took effect. Check `success()` and the
 server response before assuming that the requested order was accepted.

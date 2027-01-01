@@ -594,7 +594,7 @@ async fn attendance_report_deletion_never_replays_across_typed_and_raw_requests(
         let (addr, server, requests) = mock_server_with_requests(vec![response]).await;
         let api = LarkClient::builder("app", "secret")
             .base_url(format!("http://{addr}"))
-            .max_retries(3)
+            .max_attempts(3)
             .build()
             .unwrap();
         let req = report_request();

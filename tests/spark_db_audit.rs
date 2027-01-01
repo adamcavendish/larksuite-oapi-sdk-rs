@@ -17,7 +17,7 @@ fn client(addr: SocketAddr) -> LarkClient {
     LarkClient::builder("app", "secret")
         .base_url(format!("http://{addr}"))
         .disable_token_cache()
-        .max_retries(3)
+        .max_attempts(3)
         .build()
         .unwrap()
 }

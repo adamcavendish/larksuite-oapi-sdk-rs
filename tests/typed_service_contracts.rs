@@ -12,7 +12,7 @@ use common::{check, http_response, mock_server_with_requests, success};
 fn client(addr: std::net::SocketAddr) -> LarkClient {
     LarkClient::builder("app", "secret")
         .base_url(format!("http://{addr}"))
-        .max_retries(2)
+        .max_attempts(2)
         .build()
         .unwrap()
 }
