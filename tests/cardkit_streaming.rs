@@ -7,7 +7,6 @@ use larksuite_oapi_sdk_rs::card::cardkit::{
 };
 use larksuite_oapi_sdk_rs::card::template::TemplateMessage;
 use larksuite_oapi_sdk_rs::card::v2::{Body, Card, Config, Element, Markdown};
-use larksuite_oapi_sdk_rs::req::RequestOption;
 use larksuite_oapi_sdk_rs::service::im::v1::CreateMessageReqBody;
 use larksuite_oapi_sdk_rs::{LarkClient, LarkError};
 
@@ -91,7 +90,7 @@ async fn cardkit_helpers_create_update_and_stream_in_sequence() {
 
     let client = client_for(addr);
     let document = streaming_document();
-    let option = RequestOption::default();
+    let option = common::tenant_option();
     let created = client
         .cardkit_cards()
         .create(&document, &option)
@@ -189,7 +188,7 @@ async fn failed_content_update_keeps_its_sequence_for_retry() {
     ])
     .await;
     let client = client_for(addr);
-    let option = RequestOption::default();
+    let option = common::tenant_option();
     let key = IdempotencyKey::new("retry-content").unwrap();
     let mut updates = client.cardkit_cards().update_session("card-1").unwrap();
     let mut stream = updates.content_stream("stream_content").unwrap();
@@ -260,10 +259,7 @@ async fn cardkit_template_entity_uses_one_escaped_data_object_and_never_submits_
     )])
     .await;
     let client = client_for(addr);
-    let option = RequestOption {
-        tenant_access_token: Some("tenant-token".into()),
-        ..RequestOption::default()
-    };
+    let option = common::tenant_option();
     let oversized = TemplateMessage::new("template-1")
         .unwrap()
         .template_variable("body", serde_json::json!("x".repeat(3_000_001)))

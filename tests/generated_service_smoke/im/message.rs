@@ -13,7 +13,7 @@ async fn im_get_message_by_query_smoke() {
         .message
         .get_by_query(
             &GetImMessageQuery::new("om_1").user_id_type("open_id"),
-            &RequestOption::default(),
+            &crate::common::tenant_option(),
         )
         .await
         .unwrap();
@@ -49,7 +49,7 @@ async fn im_list_message_by_query_smoke() {
                 .sort_type("ByCreateTimeAsc")
                 .page_size(20)
                 .page_token("next-page"),
-            &RequestOption::default(),
+            &crate::common::tenant_option(),
         )
         .await
         .unwrap();

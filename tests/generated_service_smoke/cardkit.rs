@@ -26,7 +26,7 @@ async fn cardkit_card_instance_by_query_smoke() {
         .card_instance
         .create_by_query(
             &CreateCardkitInstanceQuery::new(&create_request),
-            &RequestOption::default(),
+            &crate::common::tenant_option(),
         )
         .await
         .unwrap();
@@ -35,7 +35,7 @@ async fn cardkit_card_instance_by_query_smoke() {
         .card_instance
         .update_by_query(
             &UpdateCardkitInstanceQuery::new("instance-1", &update_request),
-            &RequestOption::default(),
+            &crate::common::tenant_option(),
         )
         .await
         .unwrap();
@@ -73,7 +73,7 @@ async fn cardkit_card_by_query_smoke() {
         .card
         .create_by_query(
             &CreateCardkitCardQuery::new(&create_body),
-            &RequestOption::default(),
+            &crate::common::tenant_option(),
         )
         .await
         .unwrap();
@@ -82,7 +82,7 @@ async fn cardkit_card_by_query_smoke() {
         .card
         .update_by_query(
             &UpdateCardkitCardQuery::new("card-1", &update_body),
-            &RequestOption::default(),
+            &crate::common::tenant_option(),
         )
         .await
         .unwrap();
@@ -91,7 +91,7 @@ async fn cardkit_card_by_query_smoke() {
         .card
         .batch_update_by_query(
             &BatchUpdateCardkitCardQuery::new("card-1", &batch_body),
-            &RequestOption::default(),
+            &crate::common::tenant_option(),
         )
         .await
         .unwrap();
@@ -100,7 +100,7 @@ async fn cardkit_card_by_query_smoke() {
         .card
         .settings_by_query(
             &SettingsCardkitCardQuery::new("card-1", &settings_body),
-            &RequestOption::default(),
+            &crate::common::tenant_option(),
         )
         .await
         .unwrap();
@@ -139,7 +139,7 @@ async fn cardkit_card_element_by_query_smoke() {
         .card_element
         .create_by_query(
             &CreateCardkitElementQuery::new("card-1", &create_body),
-            &RequestOption::default(),
+            &crate::common::tenant_option(),
         )
         .await
         .unwrap();
@@ -148,7 +148,7 @@ async fn cardkit_card_element_by_query_smoke() {
         .card_element
         .update_by_query(
             &UpdateCardkitElementQuery::new("card-1", "element-1", &update_body),
-            &RequestOption::default(),
+            &crate::common::tenant_option(),
         )
         .await
         .unwrap();
@@ -157,7 +157,7 @@ async fn cardkit_card_element_by_query_smoke() {
         .card_element
         .delete_by_query(
             &DeleteCardkitElementQuery::new("card-1", "element-1"),
-            &RequestOption::default(),
+            &crate::common::tenant_option(),
         )
         .await
         .unwrap();
@@ -166,7 +166,7 @@ async fn cardkit_card_element_by_query_smoke() {
         .card_element
         .patch_by_query(
             &PatchCardkitElementQuery::new("card-1", "element-1", &patch_body),
-            &RequestOption::default(),
+            &crate::common::tenant_option(),
         )
         .await
         .unwrap();
@@ -175,7 +175,7 @@ async fn cardkit_card_element_by_query_smoke() {
         .card_element
         .content_by_query(
             &ContentCardkitElementQuery::new("card-1", "element-1", &content_body),
-            &RequestOption::default(),
+            &crate::common::tenant_option(),
         )
         .await
         .unwrap();

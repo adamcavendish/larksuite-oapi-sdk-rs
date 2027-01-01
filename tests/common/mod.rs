@@ -4,6 +4,15 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, BufReader};
 
+/// Explicit identity for loopback clients with managed tokens disabled.
+#[allow(dead_code)]
+pub fn tenant_option() -> larksuite_oapi_sdk_rs::RequestOption {
+    larksuite_oapi_sdk_rs::RequestOption {
+        tenant_access_token: Some("tenant-token".to_owned()),
+        ..Default::default()
+    }
+}
+
 /// Read one buffered HTTP/1.1 request, including its Content-Length body.
 pub async fn read_request(connection: &mut (impl AsyncBufRead + Unpin)) -> io::Result<String> {
     let (mut request, body) = read_request_parts(connection).await?;

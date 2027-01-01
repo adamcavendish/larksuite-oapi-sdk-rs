@@ -129,7 +129,13 @@ async fn im_writes_retry_after_504_only_with_a_nonblank_uuid() {
                     .map(|_| ())
             };
             let requests = requests.lock().unwrap();
-            if uuid == Some("same-message") {
+            if uuid == Some(" ") {
+                assert!(matches!(
+                    result,
+                    Err(LarkError::InvalidParameter { field: "uuid", .. })
+                ));
+                assert!(requests.is_empty());
+            } else if uuid == Some("same-message") {
                 result.unwrap();
                 assert_eq!(requests.len(), 2);
                 for request in requests.iter() {
@@ -242,7 +248,13 @@ async fn forwarding_retries_only_the_same_target_with_a_nonblank_uuid() {
                 let result = operation.send(&client_for(addr).im(), uuid, &option).await;
                 server.abort();
                 let sent = requests.lock().unwrap();
-                if uuid == Some("stable") {
+                if uuid == Some(" ") {
+                    assert!(matches!(
+                        result,
+                        Err(LarkError::InvalidParameter { field: "uuid", .. })
+                    ));
+                    assert!(sent.is_empty());
+                } else if uuid == Some("stable") {
                     result.unwrap();
                     assert_eq!(sent.len(), 2);
                 } else {
@@ -561,7 +573,7 @@ async fn im_uploads_do_not_replay_after_a_gateway_timeout_redirect_or_token_reje
 }
 
 #[tokio::test]
-async fn single_attempt_writes_decode_api_errors_even_with_the_download_flag() {
+async fn message_writes_reject_download_mode_and_preserve_platform_errors() {
     let (addr, _server, requests) = mock_server_with_requests(vec![http_response(
         200,
         r#"{"code":230001,"msg":"invalid message"}"#,
@@ -572,39 +584,57 @@ async fn single_attempt_writes_decode_api_errors_even_with_the_download_flag() {
         .max_attempts(2)
         .build()
         .unwrap();
-    let option = RequestOption {
-        user_access_token: Some("test-user".into()),
+    let invalid = RequestOption {
         file_download: true,
-        ..Default::default()
+        ..batch_user()
     };
-    let result = client
-        .im()
-        .message
-        .reply("message", &ReplyMessageReqBody::default(), &option)
-        .await;
+    let body = ReplyMessageReqBody::default();
+    let im = client.im();
+    let result = im.message.reply("message", &body, &invalid).await;
+    assert!(matches!(result, Err(LarkError::IllegalParam(_))));
+    assert!(requests.lock().unwrap().is_empty());
+    let result = im.message.reply("message", &body, &batch_user()).await;
     assert!(matches!(result, Err(LarkError::Api(error)) if error.code == 230001));
     assert_eq!(requests.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]
-async fn im_create_without_uuid_does_not_follow_a_write_redirect() {
-    let (addr, handle, requests) = mock_server_with_requests(vec![
-        http_response_with_headers(307, "Location: /unexpected-replay\r\n", ""),
-        http_response(200, r#"{"code":0}"#),
-    ])
-    .await;
-    let option = RequestOption {
-        user_access_token: Some("test-user".into()),
-        ..Default::default()
-    };
-    let result = client_for(addr)
-        .im()
-        .message
-        .create("chat_id", &CreateMessageReqBody::default(), &option)
-        .await;
-    assert!(matches!(result, Err(LarkError::Http(aioduct::Error::Status(code))) if code == 307));
-    assert_eq!(requests.lock().unwrap().len(), 1);
-    handle.abort();
+async fn creates_and_replies_reject_redirects_with_or_without_a_key() {
+    for uuid in [None, Some("stable")] {
+        for reply in [false, true] {
+            let (addr, handle, requests) = mock_server_with_requests(vec![
+                http_response_with_headers(307, "Location: /unexpected-replay\r\n", ""),
+                success(json!({"message_id":"wrong"})),
+            ])
+            .await;
+            let client = client_for(addr);
+            let im = client.im();
+            let result = if reply {
+                let body = ReplyMessageReqBody {
+                    uuid: uuid.map(str::to_owned),
+                    ..Default::default()
+                };
+                im.message
+                    .reply("om", &body, &batch_user())
+                    .await
+                    .map(|_| ())
+            } else {
+                let body = CreateMessageReqBody {
+                    uuid: uuid.map(str::to_owned),
+                    ..Default::default()
+                };
+                im.message
+                    .create("chat_id", &body, &batch_user())
+                    .await
+                    .map(|_| ())
+            };
+            assert!(
+                matches!(result, Err(LarkError::Http(aioduct::Error::Status(code))) if code == 307)
+            );
+            assert_eq!(requests.lock().unwrap().len(), 1);
+            handle.abort();
+        }
+    }
 }
 
 #[test]
@@ -697,7 +727,7 @@ async fn reply_card_then_patch_uses_typed_im_methods() {
     let sent = client
         .im()
         .message
-        .reply("om_root", &body, &RequestOption::default())
+        .reply("om_root", &body, &batch_tenant())
         .await
         .unwrap();
     assert_eq!(sent.data.unwrap().message_id.as_deref(), Some("om_live"));
@@ -707,7 +737,7 @@ async fn reply_card_then_patch_uses_typed_im_methods() {
     let patched = client
         .im()
         .message
-        .patch("om_live", &patch, &RequestOption::default())
+        .patch("om_live", &patch, &batch_tenant())
         .await
         .unwrap();
     assert!(patched.success());
@@ -1059,6 +1089,7 @@ async fn batch_diagnostics_hide_ids_and_bodies_for_typed_and_raw_reads() {
         success(json!({"items":[]})),
     ];
     responses.extend(vec![rejection; 9]);
+    responses.push(success(json!({})));
     let (addr, server, requests) = mock_server_with_requests(responses).await;
     let client = LarkClient::builder("app", "secret")
         .base_url(format!("http://{addr}"))
@@ -1113,7 +1144,7 @@ async fn batch_diagnostics_hide_ids_and_bodies_for_typed_and_raw_reads() {
         .await
         .unwrap();
     im.message
-        .get("om_neighbor", None, &batch_user())
+        .get("private-get-id", None, &batch_user())
         .await
         .unwrap();
     let search = SearchMessageQuery::new("private-query")
@@ -1185,16 +1216,28 @@ async fn batch_diagnostics_hide_ids_and_bodies_for_typed_and_raw_reads() {
             assert_eq!(api.error.unwrap().log_id.as_deref(), Some("safe-id"));
         }
     }
-    assert_eq!(requests.lock().unwrap().len(), 16);
+    client
+        .raw_request_with_token(
+            ApiReq::new(
+                http::Method::GET,
+                "/open-apis/im/v1/messages/om_neighbor/extra",
+            ),
+            AccessTokenType::User,
+            &batch_user(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(requests.lock().unwrap().len(), 17);
     let captured = LOGS.lock().unwrap();
     let logs = String::from_utf8_lossy(&captured);
-    assert_eq!(logs.matches("lark.request method=").count(), 16);
+    assert_eq!(logs.matches("lark.request method=").count(), 17);
     assert!(logs.contains("/open-apis/im/v2/chats/search"));
     assert!(logs.contains("/open-apis/im/v1/messages/search"));
     assert!(logs.contains("/open-apis/im/v1/messages/reactions/batch_query"));
     assert!(logs.contains("/open-apis/im/v1/messages/mget"));
     assert!(logs.contains("/open-apis/im/v1/chats/batch_query"));
-    assert!(logs.contains("/messages/om_neighbor"));
+    assert!(logs.contains("/messages/:message_id"));
+    assert!(logs.contains("/messages/om_neighbor/extra"));
     assert!(!logs.contains("private-"));
     server.abort();
 }
@@ -1796,4 +1839,371 @@ async fn im_downloads_and_message_changes_use_the_selected_identity() {
             Some(json!(forward)),
         );
     }
+}
+
+#[tokio::test]
+async fn raw_delivery_only_replays_an_unambiguous_key_in_the_protocol_field() {
+    for (path, in_query) in [
+        ("/open-apis/im/v1/messages", false),
+        ("/gateway/open-apis/im/v1/messages/private/reply", false),
+        ("/open-apis/im/v1/messages/private/forward", true),
+        ("/open-apis/im/v1/messages/merge_forward", true),
+        ("/open-apis/im/v1/threads/private/forward", true),
+    ] {
+        for (body_key, query_keys, twice) in [
+            (None, vec![], false),
+            (Some("  "), vec![" "], false),
+            (Some("key"), vec![], !in_query),
+            (None, vec!["key"], in_query),
+            (None, vec!["key", "other"], false),
+        ] {
+            let mut req = ApiReq::new(http::Method::POST, path);
+            let mut body = json!({"receive_id": "chat"});
+            if let Some(key) = body_key {
+                body["uuid"] = json!(key);
+            }
+            req.body = Some(ReqBody::json(&body).unwrap());
+            for key in query_keys {
+                req.query_params.add("uuid", key);
+            }
+            let (addr, server, requests) = mock_server_with_requests(vec![
+                http_response(504, "{}"),
+                success(json!({"message_id":"sent"})),
+            ])
+            .await;
+            let result = client_for(addr)
+                .raw_request_with_token(req, AccessTokenType::User, &batch_user())
+                .await;
+            server.abort();
+            let sent = requests.lock().unwrap();
+            if twice {
+                result.unwrap();
+                assert_eq!(sent.len(), 2);
+                let query = if in_query { "?uuid=key" } else { "" };
+                for request in sent.iter() {
+                    check(
+                        request,
+                        &format!("POST {path}{query}"),
+                        "batch-user",
+                        Some(body.clone()),
+                    );
+                }
+            } else {
+                assert!(matches!(result, Err(LarkError::ServerTimeout(_))));
+                assert_eq!(sent.len(), 1);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn raw_mutations_do_not_resubmit_even_with_a_message_key() {
+    use http::Method;
+    for (method, path) in [
+        (Method::POST, "/open-apis/im/v1/images"),
+        (Method::POST, "/gateway/open-apis/im/v1/files"),
+        (Method::PATCH, "/open-apis/im/v1/messages/open-apis"),
+        (Method::PUT, "/open-apis/im/v1/messages/id"),
+        (Method::DELETE, "/open-apis/im/v1/messages/id"),
+        (Method::POST, "/open-apis/im/v1/messages/id/reactions"),
+        (Method::DELETE, "/open-apis/im/v1/messages/id/reactions/r"),
+        (Method::POST, "/open-apis/cardkit/v1/cards"),
+        (Method::PUT, "/open-apis/cardkit/v1/cards/id"),
+        (
+            Method::PUT,
+            "/open-apis/cardkit/v1/cards/id/elements/e/content",
+        ),
+        (Method::POST, "/open-apis/cardkit/v1/cards/id/batch_update"),
+        (Method::PATCH, "/open-apis/cardkit/v1/cards/id/settings"),
+    ] {
+        for status in [307, 504] {
+            let mut req = ApiReq::new(method.clone(), path);
+            req.body = Some(ReqBody::json(&json!({"uuid":"key","sequence":1})).unwrap());
+            let (addr, server, requests) = mock_server_with_requests(vec![
+                http_response_with_headers(status, "Location: /wrong-target\r\n", ""),
+                success(json!({})),
+            ])
+            .await;
+            let result = client_for(addr)
+                .raw_request_with_token(req, AccessTokenType::Tenant, &batch_tenant())
+                .await;
+            server.abort();
+            assert!(result.is_err(), "{method} {path}");
+            let sent = requests.lock().unwrap();
+            assert_eq!(sent.len(), 1);
+            check(
+                &sent[0],
+                &format!("{method} {path}"),
+                "batch-tenant",
+                Some(json!({"uuid":"key","sequence":1})),
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn delivery_reuses_the_resolved_target_and_refuses_a_lost_forwarding_key() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        http_response(504, "{}"),
+        success(json!({"message_id":"sent"})),
+    ])
+    .await;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let attempts = Arc::clone(&calls);
+    let client = LarkClient::builder("app", "secret")
+        .platform_url_resolver(Arc::new(move |_: &str| {
+            let route = calls.fetch_add(1, Ordering::Relaxed);
+            Ok(format!("http://{addr}/route/{route}"))
+        }))
+        .build()
+        .unwrap();
+    let body = ReplyMessageReqBody::default().uuid("stable");
+    client
+        .im()
+        .message
+        .reply("om_private", &body, &batch_user())
+        .await
+        .unwrap();
+    assert_eq!(attempts.load(Ordering::Relaxed), 1);
+    let result = Forward::Message
+        .send(&client.im(), Some("stable"), &batch_user())
+        .await;
+    assert!(matches!(
+        result,
+        Err(LarkError::InvalidParameter { field: "uuid", .. })
+    ));
+    server.abort();
+    let sent = requests.lock().unwrap();
+    assert_eq!(sent.len(), 2);
+    for request in sent.iter() {
+        check(
+            request,
+            "POST /route/0",
+            "batch-user",
+            Some(json!({"uuid":"stable"})),
+        );
+    }
+}
+
+#[tokio::test]
+async fn message_options_and_idempotency_keys_fail_before_fetching_a_token() {
+    let (addr, server, requests) = mock_server_with_requests(vec![success(json!({}))]).await;
+    let client = LarkClient::builder("app", "secret")
+        .base_url(format!("http://{addr}"))
+        .build()
+        .unwrap();
+    let im = client.im();
+    for key in [" ", "a\nb", &"x".repeat(51)] {
+        let body = ReplyMessageReqBody::default().uuid(key);
+        assert!(
+            im.message
+                .reply("id", &body, &RequestOption::default())
+                .await
+                .is_err()
+        );
+        assert!(
+            Forward::Thread
+                .send(&im, Some(key), &RequestOption::default())
+                .await
+                .is_err()
+        );
+    }
+    let mut headers = http::HeaderMap::new();
+    headers.insert(
+        http::header::AUTHORIZATION,
+        http::HeaderValue::from_static("custom"),
+    );
+    for option in [
+        RequestOption {
+            headers: Some(headers),
+            ..Default::default()
+        },
+        RequestOption {
+            file_download: true,
+            ..Default::default()
+        },
+        RequestOption {
+            file_upload: true,
+            ..Default::default()
+        },
+        RequestOption {
+            user_access_token: Some(" ".into()),
+            ..Default::default()
+        },
+    ] {
+        let body = ReplyMessageReqBody::default().uuid("key");
+        assert!(im.message.reply("id", &body, &option).await.is_err());
+        let req = ApiReq::new(http::Method::POST, "/open-apis/cardkit/v1/cards");
+        assert!(
+            client
+                .raw_request_with_token(req, AccessTokenType::Tenant, &option)
+                .await
+                .is_err()
+        );
+    }
+    let mut req = ApiReq::new(http::Method::POST, "/open-apis/im/v1/messages");
+    req.body = Some(ReqBody::json(&json!({"send_mode":"delegated","uuid":"key"})).unwrap());
+    assert!(
+        client
+            .raw_request_with_token(req, AccessTokenType::Tenant, &batch_tenant())
+            .await
+            .is_err()
+    );
+    server.abort();
+    assert!(requests.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn private_message_and_card_diagnostics_survive_a_gateway_rewrite() {
+    static LOGS: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+    let _guard = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(|| LOGS.make_writer())
+            .finish(),
+    );
+    let rejection = http_response_with_headers(
+        200,
+        "Content-Type: application/json\r\nX-Tt-Logid: safe-log\r\n",
+        r#"{"code":230001,"msg":"private-echo","data":"private-bad"}"#,
+    );
+    let (addr, server, requests) = mock_server_with_requests(vec![rejection]).await;
+    let client = LarkClient::builder("app", "secret")
+        .log_req_at_debug()
+        .platform_url_resolver(std::sync::Arc::new(move |_: &str| {
+            Ok(format!(
+                "http://{addr}/private-rewritten?token=private-token"
+            ))
+        }))
+        .build()
+        .unwrap();
+    for (method, path) in [
+        (
+            http::Method::POST,
+            "/open-apis/im/v1/messages/private-id/reply",
+        ),
+        (
+            http::Method::POST,
+            "/gateway/open-apis/im/v1/private-extra/%2e%2e/files",
+        ),
+        (
+            http::Method::PATCH,
+            "/open-apis/cardkit/v1/cards/private-id/settings",
+        ),
+        (
+            http::Method::GET,
+            "/open-apis/docx/v1/documents/private-doc/raw_content",
+        ),
+        (http::Method::GET, "/open-apis/application/v6/scopes"),
+    ] {
+        let mut req = ApiReq::new(method, path);
+        if req.http_method != http::Method::GET {
+            req.body = Some(ReqBody::json(&json!({"content":"private-body"})).unwrap());
+        }
+        let error = client
+            .raw_request_typed_with_token::<serde_json::Value>(
+                req,
+                AccessTokenType::Tenant,
+                &batch_tenant(),
+            )
+            .await
+            .unwrap_err();
+        assert!(!format!("{error:?} {error}").contains("private-"));
+        let LarkError::Api(error) = error else {
+            panic!("expected an API rejection")
+        };
+        assert_eq!(error.code, 230001);
+        assert_eq!(error.error.unwrap().log_id.as_deref(), Some("safe-log"));
+    }
+    server.abort();
+    assert_eq!(requests.lock().unwrap().len(), 5);
+    let logs = LOGS.lock().unwrap();
+    let logs = String::from_utf8_lossy(&logs);
+    assert!(logs.contains("/messages/:message_id/reply"));
+    assert!(logs.contains("/cards/:card_id/settings"));
+    assert!(!logs.contains("private-"));
+}
+
+#[tokio::test]
+async fn invalid_raw_message_paths_and_gateway_bases_fail_before_token_lookup() {
+    let (addr, server, requests) = mock_server_with_requests(vec![success(json!({}))]).await;
+    let client = LarkClient::builder("app", "secret")
+        .base_url(format!("http://{addr}"))
+        .build()
+        .unwrap();
+    for (segment, parameter) in [
+        (":id", None),
+        (":id", Some("")),
+        (":id", Some(" ")),
+        (":id", Some(".")),
+        (":id", Some("..")),
+        (":message_id", None),
+        ("..", None),
+        ("%2e", None),
+        ("%2e%2e", None),
+    ] {
+        let mut req = ApiReq::new(
+            http::Method::POST,
+            format!("/open-apis/im/v1/messages/{segment}/reply"),
+        );
+        if let Some(value) = parameter {
+            req.path_params.set("id", value);
+        }
+        let result = client
+            .raw_request_with_token(req, AccessTokenType::Tenant, &RequestOption::default())
+            .await;
+        assert!(result.is_err(), "unexpected request to {segment}");
+    }
+    for segment in [".", "%2e", ":id"] {
+        let mut req = ApiReq::new(
+            http::Method::GET,
+            format!("/open-apis/im/v1/messages/{segment}"),
+        );
+        if segment == ":id" {
+            req.path_params.set("id", ".");
+        }
+        let result = client
+            .raw_request_with_token(req, AccessTokenType::Tenant, &RequestOption::default())
+            .await;
+        assert!(result.is_err(), "message lookup became a list request");
+    }
+    for suffix in ["?existing=1", "#fragment"] {
+        let client = LarkClient::builder("app", "secret")
+            .base_url(format!("http://{addr}{suffix}"))
+            .build()
+            .unwrap();
+        let result = Forward::Thread
+            .send(&client.im(), Some("stable"), &RequestOption::default())
+            .await;
+        assert!(matches!(
+            result,
+            Err(LarkError::InvalidParameter {
+                field: "base_url",
+                ..
+            })
+        ));
+    }
+    let option = RequestOption {
+        file_upload: true,
+        ..Default::default()
+    };
+    let query = GetMessageResourceDownloadQuery::new("id", "key", "file");
+    let result = client
+        .im()
+        .message_resource
+        .get_complete_stream_by_query(&query, &option)
+        .await;
+    assert!(matches!(
+        result,
+        Err(LarkError::InvalidParameter {
+            field: "file_upload",
+            ..
+        })
+    ));
+    server.abort();
+    assert!(requests.lock().unwrap().is_empty());
 }

@@ -180,6 +180,14 @@ async fn im_create_can_refresh_a_managed_token_only_with_a_nonblank_uuid() {
             .create("chat_id", &body, &RequestOption::default())
             .await;
         let requests = requests.lock().unwrap();
+        if uuid == Some(" ") {
+            assert!(matches!(
+                result,
+                Err(LarkError::InvalidParameter { field: "uuid", .. })
+            ));
+            assert!(requests.is_empty());
+            continue;
+        }
         assert!(requests[1].contains("authorization: Bearer old\r\n"));
         if uuid == Some("same-message") {
             assert_eq!(

@@ -80,7 +80,7 @@ async fn docx_document_by_query_smoke() {
         .document
         .raw_content_by_query(
             &GetDocumentRawContentQuery::new("doc-1").lang(1),
-            &RequestOption::default(),
+            &crate::common::tenant_option(),
         )
         .await
         .unwrap();

@@ -41,10 +41,14 @@ HTTP 429 or 504, a stalled diagnostic body preserves `RateLimited` or
 `ServerTimeout` and any available diagnostic ID. Download and event streams
 keep their own read policies once returned to the caller.
 
-[IM forwarding](im-chat-and-feed-groups.md#sending-and-forwarding-messages)
-returns the original failure after one attempt when the UUID is absent or
-blank. A nonblank UUID permits retries at the original URL. Redirects
-return an HTTP error in either case.
+For [message writes](im-chat-and-feed-groups.md#request-policy), an
+accepted UUID permits retries of a send, reply or forward at its original
+destination. An omitted UUID limits delivery to one attempt. Typed methods
+reject blank keys before I/O. Uploads, CardKit mutations, edits, reactions
+and recalls are single submissions. Redirects return an HTTP error.
+Treat a timeout or disconnect after submission as an unknown result.
+Reconcile the write before choosing another operation. Apply a separate
+deadline around multi-step work such as an upload followed by a send.
 
 ## Agent and Coworker conversations
 
@@ -150,7 +154,8 @@ HTTP debug logs omit request and response bodies for user approval submissions,
 event card searches and share links,
 [time suggestions, room searches and availability checks](events-and-channels.md#scheduling-meetings-and-checking-rooms),
 [Per-user bot menus](bot-menus.md),
-Contact user searches, [IM message lists and batch reads](im-chat-and-feed-groups.md#reading-messages-and-chats-in-batches),
+Contact user searches, [IM message reads, writes and attachments](im-chat-and-feed-groups.md#request-policy),
+CardKit card and instance mutations, Docx raw content and Application scope lists,
 [attendance task queries, statistics, views and report deletion](attendance-user-tasks.md),
 [Mail folder operations, label reads and label creation](mail-v1-messages.md#mailbox-folders-and-labels),
 [Mail sender lists](mail-v1-messages.md#allowed-and-blocked-senders),

@@ -1658,21 +1658,29 @@ impl<'a> ReadUsersMessageQuery<'a> {
     }
 }
 
-// The deduplication key is in the query. A redirect can drop it even
-// when the HTTP client preserves the POST body.
+fn delivery_request<'a>(
+    request: RestRequest<'a>,
+    uuid: Option<&str>,
+) -> Result<RestRequest<'a>, LarkError> {
+    crate::transport::validate_message_key(uuid)?;
+    Ok(if uuid.is_some() {
+        request.retry_same_request()
+    } else {
+        request.without_replay()
+    })
+}
+
 fn forward_request<'a>(
     request: RestRequest<'a>,
     receive_id_type: &str,
     uuid: Option<&str>,
-) -> RestRequest<'a> {
-    let request = request
-        .query("receive_id_type", receive_id_type)
-        .query("uuid", uuid);
-    if uuid.is_some_and(|key| !key.trim().is_empty()) {
-        request.retry_same_request()
-    } else {
-        request.without_replay()
-    }
+) -> Result<RestRequest<'a>, LarkError> {
+    delivery_request(
+        request
+            .query("receive_id_type", receive_id_type)
+            .query("uuid", uuid),
+        uuid,
+    )
 }
 
 impl<'a> MessageResource<'a> {
@@ -1681,19 +1689,17 @@ impl<'a> MessageResource<'a> {
         path: impl Into<String>,
         uuid: Option<&str>,
         option: &'b RequestOption,
-    ) -> RestRequest<'b> {
-        let request = RestRequest::new(
-            self.config,
-            http::Method::POST,
-            path,
-            vec![AccessTokenType::Tenant, AccessTokenType::User],
-            option,
-        );
-        if uuid.is_some_and(|id| !id.trim().is_empty()) {
-            request
-        } else {
-            request.without_replay()
-        }
+    ) -> Result<RestRequest<'b>, LarkError> {
+        delivery_request(
+            RestRequest::new(
+                self.config,
+                http::Method::POST,
+                path,
+                vec![AccessTokenType::Tenant, AccessTokenType::User],
+                option,
+            ),
+            uuid,
+        )
     }
 
     /// Send a message. Automatic retries require a nonblank idempotency UUID.
@@ -1704,7 +1710,7 @@ impl<'a> MessageResource<'a> {
         option: &RequestOption,
     ) -> Result<CreateMessageResp, LarkError> {
         let payload = send_body(self.config, option, self.send_mode, body)?;
-        self.message_write("/open-apis/im/v1/messages", body.uuid.as_deref(), option)
+        self.message_write("/open-apis/im/v1/messages", body.uuid.as_deref(), option)?
             .query("receive_id_type", receive_id_type)
             .json_body(&payload)?
             .send_response::<MessageRespData, CreateMessageResp>()
@@ -1724,7 +1730,7 @@ impl<'a> MessageResource<'a> {
             "/open-apis/im/v1/messages/:message_id/reply",
             body.uuid.as_deref(),
             option,
-        )
+        )?
         .path_param("message_id", message_id)
         .json_body(&payload)?
         .send_response::<MessageRespData, ReplyMessageResp>()
@@ -1905,7 +1911,7 @@ impl<'a> MessageResource<'a> {
             option,
         )
         .path_param("message_id", message_id);
-        forward_request(request, receive_id_type, uuid)
+        forward_request(request, receive_id_type, uuid)?
             .json_body(&payload)?
             .send_response::<MessageRespData, ForwardMessageResp>()
             .await
@@ -1928,7 +1934,7 @@ impl<'a> MessageResource<'a> {
             vec![AccessTokenType::Tenant, AccessTokenType::User],
             option,
         );
-        forward_request(request, receive_id_type, uuid)
+        forward_request(request, receive_id_type, uuid)?
             .json_body(&payload)?
             .send_response::<MergeForwardMessageRespData, MergeForwardMessageResp>()
             .await
@@ -3634,7 +3640,7 @@ impl<'a> ThreadResource<'a> {
             option,
         )
         .path_param("thread_id", thread_id);
-        forward_request(request, receive_id_type, uuid)
+        forward_request(request, receive_id_type, uuid)?
             .json_body(&payload)?
             .send_response::<MessageRespData, ForwardThreadResp>()
             .await

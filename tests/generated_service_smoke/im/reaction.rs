@@ -17,7 +17,7 @@ async fn im_list_message_reaction_by_query_smoke() {
                 .page_size(20)
                 .page_token("next-page")
                 .user_id_type("open_id"),
-            &RequestOption::default(),
+            &crate::common::tenant_option(),
         )
         .await
         .unwrap();

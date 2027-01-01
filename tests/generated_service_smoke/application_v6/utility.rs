@@ -34,7 +34,7 @@ async fn application_v6_utility_by_query_smoke() {
         .scope
         .list_by_query(
             &ListApplicationV6ScopeQuery::new(),
-            &RequestOption::default(),
+            &crate::common::tenant_option(),
         )
         .await
         .unwrap();
