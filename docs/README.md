@@ -4,6 +4,8 @@ This directory holds detailed operational guides for the SDK. The root
 [README](../README.md) remains the shortest path to installation, quick start,
 examples, features, and coverage.
 
+- [Upgrading to 0.5.0](migration-0.5.md) maps the previous IM, event, card
+  and error APIs to their replacements and explains how to recover a write.
 - [Upgrading to 0.4.0](../README.md#migration-from-03) covers changed imports,
   error handling, request fields and retries.
 - [Tutorial: build a Lark / Feishu bot](tutorial-build-a-feishu-bot.md) is a

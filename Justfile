@@ -107,8 +107,9 @@ reference-alignment-check go_sdk lark_cli:
 
 # ---------- Docs ----------
 
-# Build rustdoc (CI mode)
+# Check the default API and the full API with optional modules enabled
 doc-check:
+    RUSTDOCFLAGS="-Dwarnings" cargo doc --workspace --no-deps
     RUSTDOCFLAGS="-Dwarnings" cargo doc --workspace --no-deps --all-features
 
 # Build and open rustdoc
