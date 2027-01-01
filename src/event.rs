@@ -27,6 +27,8 @@ use tokio::time::{Instant, timeout_at};
 use crate::cache::Cache;
 use crate::crypto;
 use crate::error::{EventError, JsonError, LarkError};
+#[cfg(feature = "channel")]
+use crate::id::AppId;
 
 mod callback;
 mod card_action;
@@ -153,6 +155,16 @@ pub struct EventHeader {
 }
 
 redacted_debug!(EventHeader);
+
+#[cfg(feature = "channel")]
+impl EventHeader {
+    pub(crate) fn check_channel_app(&self, expected: &AppId) -> Result<(), LarkError> {
+        if !self.app_id.is_empty() && self.app_id != expected.as_str() {
+            return Err(EventError::ChannelApp.into());
+        }
+        Ok(())
+    }
+}
 
 /// P1 (v1.0 protocol) event header.
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -486,7 +498,13 @@ fn handler_error(error: LarkError) -> EventError {
         LarkError::Event(EventError::Payload(error)) => EventError::Payload(error.redacted()),
         LarkError::Event(EventError::Callback(error)) => EventError::Callback(error.redacted()),
         #[cfg(feature = "channel")]
-        LarkError::Event(EventError::DeliveryPending) => EventError::DeliveryPending,
+        LarkError::Event(
+            error @ (EventError::DeliveryPending
+            | EventError::ChannelTenant
+            | EventError::ChannelApp
+            | EventError::BotIdentityUnavailable
+            | EventError::BotIdentityCapacity),
+        ) => error,
         _ => EventError::Handler,
     }
 }
@@ -498,6 +516,8 @@ pub struct EventDispatcher {
     event_handlers: HashMap<String, EventHandlerFn>,
     customized_event_handlers: HashMap<String, CustomizedEventHandlerFn>,
     callback_handlers: HashMap<String, CallbackHandlerFn>,
+    #[cfg(feature = "channel")]
+    duplicate_card_responder: bool,
     pipeline: DispatchPipeline,
     token_cache: Option<Arc<dyn Cache>>,
 }
@@ -511,6 +531,8 @@ impl EventDispatcher {
             event_handlers: HashMap::new(),
             customized_event_handlers: HashMap::new(),
             callback_handlers: HashMap::new(),
+            #[cfg(feature = "channel")]
+            duplicate_card_responder: false,
             pipeline: DispatchPipeline::new(
                 verification_token.into(),
                 event_encrypt_key.into(),
@@ -607,8 +629,7 @@ impl EventDispatcher {
                 EventResp::success(response)
             })
         });
-        self.callback_handlers
-            .insert(callback_type.into(), callback);
+        self.register_callback(callback_type.into(), callback);
         self
     }
 
@@ -636,14 +657,91 @@ impl EventDispatcher {
             let future = handler(request);
             Box::pin(async move { EventResp::success(future.await.map_err(handler_error)?) })
         });
-        self.callback_handlers
-            .insert(callback_type.into(), callback);
+        self.register_callback(callback_type.into(), callback);
         self
+    }
+
+    fn register_callback(&mut self, key: String, callback: CallbackHandlerFn) {
+        #[cfg(feature = "channel")]
+        if key == "card.action.trigger" && self.callback_handlers.contains_key(&key) {
+            self.duplicate_card_responder = true;
+        }
+        self.callback_handlers.insert(key, callback);
+    }
+
+    #[cfg(feature = "channel")]
+    pub(crate) fn duplicate_card_responder(&self) -> bool {
+        self.duplicate_card_responder
+    }
+
+    #[cfg(feature = "channel")]
+    pub(crate) fn has_event_handler(&self, key: &str) -> bool {
+        self.event_handlers.contains_key(key) || self.customized_event_handlers.contains_key(key)
     }
 
     #[cfg(feature = "channel")]
     pub(crate) fn has_callback_handler(&self, callback_type: &str) -> bool {
         self.callback_handlers.contains_key(callback_type)
+    }
+
+    #[cfg(feature = "channel")]
+    fn card_action_handler(&mut self) -> Result<&mut CallbackHandlerFn, LarkError> {
+        self.callback_handlers
+            .get_mut("card.action.trigger")
+            .ok_or_else(|| LarkError::missing_parameter("card.action.trigger"))
+    }
+
+    // Wrap the final handler, including any existing dispatcher reply, before
+    // either observers or responders can see a different app's action.
+    #[cfg(feature = "channel")]
+    pub(crate) fn scope_card_actions(mut self, expected: &AppId) -> Result<Self, LarkError> {
+        let callback = self.card_action_handler()?;
+        let handler = Arc::clone(callback);
+        let expected = expected.clone();
+        *callback = Arc::new(move |header, value| {
+            if let Some(header) = &header
+                && let Err(error) = header.check_channel_app(&expected)
+            {
+                return Box::pin(async move { Err(error) });
+            }
+            handler(header, value)
+        });
+        Ok(self)
+    }
+
+    // An explicit raw or typed dispatcher responder keeps ownership of its
+    // input and response. Decode one shared observation from the borrowed
+    // input, inside the same deadline as the existing callback.
+    #[cfg(feature = "channel")]
+    pub(crate) fn observe_card_actions<F, Fut>(mut self, observer: F) -> Result<Self, LarkError>
+    where
+        F: Fn(CardActionTriggerRequest) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<(), LarkError>> + Send + 'static,
+    {
+        let callback = self.card_action_handler()?;
+        let responder = Arc::clone(callback);
+        let observer = Arc::new(observer);
+        *callback = Arc::new(move |header, value| {
+            let responder = Arc::clone(&responder);
+            let observer = Arc::clone(&observer);
+            Box::pin(async move {
+                let mut request = CardActionTriggerRequest::deserialize(value.as_value())
+                    .map_err(|e| EventError::Callback(JsonError::decode(e).redacted()))?;
+                Self::card_context(&mut request, header.as_ref());
+                observer(request).await.map_err(handler_error)?;
+                responder(header, value).await
+            })
+        });
+        Ok(self)
+    }
+
+    fn card_context(request: &mut CardActionTriggerRequest, header: Option<&EventHeader>) {
+        if let Some(header) = header {
+            request.event_id =
+                (!header.event_id.trim().is_empty()).then(|| header.event_id.clone());
+            request.app_tenant_key =
+                (!header.tenant_key.trim().is_empty()).then(|| header.tenant_key.clone());
+        }
     }
 
     /// Register a raw event handler that receives the full [`EventReq`] and
@@ -677,14 +775,7 @@ impl EventDispatcher {
     {
         self.on_typed_callback(
             "card.action.trigger",
-            |request: &mut CardActionTriggerRequest, header| {
-                if let Some(header) = header {
-                    request.event_id =
-                        (!header.event_id.trim().is_empty()).then_some(header.event_id);
-                    request.app_tenant_key =
-                        (!header.tenant_key.trim().is_empty()).then_some(header.tenant_key);
-                }
-            },
+            |request, header| Self::card_context(request, header.as_ref()),
             handler,
         )
     }

@@ -14,9 +14,9 @@
 //! - **Event dispatch** — webhook and WebSocket event routing via [`EventDispatcher`].
 //! - **Typed events** — 200+ typed event structs under [`events`].
 //! - **Card builder** — interactive Lark card construction via [`card`].
-//! - **Channel messaging** — feature-gated (`messaging`) high-level send, reply, edit, upload, and download operations via [`channel::ChannelMessaging`].
+//! - **IM messages** — send, reply, edit, upload, download and decode received content with [service::im].
 //! - **Long messages** — use `messaging` to plan byte-bounded posts, resume partial deliveries and throttle text edits.
-//! - **Channel runtime** — feature-gated (`channel`) inbound event normalization and policy handling; enables `messaging` and `ws`.
+//! - **Channel runtime** — feature-gated (`channel`) tenant-scoped admission, deduplication and observers. Enables `messaging` and `ws`.
 //! - **WebSocket client** — feature-gated (`ws`) persistent long-connection event stream via [`ws::WsClient`].
 //! - **Axum adapter** — feature-gated (`axum`) integration for HTTP servers.
 
@@ -114,7 +114,7 @@ mod guide_doctests {
     #[doc = include_str!("../docs/tutorial-build-a-feishu-bot.md")]
     mod bot_tutorial {}
 
-    #[cfg(all(feature = "ws", feature = "messaging"))]
+    #[cfg(feature = "ws")]
     #[doc = include_str!("../docs/events-and-channels.md")]
     mod events_and_channels {}
 
@@ -127,7 +127,7 @@ mod guide_doctests {
 mod macros;
 pub mod cache;
 pub mod card;
-#[cfg(feature = "messaging")]
+#[cfg(feature = "channel")]
 pub mod channel;
 pub mod client;
 pub mod config;

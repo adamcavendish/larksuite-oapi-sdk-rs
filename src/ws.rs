@@ -698,6 +698,11 @@ fn ws_log_enabled(log_level: Option<tracing::Level>, level: tracing::Level) -> b
 }
 
 impl WsClient {
+    #[cfg(feature = "channel")]
+    pub(crate) fn dispatcher(&self) -> Arc<EventDispatcher> {
+        Arc::clone(&self.dispatcher)
+    }
+
     pub fn new(config: Config, dispatcher: EventDispatcher) -> Self {
         let domain = config.base_url.clone();
         let log_level = config.log_level;

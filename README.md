@@ -36,8 +36,8 @@ connection.
   supply their own request bodies and decode responses directly.
 - Webhook event dispatch with signature verification and encrypted payload
   decryption.
-- Optional WebSocket long connections, Axum handlers, and higher-level channel
-  message helpers.
+- Optional WebSocket long connections, Axum handlers, tenant-scoped channel
+  admission and resumable message delivery.
 
 ## Enterprise gateway routing
 
@@ -310,9 +310,10 @@ literals to create server-owned values.
 
 | Feature | Description |
 | --- | --- |
+| Default | HTTP event dispatch, card callbacks, IM sending, editing, attachment transfers and content decoding. |
 | `ws` | WebSocket long-connection event client with protobuf framing built in Rust. |
-| `messaging` | High-level outbound messaging, IM file and URL sources, playback duration inference and [CardKit delivery and snapshot buffering](docs/cards.md#deliver-and-finish-a-streaming-card) without WebSocket dependencies. |
-| `channel` | Inbound normalization and runtime policy helpers; enables `messaging` and `ws`. |
+| `messaging` | Ordered text and Markdown delivery, coalesced edits, IM file and URL sources, playback duration inference and [CardKit delivery and snapshot buffering](docs/cards.md#deliver-and-finish-a-streaming-card) without WebSocket dependencies. |
+| `channel` | Tenant-scoped bot identity, admission, deduplication and event observers. Enables `messaging` and `ws`. |
 | `axum` | Axum adapters for webhook and card-action handlers. |
 
 Cargo unifies enabled features across the dependency graph. Enabling `channel`

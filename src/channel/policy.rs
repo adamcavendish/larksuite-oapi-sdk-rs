@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -13,10 +13,16 @@ pub enum DmMode {
     Allowlist,
 }
 
-#[derive(Debug, Clone)]
+/// Admission policy evaluated once per incoming message.
+#[derive(Clone)]
+#[must_use]
 pub struct ChannelPolicy {
+    /// Admit messages from other apps and bots. The current bot is always excluded.
     pub allow_bot_senders: bool,
+    /// Admit senders explicitly marked as agent employees.
+    pub allow_agent_senders: bool,
     pub allowed_message_types: Option<HashSet<String>>,
+    /// Require a valid message creation time while an age limit is configured.
     pub max_event_age: Option<Duration>,
     pub reject_duplicates: bool,
     pub dedup_capacity: usize,
@@ -24,14 +30,19 @@ pub struct ChannelPolicy {
     pub require_mention: bool,
     pub respond_to_mention_all: bool,
     pub dm_mode: DmMode,
-    pub dm_allowlist: Option<HashSet<PersonId>>,
-    pub sender_allowlist: Option<HashSet<PersonId>>,
+    /// Allowed DM senders by receiving tenant when using [DmMode::Allowlist].
+    pub dm_allowlist: Option<HashMap<String, HashSet<PersonId>>>,
+    /// If set, a sender must be listed for the receiving tenant.
+    pub sender_allowlist: Option<HashMap<String, HashSet<PersonId>>>,
 }
+
+redacted_debug!(ChannelPolicy);
 
 impl Default for ChannelPolicy {
     fn default() -> Self {
         Self {
             allow_bot_senders: false,
+            allow_agent_senders: false,
             allowed_message_types: None,
             max_event_age: Some(Duration::from_secs(30 * 60)),
             reject_duplicates: true,
@@ -49,6 +60,12 @@ impl Default for ChannelPolicy {
 impl ChannelPolicy {
     pub fn allow_bot_senders(mut self, allow: bool) -> Self {
         self.allow_bot_senders = allow;
+        self
+    }
+
+    /// Allow explicitly identified agent employees. Disabled by default.
+    pub fn allow_agent_senders(mut self, allow: bool) -> Self {
+        self.allow_agent_senders = allow;
         self
     }
 
@@ -101,16 +118,23 @@ impl ChannelPolicy {
         self
     }
 
-    pub fn allow_dm_sender(mut self, sender_id: PersonId) -> Self {
+    /// Allow this sender in one receiving tenant under [DmMode::Allowlist].
+    pub fn allow_dm_sender(mut self, tenant: impl Into<String>, sender_id: PersonId) -> Self {
         self.dm_allowlist
-            .get_or_insert_with(HashSet::new)
+            .get_or_insert_with(HashMap::new)
+            .entry(tenant.into())
+            .or_default()
             .insert(sender_id);
         self
     }
 
-    pub fn allow_sender(mut self, sender_id: PersonId) -> Self {
+    /// Limit message admission to senders listed for the receiving tenant.
+    /// Tenant-local user IDs additionally require the matching sender tenant.
+    pub fn allow_sender(mut self, tenant: impl Into<String>, sender_id: PersonId) -> Self {
         self.sender_allowlist
-            .get_or_insert_with(HashSet::new)
+            .get_or_insert_with(HashMap::new)
+            .entry(tenant.into())
+            .or_default()
             .insert(sender_id);
         self
     }

@@ -1,251 +1,241 @@
 use std::collections::{HashSet, VecDeque};
-use std::sync::Mutex;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::event::EventHeader;
 use crate::events::im::P2MessageReceiveV1;
-use crate::id::MessageId;
-use crate::{LarkClient, LarkError, RequestOption};
+use crate::id::{AppId, MessageId};
+use crate::{EventError, LarkClient, LarkError, RequestOption};
 
-use super::identity::{BotIdentity, BotIdentityCache, BotIdentityCacheConfig, fetch_bot_identity};
+use super::identity::{BotIdentity, BotIdentityCache, BotIdentityCacheConfig, check_tenant};
 use super::policy::{ChannelPolicy, DmMode};
-use super::types::{ChannelDecision, ChannelSender, NormalizedMessage, RejectEvent, RejectReason};
+use super::types::{ChannelContext, ChannelDecision, NormalizedMessage, RejectEvent, RejectReason};
 use super::util::lock;
 
-#[derive(Debug)]
+/// One channel owns exactly one app. Identity lookups and message reservations
+/// are partitioned again by the receiving tenant within that app.
 pub(super) struct ChannelState {
-    policy: Mutex<ChannelPolicy>,
+    app_id: AppId,
+    policy: Mutex<Arc<ChannelPolicy>>,
     dedup: Mutex<DedupCache>,
-    bot_cache: Mutex<BotIdentityCache>,
-    bot_refresh: tokio::sync::Mutex<()>,
+    bot_cache: BotIdentityCache,
 }
 
 impl ChannelState {
-    pub(super) fn new(policy: ChannelPolicy, bot_cache_config: BotIdentityCacheConfig) -> Self {
+    pub(super) fn new(
+        app_id: AppId,
+        policy: ChannelPolicy,
+        bot_cache_config: BotIdentityCacheConfig,
+    ) -> Self {
         Self {
+            app_id,
             dedup: Mutex::new(DedupCache::new(policy.dedup_capacity)),
-            policy: Mutex::new(policy),
-            bot_cache: Mutex::new(BotIdentityCache::new(bot_cache_config)),
-            bot_refresh: tokio::sync::Mutex::new(()),
+            policy: Mutex::new(Arc::new(policy)),
+            bot_cache: BotIdentityCache::new(bot_cache_config),
         }
     }
 
-    pub(super) fn policy(&self) -> ChannelPolicy {
-        lock(&self.policy).clone()
+    pub(super) fn context(&self, header: Option<EventHeader>) -> Result<ChannelContext, LarkError> {
+        let header = header.ok_or(EventError::ChannelTenant)?;
+        header.check_channel_app(&self.app_id)?;
+        check_tenant(&header.tenant_key)?;
+        Ok(ChannelContext {
+            app_id: self.app_id.clone(),
+            tenant_key: header.tenant_key,
+            event_id: (!header.event_id.trim().is_empty()).then_some(header.event_id),
+        })
+    }
+
+    pub(super) fn app_id(&self) -> &AppId {
+        &self.app_id
+    }
+
+    pub(super) fn policy(&self) -> Arc<ChannelPolicy> {
+        Arc::clone(&lock(&self.policy))
     }
 
     pub(super) fn update_policy(&self, policy: ChannelPolicy) {
         let mut current = lock(&self.policy);
         let capacity = policy.dedup_capacity;
-        *current = policy;
+        *current = Arc::new(policy);
         lock(&self.dedup).resize(capacity);
     }
 
     pub(super) fn accept_message(
         &self,
+        tenant_key: &str,
         event: P2MessageReceiveV1,
     ) -> ChannelDecision<NormalizedMessage> {
-        let mut message = match NormalizedMessage::from_event(event) {
-            Ok(message) => message,
-            Err(error) => {
-                return ChannelDecision::Rejected(RejectEvent {
-                    reason: RejectReason::InvalidIdentifier,
-                    event_key: None,
-                    detail: error.to_string(),
-                });
-            }
+        let Ok(mut message) = NormalizedMessage::from_event(event) else {
+            return ChannelDecision::Rejected(RejectEvent {
+                reason: RejectReason::InvalidIdentifier,
+                event_key: None,
+                context: None,
+            });
         };
-        match self.begin_delivery(&mut message) {
-            DeliveryOutcome::Accepted(delivery) => {
-                delivery.complete();
-                ChannelDecision::Accepted(message)
-            }
-            DeliveryOutcome::Rejected(rejection, delivery) => {
-                delivery.complete();
-                ChannelDecision::Rejected(rejection)
-            }
-            DeliveryOutcome::Pending(duplicate) => ChannelDecision::Rejected(duplicate),
+        if check_tenant(tenant_key).is_err() {
+            return ChannelDecision::Rejected(message.rejected(RejectReason::MissingTenant));
+        }
+        message.context = Some(ChannelContext {
+            app_id: self.app_id.clone(),
+            tenant_key: tenant_key.to_owned(),
+            event_id: None,
+        });
+        let policy = self.policy();
+        let DeliveryOutcome::Reserved(delivery) =
+            self.reserve(tenant_key, &message.message_id, &policy)
+        else {
+            return ChannelDecision::Rejected(message.rejected(RejectReason::Duplicate));
+        };
+        let Some(identity) = self.bot_cache.cached(tenant_key) else {
+            return ChannelDecision::Rejected(message.rejected(RejectReason::IdentityUnavailable));
+        };
+        let rejection = Self::evaluate_message(&mut message, &identity, &policy, tenant_key);
+        delivery.complete();
+        match rejection {
+            Some(reason) => ChannelDecision::Rejected(message.rejected(reason)),
+            None => ChannelDecision::Accepted(message),
         }
     }
 
-    pub(super) fn begin_delivery(&self, message: &mut NormalizedMessage) -> DeliveryOutcome<'_> {
-        let identity = lock(&self.bot_cache).identity.clone();
-        message.apply_bot_identity(identity.as_ref());
-
-        let policy = self.policy();
-        let event_key = message.message_id.clone();
+    pub(super) fn reserve(
+        &self,
+        tenant_key: &str,
+        message_id: &MessageId,
+        policy: &ChannelPolicy,
+    ) -> DeliveryOutcome<'_> {
         let mut delivery = Delivery {
             cache: &self.dedup,
             key: None,
         };
         if policy.reject_duplicates {
+            let key = DeliveryId {
+                tenant_key: tenant_key.to_owned(),
+                message_id: message_id.clone(),
+            };
             let mut cache = lock(&self.dedup);
-            if cache.seen.contains(&event_key) {
-                return DeliveryOutcome::Rejected(
-                    RejectEvent {
-                        reason: RejectReason::Duplicate,
-                        event_key: Some(event_key),
-                        detail: "message already handled".into(),
-                    },
-                    delivery,
-                );
+            if cache.seen.contains(&key) {
+                return DeliveryOutcome::Duplicate;
             }
-            if !cache.pending.insert(event_key.clone()) {
-                return DeliveryOutcome::Pending(RejectEvent {
-                    reason: RejectReason::Duplicate,
-                    event_key: Some(event_key),
-                    detail: "message is still being handled".into(),
-                });
+            if !cache.pending.insert(key.clone()) {
+                return DeliveryOutcome::Pending;
             }
-            delivery.key = Some(event_key.clone());
+            delivery.key = Some(key);
         }
-
-        match self.evaluate_message(message, Some(event_key), &policy) {
-            Some(rejection) => DeliveryOutcome::Rejected(rejection, delivery),
-            None => DeliveryOutcome::Accepted(delivery),
-        }
+        DeliveryOutcome::Reserved(delivery)
     }
 
-    fn evaluate_message(
-        &self,
-        message: &NormalizedMessage,
-        event_key: Option<MessageId>,
+    pub(super) fn evaluate_message(
+        message: &mut NormalizedMessage,
+        identity: &BotIdentity,
         policy: &ChannelPolicy,
-    ) -> Option<RejectEvent> {
-        if let Some(max_age) = policy.max_event_age
-            && is_stale(&message.create_time, max_age)
-        {
-            return Some(RejectEvent {
-                reason: RejectReason::Stale,
-                event_key,
-                detail: "message create_time is older than policy max_event_age".into(),
-            });
+        tenant: &str,
+    ) -> Option<RejectReason> {
+        if let Some(max_age) = policy.max_event_age {
+            let Ok(created) = message.create_time.parse::<u64>() else {
+                return Some(RejectReason::InvalidCreateTime);
+            };
+            let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH) else {
+                return Some(RejectReason::InvalidCreateTime);
+            };
+            if now.as_millis().saturating_sub(u128::from(created)) > max_age.as_millis() {
+                return Some(RejectReason::Stale);
+            }
         }
 
-        if !policy.allow_bot_senders && self.is_bot_sender(&message.sender) {
-            return Some(RejectEvent {
-                reason: RejectReason::BotSender,
-                event_key,
-                detail: "bot sender rejected by channel policy".into(),
-            });
+        if message
+            .sender
+            .user_id
+            .as_ref()
+            .is_some_and(|user| identity.matches_user(user, message.sender.tenant_key == tenant))
+        {
+            return Some(RejectReason::SelfSender);
+        }
+
+        if !policy.allow_agent_senders
+            && (message.sender.is_agent == Some(true) || message.sender.sender_type == "agent")
+        {
+            return Some(RejectReason::AgentSender);
+        }
+
+        match message.sender.sender_type.as_str() {
+            "app" | "bot" if !policy.allow_bot_senders => return Some(RejectReason::BotSender),
+            "user" | "agent" | "app" | "bot" => {}
+            _ => return Some(RejectReason::UnknownSenderType),
         }
 
         if let Some(allowed) = &policy.allowed_message_types
             && !allowed.contains(&message.message_type)
         {
-            return Some(RejectEvent {
-                reason: RejectReason::MessageType,
-                event_key,
-                detail: format!(
-                    "message type {} rejected by channel policy",
-                    message.message_type
-                ),
-            });
+            return Some(RejectReason::MessageType);
         }
 
         if let Some(allowed) = &policy.sender_allowlist
-            && !message.sender.matches_any(allowed)
+            && !message.sender.matches_any(allowed, tenant)
         {
-            return Some(RejectEvent {
-                reason: RejectReason::SenderNotAllowed,
-                event_key,
-                detail: "sender rejected by channel policy".into(),
-            });
+            return Some(RejectReason::SenderNotAllowed);
         }
 
-        if message.chat_type == "group" {
-            self.evaluate_group_policy(message, event_key, policy)
-        } else {
-            self.evaluate_dm_policy(message, event_key, policy)
+        message.apply_bot_identity(identity, tenant);
+        match message.chat_type.as_str() {
+            "group" => Self::evaluate_group_policy(message, policy),
+            "p2p" => Self::evaluate_dm_policy(message, policy, tenant),
+            _ => Some(RejectReason::UnknownChatType),
         }
     }
 
     fn evaluate_group_policy(
-        &self,
         message: &NormalizedMessage,
-        event_key: Option<MessageId>,
         policy: &ChannelPolicy,
-    ) -> Option<RejectEvent> {
+    ) -> Option<RejectReason> {
         if let Some(allowed) = &policy.group_allowlist
             && !message
                 .chat_id
                 .as_ref()
                 .is_some_and(|chat_id| allowed.contains(chat_id))
         {
-            return Some(RejectEvent {
-                reason: RejectReason::GroupNotAllowed,
-                event_key,
-                detail: "group rejected by channel policy".into(),
-            });
+            return Some(RejectReason::GroupNotAllowed);
         }
 
         if policy.require_mention && !message.mentioned_bot && !message.mention_all {
-            return Some(RejectEvent {
-                reason: RejectReason::NoMention,
-                event_key,
-                detail: "group message did not mention the bot".into(),
-            });
+            return Some(RejectReason::NoMention);
         }
 
         if message.mention_all && !policy.respond_to_mention_all {
-            return Some(RejectEvent {
-                reason: RejectReason::MentionAll,
-                event_key,
-                detail: "mention-all message rejected by channel policy".into(),
-            });
+            return Some(RejectReason::MentionAll);
         }
 
         None
     }
 
     fn evaluate_dm_policy(
-        &self,
         message: &NormalizedMessage,
-        event_key: Option<MessageId>,
         policy: &ChannelPolicy,
-    ) -> Option<RejectEvent> {
+        tenant: &str,
+    ) -> Option<RejectReason> {
         match policy.dm_mode {
             DmMode::Open => None,
-            DmMode::Disabled => Some(RejectEvent {
-                reason: RejectReason::DmDisabled,
-                event_key,
-                detail: "DM rejected by channel policy".into(),
-            }),
+            DmMode::Disabled => Some(RejectReason::DmDisabled),
             DmMode::Allowlist => {
                 let allowed = policy
                     .dm_allowlist
                     .as_ref()
-                    .is_some_and(|ids| message.sender.matches_any(ids));
+                    .is_some_and(|ids| message.sender.matches_any(ids, tenant));
                 if allowed {
                     None
                 } else {
-                    Some(RejectEvent {
-                        reason: RejectReason::SenderNotAllowed,
-                        event_key,
-                        detail: "DM sender rejected by channel policy".into(),
-                    })
+                    Some(RejectReason::SenderNotAllowed)
                 }
             }
         }
     }
 
-    pub(super) fn remember_bot_identity(&self, identity: BotIdentity) {
-        lock(&self.bot_cache).remember(identity);
-    }
-
-    pub(super) fn fresh_bot_identity(&self) -> Option<BotIdentity> {
-        lock(&self.bot_cache).fresh()
-    }
-
-    pub(super) fn stale_bot_identity(&self) -> Option<BotIdentity> {
-        lock(&self.bot_cache).identity.clone()
-    }
-
-    pub(super) fn throttled_stale_bot_identity(&self) -> Option<BotIdentity> {
-        lock(&self.bot_cache).throttled_stale()
-    }
-
-    pub(super) fn mark_bot_identity_failure(&self) {
-        lock(&self.bot_cache).last_failure_at = Some(Instant::now());
+    pub(super) fn remember_bot_identity(
+        &self,
+        tenant_key: &str,
+        identity: BotIdentity,
+    ) -> Result<(), LarkError> {
+        self.bot_cache.remember(&self.app_id, tenant_key, identity)
     }
 
     pub(super) async fn get_bot_identity(
@@ -253,56 +243,29 @@ impl ChannelState {
         client: &LarkClient,
         option: &RequestOption,
     ) -> Result<BotIdentity, LarkError> {
-        if let Some(identity) = self.fresh_bot_identity() {
-            return Ok(identity);
+        if client.config().app_id() != self.app_id.as_str() {
+            return Err(EventError::ChannelApp.into());
         }
-        if let Some(identity) = self.throttled_stale_bot_identity() {
-            return Ok(identity);
-        }
-
-        let _guard = self.bot_refresh.lock().await;
-
-        if let Some(identity) = self.fresh_bot_identity() {
-            return Ok(identity);
-        }
-        if let Some(identity) = self.throttled_stale_bot_identity() {
-            return Ok(identity);
-        }
-
-        match fetch_bot_identity(client, option).await {
-            Ok(identity) => {
-                self.remember_bot_identity(identity.clone());
-                Ok(identity)
-            }
-            Err(err) => {
-                self.mark_bot_identity_failure();
-                if let Some(identity) = self.stale_bot_identity() {
-                    Ok(identity)
-                } else {
-                    Err(err)
-                }
-            }
-        }
-    }
-
-    fn is_bot_sender(&self, sender: &ChannelSender) -> bool {
-        if matches!(sender.sender_type.as_str(), "app" | "bot") {
-            return true;
-        }
-        lock(&self.bot_cache).matches_user(sender.user_id.as_ref())
+        self.bot_cache.get(client, option).await
     }
 }
 
 pub(super) enum DeliveryOutcome<'a> {
-    Accepted(Delivery<'a>),
-    Rejected(RejectEvent, Delivery<'a>),
-    Pending(RejectEvent),
+    Reserved(Delivery<'a>),
+    Duplicate,
+    Pending,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq, Hash)]
+struct DeliveryId {
+    tenant_key: String,
+    message_id: MessageId,
 }
 
 // Only the ID is reserved while callbacks run. Dropping their future releases it.
 pub(super) struct Delivery<'a> {
     cache: &'a Mutex<DedupCache>,
-    key: Option<MessageId>,
+    key: Option<DeliveryId>,
 }
 
 impl Delivery<'_> {
@@ -325,10 +288,10 @@ impl Drop for Delivery<'_> {
 
 #[derive(Debug)]
 struct DedupCache {
-    pending: HashSet<MessageId>,
+    pending: HashSet<DeliveryId>,
     capacity: usize,
-    seen: HashSet<MessageId>,
-    order: VecDeque<MessageId>,
+    seen: HashSet<DeliveryId>,
+    order: VecDeque<DeliveryId>,
 }
 
 impl DedupCache {
@@ -350,19 +313,9 @@ impl DedupCache {
         }
     }
 
-    fn insert(&mut self, key: MessageId) {
+    fn insert(&mut self, key: DeliveryId) {
         self.seen.insert(key.clone());
         self.order.push_back(key);
         self.resize(self.capacity);
     }
-}
-
-fn is_stale(create_time: &str, max_age: Duration) -> bool {
-    let Ok(create_ms) = create_time.parse::<u128>() else {
-        return false;
-    };
-    let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH) else {
-        return false;
-    };
-    now.as_millis().saturating_sub(create_ms) > max_age.as_millis()
 }

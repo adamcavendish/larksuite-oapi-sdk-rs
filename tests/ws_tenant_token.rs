@@ -9,10 +9,18 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+#[cfg(feature = "channel")]
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use common::{http_response, http_response_with_headers, mock_server_with_requests};
 use futures_util::{SinkExt as _, StreamExt as _};
+#[cfg(feature = "channel")]
+use larksuite_oapi_sdk_rs::EventError;
+#[cfg(feature = "channel")]
+use larksuite_oapi_sdk_rs::channel::{BotIdentity, Channel};
+#[cfg(feature = "channel")]
+use larksuite_oapi_sdk_rs::event::{CardActionTriggerResponse, EventReq, Toast};
 use larksuite_oapi_sdk_rs::ws::{
     TenantAccessTokenProvider, TenantDPoPBindingProvider, WsClient, proto,
 };
@@ -1349,5 +1357,191 @@ async fn callback_panics_leave_the_session_available_for_the_next_event() {
     assert_eq!(events.try_recv().unwrap(), "ready");
     assert_eq!(events.try_recv().unwrap(), "disconnected");
     assert_eq!(control.connection_id(), None);
+    server.abort();
+}
+
+#[cfg(feature = "channel")]
+fn channel_delivery_frame(seq: u64, callback: bool) -> proto::Frame {
+    let (key, event) = if callback {
+        (
+            "card.action.trigger",
+            serde_json::json!({"action":{"tag":"button","value":{"sequence":seq}}}),
+        )
+    } else {
+        (
+            "im.message.receive_v1",
+            serde_json::json!({
+                "sender":{"sender_type":"user","sender_id":{"open_id":"ou_user"},"tenant_key":"external"},
+                "message":{"message_id":"om_same","chat_type":"p2p","message_type":"text","content":"{}",
+                           "create_time": SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis().to_string()}
+            }),
+        )
+    };
+    proto::Frame {
+        seq_id: seq,
+        method: 1,
+        headers: vec![proto::Header { key:"type".into(), value:"event".into() }],
+        payload: Some(serde_json::to_vec(&serde_json::json!({
+            "schema":"2.0","header":{"event_type":key,"app_id":"app-id","tenant_key":"receiver","event_id":format!("ev_{seq}")},"event":event
+        })).unwrap()),
+        ..Default::default()
+    }
+}
+
+#[cfg(feature = "channel")]
+#[tokio::test]
+async fn channel_acknowledges_only_completed_dispatch_and_keeps_state_across_reconnects() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gateway = listener.local_addr().unwrap();
+    let response = |device| {
+        http_response(
+            200,
+            &serde_json::json!({"code":0,"data":{
+                "URL":format!("ws://{gateway}/?device_id={device}&service_id=1")
+            }})
+            .to_string(),
+        )
+    };
+    let (addr, server, requests) =
+        mock_server_with_requests(vec![response("first"), response("second")]).await;
+    let (tx, mut lifecycle) = mpsc::unbounded_channel();
+    let ready = tx.clone();
+    let disconnect = tx.clone();
+    let reconnect = tx.clone();
+    let (panic_tx, mut panics) = mpsc::unbounded_channel();
+    let card_panic = panic_tx.clone();
+    let deliveries = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&deliveries);
+    let responses = Arc::new(AtomicUsize::new(0));
+    let replied = Arc::clone(&responses);
+    let channel = Channel::builder(&client(addr), EventDispatcher::new("verify", ""))
+        .bot_identity(
+            "receiver",
+            BotIdentity {
+                open_id: Some("ou_bot".parse().unwrap()),
+                ..Default::default()
+            },
+        )
+        .on_message(move |message| {
+            let attempt = count.fetch_add(1, Ordering::SeqCst);
+            let signal = panic_tx.clone();
+            async move {
+                assert_eq!(message.context.as_ref().unwrap().tenant_key, "receiver");
+                assert_eq!(message.sender.tenant_key, "external");
+                match attempt {
+                    0 => {
+                        signal.send("message").unwrap();
+                        panic!("message panic")
+                    }
+                    1 => Err(LarkError::Event(EventError::Handler)),
+                    _ => Ok(()),
+                }
+            }
+        })
+        .respond_to_card_action(move |action| {
+            let signal = card_panic.clone();
+            replied.fetch_add(1, Ordering::SeqCst);
+            async move {
+                match action.as_request().event_id.as_deref() {
+                    Some("ev_5") => Err(LarkError::Event(EventError::Handler)),
+                    Some("ev_6") => {
+                        signal.send("card").unwrap();
+                        panic!("card panic")
+                    }
+                    _ => {
+                        Ok(CardActionTriggerResponse::acknowledge().toast(Toast::new("received")?))
+                    }
+                }
+            }
+        })
+        .on_ready(move || ready.send("ready").unwrap())
+        .on_reconnecting(move || reconnect.send("reconnecting").unwrap())
+        .on_reconnected(move || tx.send("reconnected").unwrap())
+        .on_disconnected(move || disconnect.send("disconnected").unwrap())
+        .build()
+        .unwrap();
+    // The exact same unsigned payload is rejected at the HTTP boundary.
+    let unsigned = channel
+        .dispatcher()
+        .handle(EventReq {
+            headers: Default::default(),
+            body: channel_delivery_frame(1, false).payload.unwrap(),
+            request_uri: "/events".into(),
+        })
+        .await;
+    assert_eq!(unsigned.status_code, 500);
+    assert_eq!(deliveries.load(Ordering::SeqCst), 0);
+
+    let control = channel.control();
+    let running = tokio::spawn(channel.start());
+    timeout(Duration::from_secs(15), async {
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut peer = tokio_tungstenite::accept_async(socket).await.unwrap();
+        assert_eq!(lifecycle.recv().await, Some("ready"));
+        assert_eq!(control.connection_id().as_deref(), Some("first"));
+        for seq in 1..=7 {
+            let frame = channel_delivery_frame(seq, seq >= 5);
+            peer.send(Message::Binary(frame.encode_to_vec().into()))
+                .await
+                .unwrap();
+            if matches!(seq, 1 | 6) {
+                assert_eq!(
+                    panics.recv().await,
+                    Some(if seq == 1 { "message" } else { "card" })
+                );
+                continue;
+            }
+            let bytes = peer.next().await.unwrap().unwrap().into_data();
+            let ack = proto::Frame::decode(bytes).unwrap();
+            // The next completed delivery must be the first ACK after a panic.
+            assert_eq!(ack.seq_id, seq);
+            let body = serde_json::from_slice::<Value>(&ack.payload.unwrap()).unwrap();
+            match seq {
+                2 | 5 => assert_eq!(body, serde_json::json!({"code":500})),
+                3 | 4 => assert_eq!(body, serde_json::json!({"code":200})),
+                7 => {
+                    assert_eq!(body["code"], 200);
+                    let data = base64::engine::general_purpose::STANDARD
+                        .decode(body["data"].as_str().unwrap())
+                        .unwrap();
+                    assert_eq!(
+                        serde_json::from_slice::<Value>(&data).unwrap(),
+                        serde_json::json!({"toast":{"type":"info","content":"received"}})
+                    );
+                }
+                _ => unreachable!(),
+            }
+        }
+        peer.close(None).await.unwrap();
+        assert_eq!(lifecycle.recv().await, Some("disconnected"));
+        assert_eq!(lifecycle.recv().await, Some("reconnecting"));
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut second = tokio_tungstenite::accept_async(socket).await.unwrap();
+        assert_eq!(lifecycle.recv().await, Some("reconnected"));
+        assert_eq!(lifecycle.recv().await, Some("ready"));
+        assert_eq!(control.connection_id().as_deref(), Some("second"));
+        second
+            .send(Message::Binary(
+                channel_delivery_frame(8, false).encode_to_vec().into(),
+            ))
+            .await
+            .unwrap();
+        let bytes = second.next().await.unwrap().unwrap().into_data();
+        let duplicate = proto::Frame::decode(bytes).unwrap();
+        assert_eq!(duplicate.seq_id, 8);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&duplicate.payload.unwrap()).unwrap(),
+            serde_json::json!({"code":200})
+        );
+        control.close_and_wait().await;
+        running.await.unwrap().unwrap();
+        assert_eq!(lifecycle.recv().await, Some("disconnected"));
+    })
+    .await
+    .unwrap();
+    assert_eq!(control.connection_id(), None);
+    assert_eq!(deliveries.load(Ordering::SeqCst), 3);
+    assert_eq!(responses.load(Ordering::SeqCst), 3);
+    assert_eq!(requests.lock().unwrap().len(), 2);
     server.abort();
 }

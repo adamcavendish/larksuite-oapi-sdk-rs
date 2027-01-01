@@ -315,10 +315,14 @@ delivery has [separate ACK behavior](#websocket-callbacks-and-shutdown).
 Subscribe to `card.action.trigger` and register
 `EventDispatcher::on_card_action_trigger` for HTTP or WebSocket. Registering
 both the modern and legacy subscriptions can deliver the same click twice.
-With the `channel` feature, `on_card_action` receives the complete
-`CardActionTriggerRequest` through the `NormalizedCardAction` alias. An
-explicit dispatcher callback takes precedence. The channel fallback
-acknowledges successful handlers with `{}` and cannot replace the card.
+With the `channel` feature, `on_card_action`, `on_event` and a channel
+responder share one `Arc<NormalizedCardAction>`. Call `action.as_request()`
+to borrow the complete `CardActionTriggerRequest`.
+An explicit dispatcher callback retains the reply. Alternatively, register
+one `respond_to_card_action` handler on the channel. With observers alone
+a successful callback acknowledges the click with `{}`. Observers and the
+responder share the three-second deadline. A failing observer prevents a
+successful reply.
 
 If you named the low-level `CallbackHandlerFn` alias directly, its inputs
 are now an optional event header and the owned event value. Its future
@@ -334,6 +338,16 @@ access to the target message and its current revision. A verified request
 can still carry a stale or unauthorized action. Some hosts omit message
 or chat IDs. Use `ReceivedId::require()` only where your operation needs
 one. The user ID requires `contact:user.employee_id:readonly`.
+
+`ChannelEvent` and `NormalizedCardAction` are in-process deliveries.
+Version 0.5 removes their Serde implementations. Use the application's
+0.4 schema for existing records. For a queue or database, write a versioned
+record with the configured app ID, verified receiving tenant, event ID and
+the authorized actor, target and action your job needs. Reject missing
+routing information if your job requires it. Exclude update tokens and
+raw form data.
+Serializing `action.as_request()` explicitly produces the protocol body.
+It can include the update token and omits `event_id` and `app_tenant_key`.
 
 The [platform response window](https://open.feishu.cn/document/uAjLw4CM/ukzMukzMukzM/feishu-cards/handle-card-callbacks)
 is **three seconds**. Run both modern and legacy HTTP card handlers on a
@@ -909,17 +923,19 @@ client
 # }
 ```
 
-Use the optional `axum` feature for Axum HTTP adapters. The optional `messaging`
-feature provides outbound send, reply, update, upload, and download operations
-without WebSocket dependencies. The optional `channel` feature adds inbound
-message normalization and runtime policy controls and enables both `messaging`
-and `ws`.
-
 ## IM message receive events
+
+Default features include HTTP dispatch, receiving and decoding message
+content, sending single messages and transferring attachments by key.
+Enable `axum` for HTTP adapters or `ws` for long connections.
+Enable `messaging` for [long messages](long-messages.md), coalesced edits,
+and uploads from a file or URL. Combining `ws` and `messaging` leaves
+runtime policy disabled. The `channel` feature adds that policy and
+enables both of these features.
 
 The typed `im.message.receive_v1` handler receives a `P2MessageReceiveV1`.
 Use `event.message.identifiers()?` to check the selected message, then pass
-`ids.message_id()` directly to the IM or channel reply API. See the
+`ids.message_id()` directly to the IM reply API. See the
 [identifier guide](identifiers.md) for handling partial sender identities
 and malformed message relationships.
 Read `sender.is_agent` and each `message.mentions[i].is_agent` to identify
@@ -955,30 +971,217 @@ fn mention_count(event: &P2MessageReceiveV1) -> Result<Option<usize>, LarkError>
 
 ## Inbound message delivery
 
+Use `EventDispatcher` directly for a typed subscription. Enable `channel`
+only when the application needs admission, tenant-scoped bot identity,
+deduplication or observers. Add `ws` alone to run the dispatcher on a long
+connection. A channel owns the client handle and its dispatcher. Build it
+before starting either transport.
+
+```rust,no_run
+# #[cfg(feature = "channel")]
+# async fn run(client: &larksuite_oapi_sdk_rs::LarkClient, dispatcher: larksuite_oapi_sdk_rs::EventDispatcher) -> Result<(), Box<dyn std::error::Error>> {
+use larksuite_oapi_sdk_rs::channel::{BotIdentity, Channel};
+use larksuite_oapi_sdk_rs::event::{CardActionTriggerResponse, Toast};
+use larksuite_oapi_sdk_rs::service::im::DecodeOptions;
+
+let channel = Channel::builder(client, dispatcher)
+    .bot_identity("receiving-tenant", BotIdentity {
+        open_id: Some("ou_bot".parse()?),
+        ..Default::default()
+    })
+    .on_message(|message| async move {
+        let body = message.decode_content(&DecodeOptions::default())?;
+        let _attachments = body.attachments().count();
+        // Await durable enqueue here if successful delivery requires it.
+        Ok(())
+    })
+    .respond_to_card_action(|action| async move {
+        // Authorize the operator and validate the action before accepting it.
+        let request = action.as_request();
+        let _operator = request.operator.as_ref();
+        Ok(CardActionTriggerResponse::acknowledge().toast(Toast::new("Received")?))
+    })
+    .build()?;
+let http_dispatcher = channel.dispatcher();
+let control = channel.control();
+// Pass http_dispatcher to the HTTP adapter when using webhooks.
+// Here the application limits the connection to one minute.
+let mut running = tokio::spawn(channel.start());
+tokio::select! {
+    result = &mut running => result??,
+    _ = tokio::time::sleep(std::time::Duration::from_secs(60)) => {
+        control.close_and_wait().await;
+        running.await??;
+    }
+}
+# Ok(())
+# }
+```
+
+`build()?` returns `IllegalParam` with `ParameterKind::Conflict` when two
+responders claim the same card action or a channel handler would shadow an
+ordinary dispatcher route. The channel registers only the routes used by
+its handlers. A general `on_event` observer subscribes to all supported
+routes. Message, reaction, membership, rejection and card observers share
+the delivered object through `Arc`. A typed handler runs before the general
+observers. A conflicting header `app_id` stops a channel card action
+before any observer or responder, including an existing dispatcher
+responder. Older deliveries that omit the app ID still work. A standalone
+dispatcher does not apply channel app checks.
+
+`dispatcher()` shares the same delivery state with HTTP and retains
+normal signature, token and decryption checks. Only the authenticated WS
+transport can bypass HTTP preprocessing.
+
+### Identity and admission
+
+The channel uses the client app ID and the receiving tenant key from the
+event **header**. The sender's tenant may be different in external chats.
+An absent or invalid tenant or a conflicting app ID fails automatic message
+delivery before a lookup. Read `message.context` to distinguish the receiving
+app, tenant and event from the sender. Bare `NormalizedMessage::from_event`
+has no envelope and leaves the context empty.
+
+Supply `bot_identity(tenant, identity)` in the builder or
+`remember_bot_identity(tenant, identity)?` after construction to pin a
+trusted identity without a lookup. Give at least one person ID and, when
+known, the matching app ID. Otherwise the channel uses a tenant token for
+`GET /open-apis/bot/v3/info`. Call `get_bot_identity` with a
+`RequestOption::tenant_key` to warm one receiving tenant or inspect a
+lookup failure. Supply only credentials for that tenant.
+
+Concurrent refreshes for one tenant share the same lookup. Other tenants
+can refresh independently. `BotIdentityCacheConfig` defaults to 256 entries,
+30 minutes of freshness, a one-minute cooldown after failure and no stale
+fallback. The minimum cooldown is 30 seconds. A nonzero `max_stale` permits
+bounded reuse after expiry only after a failed refresh. Pins and in-flight
+lookups are never evicted. If they fill the cache, a new tenant receives
+`EventError::BotIdentityCapacity`. When adding fields to an existing cache
+configuration, use `..Default::default()` for the new limits.
+
+The bot's own messages are always rejected. Other apps and bots require
+`allow_bot_senders(true)`. Explicit agent employees require
+`allow_agent_senders(true)`. An actor marked as both needs both permissions.
+A missing or unfamiliar `sender_type` returns `UnknownSenderType`.
+With the default 30-minute age limit, `message.create_time` must contain
+Unix milliseconds. A missing or malformed timestamp returns
+`InvalidCreateTime`. An older message returns `Stale`. Set
+`max_event_age(None)` to disable this check.
+
+Group allowlists use `ChatId`. Supply a receiving tenant and a `PersonId`
+to `allow_sender` and `allow_dm_sender`. An enabled list denies anyone
+missing from that tenant's entries. A local `UserId` must also come
+from the receiving tenant. To admit an external participant, list their
+open ID or union ID for the receiving tenant. ID kinds remain distinct
+even when their strings match.
+
+```rust
+# #[cfg(feature = "channel")]
+# fn example() -> Result<(), Box<dyn std::error::Error>> {
+use larksuite_oapi_sdk_rs::channel::{ChannelPolicy, DmMode};
+use larksuite_oapi_sdk_rs::id::PersonId;
+
+let local = PersonId::UserId("user_1".parse()?);
+let policy = ChannelPolicy::default()
+    .allow_sender("north", local.clone())
+    .dm_mode(DmMode::Allowlist)
+    .allow_dm_sender("north", local);
+// A local "user_1" in another tenant has no entry in either list.
+# Ok(())
+# }
+# #[cfg(feature = "channel")]
+# example().unwrap();
+```
+
+Only `p2p` uses DM policy. A missing or unrecognized chat type returns
+`RejectReason::UnknownChatType`. Group admission requires a bot mention
+by default. The channel matches one unambiguous structured identity to
+its visible `@_user_N` placeholder. A post can instead include a visible
+`<at>` tag with the same open ID as the structured mention. A structured
+mention of everyone also needs a visible `@_all` placeholder or a rich
+text mention of `all` and requires `respond_to_mention_all(true)`.
+A display name, prose containing `@all`, an escaped marker or code cannot
+establish a mention. A damaged body cannot establish one either. Disabling
+`require_mention` allows a caller to implement follow-up rules.
+
 `NormalizedMessage::from_event(event)?` checks message relationships and
 retains the original encoded body. Replace the old `text` and `resources`
 fields with `let body = message.decode_content(&DecodeOptions::default())?;`
 and use `body.text()` and `body.attachments()`. Resource placeholders require
 `RenderStyle::WithPlaceholders`. Meeting and calendar times are Unix
-milliseconds, so the application chooses a display timezone. The original
-body and structured mention records remain available even when decoding
-fails. A malformed ID
-stops automatic delivery before the bot identity lookup. Manual
-`accept_message` reports `RejectReason::InvalidIdentifier`. Group
-allowlists contain `ChatId` values. DM and sender allowlists contain
-`PersonId` values. An open ID never matches a tenant user ID with the
-same text.
+milliseconds, so the application chooses a display timezone. A malformed ID
+stops automatic delivery before the bot lookup. Manual admission reports
+`RejectReason::InvalidIdentifier`.
 
-With duplicate rejection enabled, automatic channel dispatch remembers a
-nonempty message ID only after every message handler and observer succeeds.
-A concurrent copy returns a failure ACK without running handlers again.
-Failure or cancellation releases the ID for redelivery. A completed duplicate
-goes through the normal rejection callbacks. Policy rejections and manual
-`accept_message` calls still record IDs immediately.
+### Shared references and separate topics
 
-Make side effects idempotent. An earlier handler can run again if a later
-handler or observer fails. Deduplication is local to the channel and bounded
-by its cache capacity. A failure ACK does not guarantee platform redelivery.
+Two replies can point to the same group announcement. Their distinct topic
+IDs and senders matter when deciding which conversation to resume. The
+following synthetic example keeps the reference and topic separate.
+
+```rust
+# #[cfg(feature = "channel")]
+# fn example() -> Result<(), Box<dyn std::error::Error>> {
+use larksuite_oapi_sdk_rs::channel::NormalizedMessage;
+use larksuite_oapi_sdk_rs::events::im::P2MessageReceiveV1;
+use serde_json::json;
+
+let reply = |sender: &str, id: &str, topic: &str| -> Result<NormalizedMessage, Box<dyn std::error::Error>> {
+    let event: P2MessageReceiveV1 = serde_json::from_value(json!({
+        "sender": {"sender_id": {"open_id": sender}},
+        "message": {
+            "message_id": id, "parent_id": "om_announcement",
+            "chat_id": "oc_group", "thread_id": topic,
+            "message_type": "text", "content": "{\"text\":\"Question\"}"
+        }
+    }))?;
+    Ok(NormalizedMessage::from_event(event)?)
+};
+let first = reply("ou_a", "om_a", "omt_a")?;
+let second = reply("ou_b", "om_b", "omt_b")?;
+assert_eq!(first.parent_id, second.parent_id);
+assert_ne!(first.thread_id, second.thread_id);
+assert_ne!(first.sender.user_id, second.sender.user_id);
+# Ok(())
+# }
+# #[cfg(feature = "channel")]
+# example().unwrap();
+```
+
+These values illustrate the policy decision. They do not establish which
+fields the platform supplies in every chat. Choose how to scope sessions
+by app, tenant, chat, topic and participant. The application decides when
+to resume without a mention, how long to keep unattached files and who can
+execute a command.
+
+### Completion, retries and shutdown
+
+With duplicate rejection enabled, the channel reserves each message ID
+within its app and receiving tenant. Automatic dispatch records completion
+only after every message handler and observer succeeds. A concurrent copy
+returns a failure ACK without invoking handlers again. A failed enqueue,
+handler error, unwind or cancellation releases the reservation. A completed
+duplicate goes through rejection callbacks. Match `RejectEvent::reason`
+in place of the former free-text `detail`. Read `RejectEvent::context`
+and `event_key` together to identify the app, tenant and message.
+A policy rejection is recorded immediately, even if its observer returns
+an error. A failed identity lookup reports `RejectReason::IdentityUnavailable`
+and permits another delivery.
+
+Manual `accept_message(tenant, event)` performs no network I/O. Supply a
+verified receiving tenant and a pinned or previously fetched identity.
+Manual acceptance and policy rejection immediately record the message ID.
+Missing context or identity leaves it available for another attempt.
+
+HTTP returns 200 on success or 500 for a handler error or an unwinding
+panic. WS sends a 200 ACK for success, with response data only for a
+successful callback. A returned error produces a 500 ACK without data.
+A caught panic produces no ACK. Neither failure mode guarantees redelivery.
+Keep effects idempotent because earlier handlers can run again. Completed
+deduplication entries are local and capacity bounded. Connection restarts
+within the channel retain them. Use `control()` for
+[shutdown and reconnect state](#websocket-callbacks-and-shutdown).
+Process locks, readiness probes and stop decisions belong to the application.
 
 ## Message attachments
 
@@ -992,7 +1195,9 @@ Constructing a query performs no I/O.
 
 ## Replies
 
-`ChannelMessaging::send` delegates to the [IM sender](im-chat-and-feed-groups.md#sending-and-forwarding-messages).
+Use the [IM sender](im-chat-and-feed-groups.md#sending-and-forwarding-messages)
+with any feature combination. The old `channel_messaging()` accessor and
+forwarding methods on `Channel` have been removed.
 Choose a new recipient or one of the three reply modes for every message.
 A missing parent, format rejection, timeout or incomplete receipt stops that
 operation. An application that wants a different destination or format can
@@ -1008,7 +1213,7 @@ let request = SendMessage::new(
     Destination::reply_in_thread(&"om_parent_message".parse()?),
     OutboundContent::markdown("A reply that stays in the topic"),
 ).uuid("order-42-status");
-let receipt = client.channel_messaging().send(&request, &RequestOption::default()).await?;
+let receipt = client.im().message.send(&request, &RequestOption::default()).await?;
 let topic = receipt.thread_id();
 # Ok(())
 # }
@@ -1016,8 +1221,8 @@ let topic = receipt.thread_id();
 
 ## Message updates
 
-Use `ChannelMessaging::edit_text` to update a text message. Use
-`ChannelMessaging::edit_card` for shared cards or published templates.
+Use `client.im().message.update` for an editable message and
+`client.im().message.patch` for shared cards or published templates.
 IM PATCH requires the original and replacement to be shared. See
 [`examples/card_send.rs`](../examples/card_send.rs) for Card JSON delivery and
 [`examples/card_action_handler.rs`](../examples/card_action_handler.rs) for
@@ -1025,11 +1230,12 @@ interactive callback responses.
 
 ```rust,no_run
 use larksuite_oapi_sdk_rs::card::v1::{Card, CardDocument, Config, Div, Element, Header, Text};
+use larksuite_oapi_sdk_rs::service::im::EditableContent;
 use larksuite_oapi_sdk_rs::{LarkClient, RequestOption};
 
 # async fn run() -> Result<(), Box<dyn std::error::Error>> {
 let client = LarkClient::builder("APP_ID", "APP_SECRET").build()?;
-let messaging = client.channel_messaging();
+let message = client.im().message;
 let card = CardDocument::new(
     Card::new()
         .config(Config::new().update_multi(true))
@@ -1037,11 +1243,15 @@ let card = CardDocument::new(
         .element(Element::Div(Div::new(Text::lark_md("Complete")))),
 )?;
 
-messaging
-    .edit_text(&"om_text_message".parse()?, "Updated status", &RequestOption::default())
+message
+    .update(
+        &"om_text_message".parse()?,
+        &EditableContent::Text("Updated status".into()),
+        &RequestOption::default(),
+    )
     .await?;
-messaging
-    .edit_card(
+message
+    .patch(
         &"om_card_message".parse()?,
         &card,
         &RequestOption::default(),

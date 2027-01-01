@@ -93,6 +93,22 @@ pub enum EventError {
     /// A caller-supplied handler could not process the event.
     #[error("event handler failed")]
     Handler,
+    /// The message has no usable tenant in the authenticated app envelope.
+    #[cfg(feature = "channel")]
+    #[error("missing or invalid channel tenant")]
+    ChannelTenant,
+    /// The supplied app does not match the channel's configured app.
+    #[cfg(feature = "channel")]
+    #[error("channel app mismatch")]
+    ChannelApp,
+    /// The channel could not establish the bot's identity for this delivery.
+    #[cfg(feature = "channel")]
+    #[error("channel bot identity unavailable")]
+    BotIdentityUnavailable,
+    /// Every slot is pinned or has a refresh in progress.
+    #[cfg(feature = "channel")]
+    #[error("channel bot identity cache has no available slot")]
+    BotIdentityCapacity,
     /// A duplicate delivery arrived during an in-progress handler.
     #[cfg(feature = "channel")]
     #[error("message is still being handled")]

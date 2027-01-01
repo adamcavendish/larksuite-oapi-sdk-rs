@@ -140,7 +140,8 @@ SDK encodes each ID as a single path segment.
 | Optional `msg_type` and `content` strings | A matching `OutboundContent` constructor. Use raw requests for unsupported wire types. |
 | `UpdateMessageReqBody` and `PatchMessageReqBody` | `EditableContent` for PUT, a `PatchableCard` for PATCH |
 | Forwarding body wrappers | Pass the source, `ForwardTarget`, optional UUID and request options directly |
-| `SendInput`, `SendTarget` and `SendResult` | `SendMessage`, `Destination` and `MessageReceipt`, also available via `channel_messaging().send` |
+| `SendInput`, `SendTarget` and `SendResult` | `SendMessage`, `Destination` and `MessageReceipt` via `client.im().message.send` |
+| `ChannelMessaging` and forwarding methods on `Channel` | Use IM directly for one send, edit, upload or download. Use [messaging](long-messages.md) for ordered sends and throttled edits. |
 | Implicit format fallback, rerouting and splitting | Select one request at a time. Preserve confirmed receipts before starting a new submission. |
 
 ### Request policy
