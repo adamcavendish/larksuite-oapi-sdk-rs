@@ -37,6 +37,9 @@ mod guide_doctests {
     #[doc = include_str!("../docs/api-errors.md")]
     mod api_errors {}
 
+    #[doc = include_str!("../docs/application-scopes.md")]
+    mod application_scopes {}
+
     #[doc = include_str!("../docs/attendance-user-tasks.md")]
     mod attendance_user_tasks {}
 

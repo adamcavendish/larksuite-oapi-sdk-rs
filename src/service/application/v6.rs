@@ -6,6 +6,11 @@ use crate::error::LarkError;
 use crate::req::RequestOption;
 use crate::service::common::{PageQuery, RestRequest};
 
+mod scopes;
+pub use scopes::{
+    GrantStatus, ScopeCheck, ScopeConclusion, ScopeGrants, ScopeIdentity, ScopeMatch, ScopeReport,
+};
+
 // ── Response helper ──
 
 // ── Response types ──
@@ -88,7 +93,7 @@ impl_resp_v2!(PatchApplicationVisibilityResp, ());
 
 impl_resp_v2!(ApplyScopeResp, ());
 
-impl_resp_v2!(ListScopeResp, ListScopeRespData);
+impl_resp_v2!(ListScopeResp, ListScopeRespData, redacted);
 
 // ── Generated response data ──
 
@@ -227,8 +232,9 @@ pub struct CheckWhiteBlackListApplicationVisibilityRespData {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ListScopeRespData {
-    #[serde(default)]
-    pub scopes: Vec<Scope>,
+    /// Missing or null means the platform did not supply a list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scopes: Option<Vec<Scope>>,
 }
 
 // ── Mutation request types ──────────────────────────────────────────────────
@@ -933,7 +939,7 @@ pub struct PlusMenu {
     pub mobile_app_link: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct Scope {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -943,6 +949,8 @@ pub struct Scope {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope_type: Option<String>,
 }
+
+redacted_debug!(Scope);
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]

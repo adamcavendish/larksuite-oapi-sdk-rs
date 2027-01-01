@@ -23,6 +23,8 @@ examples, features, and coverage.
   department and probation searches, and related events.
 - [Cards](cards.md) covers versioned Card JSON delivery, CardKit streaming,
   published Card Builder templates, and callbacks.
+- [Application scopes](application-scopes.md) checks tenant and user grants
+  against a single read-only scope list.
 - [API errors](api-errors.md) explains raw and effective error messages,
   structured diagnostics, and compatibility notes.
 - [Card protocol alignment](card-protocol.md) defines the source hierarchy and
