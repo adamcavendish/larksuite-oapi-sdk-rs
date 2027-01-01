@@ -326,7 +326,7 @@ impl<'a> RestRequest<'a> {
         self.send_envelope(transport::EnvelopeMode::Required)
     }
 
-    fn send_envelope<T>(
+    pub(super) fn send_envelope<T>(
         self,
         mode: transport::EnvelopeMode,
     ) -> BoxFuture<'a, Result<(ApiResp, RawResponse<T>), LarkError>>
