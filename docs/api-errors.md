@@ -54,6 +54,12 @@ Only `submission_state()` describes the whole resource request.
 
 ## Typed and raw responses
 
+Leave `RequestOption::file_download` disabled for service methods that use
+the shared REST JSON envelope decoder, including those that accept an empty
+body. They reject download mode with `IllegalParam` (`Unsupported`) before
+the transport looks up credentials or sends that request. Dedicated
+download methods select the response mode automatically.
+
 Ordinary and v2 typed responses reject a nonzero business code before
 decoding `data`, even on HTTP 200. Generated response types and `JsonResp`
 provide `into_data()?` when an application requires a value. Missing and null
@@ -77,8 +83,15 @@ endpoint's status and content requirements.
 `raw_request` returns an `ApiResp` without general envelope validation.
 Transport policies still apply, including gateway failures and managed token
 handling. Call `check_status()?` before saving a raw download.
-`raw_request_typed` decodes the envelope and leaves `RawResponse::data`
-optional. Per-item failures in a successful batch remain response data.
+
+`raw_request_typed` normally decodes the envelope and leaves
+`RawResponse::data` optional. Per-item failures in a successful batch remain
+response data. On routes with the standard retry and redirect policy,
+`file_download: true` skips decoding. The returned `ApiResp::raw_body` holds
+the bytes and `RawResponse::data` is `None`. The synthetic zero code does
+not confirm HTTP or business success. Call `check_status()?` on the
+`ApiResp` before using the bytes. Routes with restricted replay still
+decode JSON.
 
 ## Platform messages
 

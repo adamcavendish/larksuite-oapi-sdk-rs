@@ -708,7 +708,7 @@ async fn transport_typed_request_rendered_message_does_not_fail_success() {
     assert_eq!(raw.data.unwrap()["id"], "123");
 }
 
-// ── File download: skips JSON parsing ──
+// ── Raw typed file downloads ──
 
 #[tokio::test]
 async fn transport_file_download_skips_json_parse() {
@@ -718,6 +718,7 @@ async fn transport_file_download_skips_json_parse() {
             "Content-Disposition: attachment; filename=\"file.bin\"\r\nContent-Type: application/octet-stream\r\n",
             "binary-data",
         ),
+        http_response(403, r#"{"code":9,"msg":"denied"}"#),
     ])
     .await;
 
@@ -729,12 +730,45 @@ async fn transport_file_download_skips_json_parse() {
         file_download: true,
         ..Default::default()
     };
-    let (_resp, raw) = client
+    let (resp, raw) = client
         .raw_request_typed::<serde_json::Value>(&api_req, &option)
         .await
         .unwrap();
+    assert_eq!(resp.raw_body, b"binary-data");
     assert!(raw.data.is_none());
     assert!(raw.code_error.success());
+
+    let (resp, raw) = client
+        .raw_request_typed::<serde_json::Value>(&api_req, &option)
+        .await
+        .unwrap();
+    assert_eq!(resp.check_status().unwrap_err().status(), Some(403));
+    assert_eq!(resp.raw_body, br#"{"code":9,"msg":"denied"}"#);
+    assert!(raw.data.is_none());
+    assert!(raw.code_error.success());
+}
+
+#[tokio::test]
+async fn raw_file_mode_still_decodes_routes_with_restricted_replay() {
+    let (addr, server) = mock_server(vec![http_response(200, r#"{"code":9}"#)]).await;
+    let client = client_for(addr);
+    let option = RequestOption {
+        file_download: true,
+        ..common::tenant_option()
+    };
+    for endpoint in [
+        GoCompatibilityEndpoint::GetAilyV1AppStats,
+        GoCompatibilityEndpoint::PostContactV3UsersBasicBatch,
+    ] {
+        let meta = endpoint.meta();
+        let req = ApiReq::new(meta.method, meta.path);
+        let error = client
+            .raw_request_typed_with_token::<u32>(req, AccessTokenType::Tenant, &option)
+            .await
+            .unwrap_err();
+        assert_eq!(error.api_code(), Some(9));
+    }
+    server.abort();
 }
 
 #[tokio::test]

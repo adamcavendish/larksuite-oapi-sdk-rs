@@ -3663,9 +3663,10 @@ mod long_messages {
             .await;
             let client = client_for(addr);
             let mut edit = StreamUpdate::new("om_edit".parse().unwrap(), Duration::ZERO);
-            edit.push("A").unwrap();
             let mut invalid = batch_tenant();
             invalid.file_download = true;
+            assert!(edit.flush(&client, &invalid).await.unwrap().is_none());
+            edit.push("A").unwrap();
             let error = edit.flush(&client, &invalid).await.unwrap_err();
             assert_eq!(error.submission_state(), SubmissionState::NotSubmitted);
             assert!(requests.lock().unwrap().is_empty());

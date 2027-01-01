@@ -227,7 +227,10 @@ pub struct RequestOption {
     pub app_ticket: Option<String>,
     /// Send body as multipart/form-data.
     pub file_upload: bool,
-    /// Expect a binary file response instead of JSON.
+    /// Request file mode for [`crate::LarkClient::raw_request_typed`] on
+    /// routes with the standard retry and redirect policy.
+    /// Service methods using the shared JSON envelope decoder reject this option.
+    /// Dedicated download methods select their own response mode.
     pub file_download: bool,
     /// Extra headers merged into this request.
     pub headers: Option<HeaderMap>,

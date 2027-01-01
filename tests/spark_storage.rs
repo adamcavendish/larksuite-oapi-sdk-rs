@@ -1,10 +1,17 @@
 mod common;
 
-use common::{http_response, mock_server_with_requests};
-use larksuite_oapi_sdk_rs::service::spark::v1::{GetFileAppStorageQuery, ListFilesAppStorageQuery};
-use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+use std::net::SocketAddr;
 
-fn client(addr: std::net::SocketAddr) -> LarkClient {
+use larksuite_oapi_sdk_rs::service::spark::v1::{
+    DownloadAppStorageQuery, GetFileAppStorageQuery, ListFilesAppStorageQuery,
+};
+use larksuite_oapi_sdk_rs::{
+    GoCompatibilityEndpoint, LarkClient, LarkError, ParameterKind, RequestOption, SubmissionState,
+};
+
+use common::{check, http_response, http_response_with_headers, mock_server_with_requests};
+
+fn client(addr: SocketAddr) -> LarkClient {
     LarkClient::builder("app", "secret")
         .base_url(format!("http://{addr}"))
         .disable_token_cache()
@@ -185,19 +192,61 @@ async fn storage_management_preserves_api_errors_and_requires_user_auth() {
 }
 
 #[tokio::test]
-async fn storage_download_requires_user_and_selector_and_rejects_error_bodies() {
-    use larksuite_oapi_sdk_rs::service::spark::DownloadAppStorageQuery;
+async fn storage_download_accepts_file_mode_and_the_json_bridge_rejects_it() {
+    let (addr, server, requests) = mock_server_with_requests(vec![http_response_with_headers(
+        200,
+        "Content-Type: application/octet-stream\r\n",
+        "file\0bytes",
+    )])
+    .await;
+    let sdk = client(addr);
+    let option = RequestOption {
+        file_download: true,
+        ..user()
+    };
+    let error = sdk
+        .go_compatibility()
+        .request(
+            GoCompatibilityEndpoint::GetSparkV1AppsByAppIdStorage,
+            [("app_id", "app/1")],
+            [("file_key", "key")],
+            None,
+            &option,
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(&error, LarkError::IllegalParam(param)
+        if param.field == "file_download" && param.kind == ParameterKind::Unsupported));
+    assert_eq!(error.submission_state(), SubmissionState::NotSubmitted);
+    assert!(requests.lock().unwrap().is_empty());
 
+    let query = DownloadAppStorageQuery::new("app/1").file_key("key");
+    let file = sdk
+        .spark()
+        .app_storage
+        .download_by_query(&query, &option)
+        .await
+        .unwrap();
+    assert_eq!(file.data, b"file\0bytes");
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    check(
+        &requests[0],
+        "GET /open-apis/spark/v1/apps/app%2F1/storage?file_key=key",
+        "storage-user",
+        None,
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn storage_download_requires_user_and_selector_and_rejects_error_bodies() {
     let rejected = r#"{"code":123456,"msg":"private-echo"}"#;
     let (addr, server, requests) = mock_server_with_requests(vec![
         http_response(403, rejected),
         http_response(200, rejected),
         http_response(206, "partial"),
-        common::http_response_with_headers(
-            200,
-            "Content-Type: application/octet-stream\r\n",
-            rejected,
-        ),
+        http_response_with_headers(200, "Content-Type: application/octet-stream\r\n", rejected),
     ])
     .await;
     let client = client(addr);
