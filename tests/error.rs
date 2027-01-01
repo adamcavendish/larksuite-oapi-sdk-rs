@@ -192,6 +192,57 @@ async fn envelope_precedence_keeps_business_errors_separate_from_http_status() {
 }
 
 #[tokio::test]
+async fn json_resources_reject_download_mode_before_sending() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        http_response(400, "denied"),
+        http_response(200, r#"{"code":9,"msg":"denied"}"#),
+    ])
+    .await;
+    let sdk = client(addr, 1);
+    let opts = RequestOption {
+        file_download: true,
+        ..common::tenant_option()
+    };
+    let departments = sdk.contact().department;
+    let id = "department";
+    let managed = RequestOption {
+        file_download: true,
+        ..Default::default()
+    };
+    for error in [
+        departments.delete(id, None, &opts).await.unwrap_err(),
+        departments.get(id, None, None, &opts).await.unwrap_err(),
+        departments.get(id, None, None, &managed).await.unwrap_err(),
+    ] {
+        assert!(matches!(&error, LarkError::IllegalParam(param)
+            if param.field == "file_download" && param.kind == ParameterKind::Unsupported));
+        assert_eq!(error.submission_state(), SubmissionState::NotSubmitted);
+    }
+    assert!(requests.lock().unwrap().is_empty());
+
+    // These methods still accept custom headers and report the server's rejection.
+    let mut headers = http::HeaderMap::new();
+    headers.insert(
+        http::header::AUTHORIZATION,
+        "Bearer tenant-token".parse().unwrap(),
+    );
+    let json = RequestOption {
+        file_download: false,
+        headers: Some(headers),
+        ..opts
+    };
+    let delete = departments.delete(id, None, &json).await.unwrap_err();
+    assert_eq!(delete.submission_state(), SubmissionState::Rejected);
+    assert_eq!(delete.status(), Some(400));
+    let get = departments.get(id, None, None, &json).await.unwrap_err();
+    assert_eq!(get.submission_state(), SubmissionState::Rejected);
+    assert_eq!(get.status(), Some(200));
+    assert_eq!(get.api_code(), Some(9));
+    assert_eq!(requests.lock().unwrap().len(), 2);
+    server.abort();
+}
+
+#[tokio::test]
 async fn encoding_failure_and_malformed_receipt_are_distinct_and_redacted() {
     struct CannotEncode;
     impl serde::Serialize for CannotEncode {

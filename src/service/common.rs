@@ -34,12 +34,16 @@ pub(crate) fn validate_authorization(
     Ok(())
 }
 
-/// Download mode would skip decoding the platform's JSON error envelope.
 pub(crate) fn validate_json_options(
     config: &Config,
     option: &RequestOption,
 ) -> Result<(), LarkError> {
     validate_authorization(config, option)?;
+    validate_json_response_mode(option)
+}
+
+/// Download mode can bypass both HTTP status and JSON envelope checks.
+fn validate_json_response_mode(option: &RequestOption) -> Result<(), LarkError> {
     if option.file_download {
         return Err(LarkError::unsupported(
             "file_download",
@@ -334,6 +338,7 @@ impl<'a> RestRequest<'a> {
         T: for<'de> serde::Deserialize<'de> + Send + 'a,
     {
         Box::pin(async move {
+            validate_json_response_mode(self.option)?;
             let mut option;
             let request_option = if self.file_upload {
                 option = self.option.clone();

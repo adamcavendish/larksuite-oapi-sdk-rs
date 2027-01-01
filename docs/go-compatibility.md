@@ -30,6 +30,12 @@ the same transport behavior for its curated newer-Go-SDK endpoint set. See
 [`examples/raw_api.rs`](../examples/raw_api.rs) and
 [`examples/go_compatibility_endpoint.rs`](../examples/go_compatibility_endpoint.rs).
 
+Both bridge methods return `JsonResp` and reject `file_download: true`.
+For `GetSparkV1AppsByAppIdStorage`, use
+`client.spark().app_storage.download_by_query` to retrieve the file.
+Pass a user token and a `DownloadAppStorageQuery` with a file key or file URL.
+The dedicated method checks the response and returns bytes in `DownloadResp::data`.
+
 [Per-user bot menus](bot-menus.md) support typed and raw requests. POST
 and DELETE each make one attempt. DELETE carries the user ID in JSON.
 

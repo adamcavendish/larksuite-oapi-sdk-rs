@@ -43,6 +43,10 @@ impl LarkClient {
     /// Set [`ApiReq::supported_access_token_types`] to the token accepted by
     /// the endpoint, or use [`LarkClient::raw_request_typed_with_token`] for the
     /// common single-token case.
+    ///
+    /// With the standard retry and redirect policy, [`RequestOption::file_download`]
+    /// skips decoding. Check [`ApiResp::check_status`] before reading the bytes
+    /// from [`ApiResp::raw_body`]. The synthetic zero code does not confirm success.
     pub async fn raw_request_typed<T: for<'de> serde::Deserialize<'de>>(
         &self,
         api_req: &ApiReq,
