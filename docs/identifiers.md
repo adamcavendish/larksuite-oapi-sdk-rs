@@ -46,11 +46,12 @@ tenant, application and conversation ownership before using an ID.
 
 ## Working with incoming messages
 
-The event, IM history item and message response data expose
-`identifiers()`. This checks the selected message ID and the relationships
+The message in a `P2MessageReceiveV1` event, IM history items and message
+response data expose `identifiers()`. This checks the selected ID and the relationships
 the platform supplied. Chat, root, parent, thread, enclosing message and
 synchronized message references remain separate. A parent never supplies
-a missing thread.
+a missing thread. A legacy `P1MessageReceiveV1` instead exposes
+`open_message_id` as a `ReceivedId<MessageId>`.
 
 ```rust,no_run
 use larksuite_oapi_sdk_rs::events::im::P2MessageReceiveV1;

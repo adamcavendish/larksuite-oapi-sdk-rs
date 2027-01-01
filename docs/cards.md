@@ -156,7 +156,7 @@ assert_eq!(action.checked()?, Some(false));
 
 | Previous access | Current access |
 | --- | --- |
-| Required `request.action` | Match `Some(action)` or handle a missing action explicitly. The operator and context can also be absent. |
+| Required legacy HTTP `CardAction.action` | Match `Some(action)` or handle a missing action explicitly. The modern trigger's operator, context and action remain optional. |
 | `action.value` map or `action.raw_value` | Borrow `action.value()`, then call `as_object()` or `as_str()` on the supplied JSON. A JSON-looking string stays a string. |
 | `action.form_value` | Borrow `action.form_value()` or use `decode_form::<Fields>()?` independently of the action value. |
 | Public control fields | Call `tag()?`, `name()?`, `option()?`, `options()?`, `input_value()?`, `timezone()?` or `checked()?`. Absence gives `None`, empty values and false remain present. |

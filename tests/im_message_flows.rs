@@ -3163,7 +3163,7 @@ mod long_messages {
     use larksuite_oapi_sdk_rs::id::{ChatId, MessageId, PersonId};
     use larksuite_oapi_sdk_rs::messaging::{LongMessage, StreamUpdate};
     use larksuite_oapi_sdk_rs::service::im::{Destination, MentionTarget, MessageSendMode};
-    use larksuite_oapi_sdk_rs::{LarkClient, LarkError, SubmissionState};
+    use larksuite_oapi_sdk_rs::{LarkClient, LarkError, ParameterKind, SubmissionState};
     use serde_json::{Value, json};
 
     use super::{batch_tenant, batch_user, chat_recipient, client_for};
@@ -3543,7 +3543,11 @@ mod long_messages {
             } => {}
         }
         assert!(delivery.needs_reconciliation());
-        assert!(delivery.send_next(&client, &option).await.is_err());
+        assert!(matches!(
+            delivery.send_next(&client, &option).await,
+            Err(LarkError::IllegalParam(reason))
+                if reason.field == "part" && reason.kind == ParameterKind::Conflict
+        ));
         delivery.confirm_not_sent("stable").unwrap();
         assert_eq!(delivery.next_part().unwrap().key(), "stable");
         assert!(!delivery.needs_reconciliation());

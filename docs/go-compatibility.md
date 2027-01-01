@@ -14,8 +14,10 @@ protocol needs its own source-of-truth inventory, fixtures, and CI gate. See
 ## Raw requests and the Go bridge
 
 Prefer a dedicated service resource when one exists. Named `*_by_query` methods
-keep request paths, filters, and bodies explicit, while older positional methods
-remain as compatibility adapters where they were already public.
+keep request paths, filters and bodies explicit. The bridge preserves its
+wire operations independently of Rust method signatures. See the
+[0.5 migration guide](migration-0.5.md) for changes to positional arguments,
+request bodies and responses.
 
 The [typed operation index](typed-service-operations.md) lists the Rust
 entry points and accepted tokens for the corresponding bridge routes.
@@ -24,9 +26,12 @@ connection count with a tenant token. The bridge remains available to
 callers that already construct generic requests.
 
 For an endpoint without a generated Rust resource, use `ApiReq` through the raw
-request APIs. Token selection, request IDs, retries, and error handling remain
-the same as for typed resources. The `client.go_compatibility()` bridge provides
-the same transport behavior for its curated newer-Go-SDK endpoint set. See
+request APIs. Typed resources, raw calls and `client.go_compatibility()`
+start with a shared route policy. Typed methods can add validation and
+limit retries or redirects. For example, Base role deletion makes one
+attempt through `role().delete`. A raw DELETE on that route uses the
+standard policy. Choose the [response checks](api-errors.md#typed-and-raw-responses)
+you need when calling the raw APIs. See
 [`examples/raw_api.rs`](../examples/raw_api.rs) and
 [`examples/go_compatibility_endpoint.rs`](../examples/go_compatibility_endpoint.rs).
 

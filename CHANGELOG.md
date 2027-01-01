@@ -1,5 +1,70 @@
 # Changelog
 
+## [0.5.0]
+
+### Upgrading from 0.4.0
+
+Set `larksuite-oapi-sdk-rs = "0.5.0"` and keep Rust 1.95.0 or later.
+This release changes public Rust APIs and some delivery defaults. The
+[migration guide](https://github.com/adamcavendish/larksuite-oapi-sdk-rs/blob/0.5.0/docs/migration-0.5.md)
+maps the removed methods, request bodies, response fields and feature flags
+to their replacements.
+
+### Sending and reading messages
+
+- Parse separate message, chat, thread, user, file, card and document IDs.
+  Use `UserIdentity` for the aggregate incoming user fields. Docx raw
+  content now returns text directly and distinguishes missing from empty.
+- Replace `SendInput` and string-based IM create and reply bodies with
+  `SendMessage`. A successful send returns a checked `MessageReceipt`.
+  A failed reply stays on its original route. Edits, recalls, reactions
+  and merged forwards retain their own response contracts.
+- Upload an attachment explicitly and keep its typed key for later sends.
+  Complete downloads expose the content type, an independent resume
+  limit and bounded collection. Use `messaging` for file and URL sources.
+- Decode incoming events, history and forwarded messages through the
+  same interface. Read localized posts and nested cards, keep the original
+  embedded content and verify the message and scope before using a quote.
+- Use `messaging::LongMessage` to plan UTF-8 and JSON byte limits, keep
+  part keys and resume after a partial delivery. Markdown posts and plain
+  text are separate choices.
+
+### Cards and events
+
+- Validate Card JSON 1.0 and 2.0 documents before sending. Reuse a checked
+  2.0 document with CardKit. Encode button actions with application types,
+  decode form values independently and return a checked toast or card.
+- Prepare and persist CardKit updates before submission. Text and document
+  updates share a sequence. With `messaging`, save a delivery and buffer
+  complete snapshots through the final streaming-mode change.
+- Keep single IM operations and callbacks available with default features
+  or `ws` alone. Use `channel` for inbound admission, shared observers and
+  tenant-scoped bot identity and deduplication. Register one card responder.
+  Store an application record for queued work. Channel events and their
+  card actions no longer implement Serde.
+
+### Request behavior and diagnostics
+
+- Rename `max_retries` to `max_attempts`. The first request counts, the
+  default is two and zero fails client construction. Use one to turn off
+  retries. IM delivery requires a valid key for replay. IM uploads and
+  CardKit writes make at most one attempt.
+- Inspect `LarkError::submission_state` before repeating a write. A missing
+  receipt or a lost response needs reconciliation. Use the SDK's status,
+  code, log ID and cause accessors in place of dependency error matching.
+- Leave `file_download` off for service methods using the shared REST
+  JSON decoder and for the Go bridge. These calls now reject the option
+  to prevent silent success on a platform error. Use dedicated download
+  methods for files.
+- Writes returning `EmptyResp` or `EmptyRespV2` accept zero-byte 2xx
+  responses. Base role deletion and the advanced permission switch still
+  check nested business errors when a response body is present.
+- Inspect application scope grants by tenant or user identity. Missing
+  data and unknown grant states remain distinguishable from denial.
+- Keep credentials and raw request, response and webhook data out of
+  wrapper `Debug` output. Direct field access and serialization still
+  expose the original values.
+
 ## [0.4.0] - 2026-12-31
 
 ### Upgrading from 0.3.14
@@ -804,6 +869,7 @@ Initial release of larksuite-oapi-sdk-rs, a Rust port of the
 
 - Rust 1.95.0+, edition 2024
 
+[0.5.0]: https://github.com/adamcavendish/larksuite-oapi-sdk-rs/releases/tag/0.5.0
 [0.4.0]: https://github.com/adamcavendish/larksuite-oapi-sdk-rs/releases/tag/0.4.0
 [0.3.14]: https://github.com/adamcavendish/larksuite-oapi-sdk-rs/releases/tag/0.3.14
 [0.3.13]: https://github.com/adamcavendish/larksuite-oapi-sdk-rs/releases/tag/0.3.13

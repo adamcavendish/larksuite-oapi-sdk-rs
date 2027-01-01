@@ -8,6 +8,10 @@
 //! let client = LarkClient::builder("APP_ID", "APP_SECRET").build().unwrap();
 //! ```
 //!
+//! Upgrading from 0.4? See the
+//! [migration guide](https://github.com/adamcavendish/larksuite-oapi-sdk-rs/blob/0.5.0/docs/migration-0.5.md)
+//! for typed IDs, delivery receipts, error handling and feature selection.
+//!
 //! # Features
 //!
 //! - **REST services** — 56+ service modules under [`service`] covering IM, Calendar, Drive, etc.
@@ -17,12 +21,15 @@
 //! - **IM messages** — send, reply, edit, upload, download and decode received content with [service::im].
 //! - **Long messages** — use `messaging` to plan byte-bounded posts, resume partial deliveries and throttle text edits.
 //! - **Channel runtime** — feature-gated (`channel`) tenant-scoped admission, deduplication and observers. Enables `messaging` and `ws`.
-//! - **WebSocket client** — feature-gated (`ws`) persistent long-connection event stream via [`ws::WsClient`].
+//! - **WebSocket client** — enable `ws` to receive events over a persistent connection with `ws::WsClient`.
 //! - **Axum adapter** — feature-gated (`axum`) integration for HTTP servers.
 
 // Keep the guides standalone in rustdoc while testing their Markdown examples.
 #[cfg(doctest)]
 mod guide_doctests {
+    #[doc = include_str!("../docs/migration-0.5.md")]
+    mod migration {}
+
     #[doc = include_str!("../docs/identifiers.md")]
     mod identifiers {}
 

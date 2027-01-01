@@ -12,6 +12,16 @@ Most examples use this shape:
 - call a typed service resource such as `client.im().message`
 - use `*_by_query` methods when an API has several query parameters
 
+## Upgrading a bot from 0.4
+
+The [migration guide](../docs/migration-0.5.md) follows a reply from an
+incoming event to its receipt. Try these examples without credentials.
+
+- [Error handling](error_handling.rs) shows when to check a write outcome.
+- [Card controls](card_controls.rs) builds validated forms and action rows.
+- [Card actions](card_action_handler.rs) processes a synthetic click twice
+  and queues the business action once.
+
 ## Core examples
 
 | Example | Service | Scenario | Required env vars | Command |

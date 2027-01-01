@@ -66,18 +66,27 @@ logs.
 
 ```toml
 [dependencies]
-larksuite-oapi-sdk-rs = "0.4.0"
+larksuite-oapi-sdk-rs = "0.5.0"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
-The minimum supported Rust version is 1.95.0.
+The minimum supported Rust version is 1.95.0. The Quick Start uses Tokio's
+`#[tokio::main]` macro.
 
-Upgrading from 0.3? See the [0.4.0 migration guide](#migration-from-03)
-for import changes, new error variants and request fields.
+The HTTP client uses the ring provider for rustls. To choose a different
+process-wide default, install it before calling `LarkClient::builder(...)`.
+Otherwise the SDK installs ring. Since 0.23.48, rustls deprecates the ring
+provider constructor because ring lacks post-quantum algorithms. The HTTP
+client keeps its explicit provider regardless of the process default.
+
+Upgrading from 0.4? Start with the [0.5 migration guide](docs/migration-0.5.md)
+for changed signatures, message delivery guarantees and feature selection.
+For older versions, first review the [0.4 upgrade notes](#migration-from-03).
 
 ## Quick Start
 
-See the [identifier migration guide](docs/identifiers.md) for the changes to
-message, chat, user, resource, card and document IDs since 0.4.
+See the [identifier migration guide](docs/identifiers.md) for the 0.5
+changes to message, chat, user, resource, card and document IDs.
 
 Build a client once, then call a typed resource. The SDK handles tenant-token
 acquisition and request authentication for this endpoint.
@@ -118,11 +127,13 @@ If you provide a token in `RequestOption`, handle its rejection in your
 application. The SDK never switches identities or replays a request in
 response to rejection of a caller-supplied token.
 
-HTTP requests made by `LarkClient` (including authentication and DPoP) and
-standalone app registration honor `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY`.
-Lowercase variants are supported; uppercase values take precedence. Set these
+Platform HTTP requests made by `LarkClient` (including authentication and
+DPoP) and standalone app registration honor `HTTP_PROXY`, `HTTPS_PROXY` and
+`NO_PROXY`. Uppercase values take precedence over lowercase ones. Set these
 before constructing the client or starting registration. Without proxy settings,
-requests connect directly. WebSocket connections use their separate connector.
+requests connect directly. With `UploadSource::Url` the SDK fetches the
+external file directly, without redirects or a system proxy. The subsequent
+upload uses the platform client. WebSockets use a separate connector.
 
 ## Common Flows
 
@@ -268,6 +279,17 @@ and [the event example](examples/event_handler.rs).
   slide operations with version-history support.
 - [Documentation index](docs/README.md): detailed guides and runnable examples.
 
+## Migration from 0.4
+
+Use a typed destination and content with `client.im().message.send`. A
+successful call returns a checked message ID. If a write fails, check
+`error.submission_state()` before deciding whether to retry. `max_attempts`
+includes the first attempt. Move optional long-message workflows to
+`messaging` and use `channel` for inbound admission and deduplication.
+
+The [migration guide](docs/migration-0.5.md) walks through replying to a
+quoted message, moving off the removed wrappers and updating stored data.
+
 ## Migration from 0.3
 
 Update the dependency to `0.4.0` and retain the features you use. Run
@@ -322,7 +344,7 @@ separately does not enable the `channel` runtime API.
 
 ```toml
 [dependencies]
-larksuite-oapi-sdk-rs = { version = "0.4.0", features = ["ws", "axum"] }
+larksuite-oapi-sdk-rs = { version = "0.5.0", features = ["ws", "axum"] }
 ```
 
 ## API Coverage
