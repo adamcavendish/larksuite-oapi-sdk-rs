@@ -12,7 +12,7 @@ use serde_json::json;
 fn client(addr: std::net::SocketAddr) -> LarkClient {
     LarkClient::builder("cli_example", "secret")
         .base_url(format!("http://{addr}"))
-        .max_retries(2)
+        .max_attempts(2)
         .build()
         .unwrap()
 }
@@ -61,7 +61,7 @@ async fn base_and_table_reads_preserve_headers_and_never_fetch_related_collectio
     let client = LarkClient::builder("cli_example", "secret")
         .base_url(format!("http://{addr}"))
         .default_headers(headers.clone())
-        .max_retries(2)
+        .max_attempts(2)
         .build()
         .unwrap();
     let base = client.base_v3();

@@ -106,7 +106,7 @@ impl CompleteDownloadOptions {
     /// Limit extra range requests after interrupted HTTP 206 bodies across this download.
     /// Zero disables recovery. Normal range continuations do not consume this budget.
     ///
-    /// By default, each part can resume up to the client's `max_retries` minus one.
+    /// By default, each part can resume up to the client's `max_attempts` minus one.
     /// An explicit limit replaces that setting for body recovery only. The SDK still
     /// allows at most three consecutive resumes and three seconds of total backoff.
     pub fn max_resume_attempts(mut self, attempts: u32) -> Self {
@@ -389,7 +389,7 @@ impl CompleteMessageResourceStream<'_> {
                 _ => {
                     let exhausted = match self.resumes_left {
                         Some(left) => left == 0,
-                        None => self.consecutive_resumes + 1 >= self.config.max_retries(),
+                        None => self.consecutive_resumes + 1 >= self.config.max_attempts(),
                     };
                     if meta.status_code != 206
                         || self.total == Some(self.delivered)

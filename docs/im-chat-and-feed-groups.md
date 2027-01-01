@@ -65,7 +65,7 @@ Content-Type headers yield `None`.
 
 For example, a PDF importer can check the declared type before staging the
 file. It should still validate the contents before publishing the file.
-Here the download can resume once even on a client with `max_retries(1)`.
+Here the download can resume once even on a client with `max_attempts(1)`.
 
 ```rust,no_run
 use std::io::Write;
@@ -109,7 +109,7 @@ switches to 200, the stream checks the representation and skips the prefix
 already delivered. A full response without a known size relies on HTTP EOF.
 
 Only interrupted 206 bodies can resume. With `get_complete_stream_by_query`
-or default options, each part uses the client’s `max_retries` limit, including
+or default options, each part uses the client’s `max_attempts` limit, including
 the initial attempt. With `max_resume_attempts(n)`, all parts share a limit
 of `n` extra range fetches after interruptions. Zero disables recovery.
 Moving to the next range after a complete part costs no resume attempts.

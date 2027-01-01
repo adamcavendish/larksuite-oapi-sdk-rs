@@ -12,6 +12,15 @@ pub enum LarkError {
     #[error("illegal parameter: {0}")]
     IllegalParam(String),
 
+    /// A local parameter failed validation before the first request.
+    #[error("invalid {field}: {requirement}")]
+    InvalidParameter {
+        /// Parameter name, without the supplied value.
+        field: &'static str,
+        /// Requirement imposed by this operation.
+        requirement: &'static str,
+    },
+
     /// The HTTP client's configured timeout was exceeded.
     #[error("client timeout: {0}")]
     ClientTimeout(String),

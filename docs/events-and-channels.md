@@ -458,7 +458,7 @@ let created = client.calendar().event.create_by_query(&query, option).await?;
 
 Omitting the key also selects a single attempt. An explicitly blank key is
 rejected locally. With a key, the SDK reuses the original query and body for
-eligible retries within `max_retries`, including replacement of a rejected
+eligible retries within `max_attempts`, including replacement of a rejected
 managed token. Neither creation method follows redirects because a new URL
 could drop the key. These guarantees apply to the typed creation methods.
 

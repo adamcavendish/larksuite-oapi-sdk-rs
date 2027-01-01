@@ -10,7 +10,7 @@ use serde_json::json;
 fn client(addr: std::net::SocketAddr) -> LarkClient {
     LarkClient::builder("app", "secret")
         .base_url(format!("http://{addr}"))
-        .max_retries(3)
+        .max_attempts(3)
         .build()
         .unwrap()
 }
@@ -339,7 +339,7 @@ mod env_var {
         });
         LarkClient::builder("app", "secret")
             .base_url(format!("http://{addr}/gateway"))
-            .max_retries(3)
+            .max_attempts(3)
             .log_req_at_debug()
             .build()
             .unwrap()

@@ -15,7 +15,7 @@ fn client(addr: std::net::SocketAddr) -> LarkClient {
     integration_logs();
     LarkClient::builder("app", "secret")
         .base_url(format!("http://{addr}/gateway"))
-        .max_retries(1)
+        .max_attempts(1)
         .log_req_at_debug()
         .build()
         .unwrap()
@@ -338,7 +338,7 @@ async fn gateway_status_errors_keep_diagnostics_and_retry_behavior() {
     integration_logs();
     let client = LarkClient::builder("app", "secret")
         .base_url(format!("http://{addr}/gateway"))
-        .max_retries(2)
+        .max_attempts(2)
         .log_req_at_debug()
         .build()
         .unwrap();
@@ -799,7 +799,7 @@ mod writes {
         integration_logs();
         let sdk = LarkClient::builder("app", "secret")
             .base_url(format!("http://{addr}/gateway"))
-            .max_retries(2)
+            .max_attempts(2)
             .log_req_at_debug()
             .build()
             .unwrap();

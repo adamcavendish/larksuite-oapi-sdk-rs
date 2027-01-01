@@ -13,7 +13,7 @@ fn client(addr: SocketAddr) -> LarkClient {
     logs();
     LarkClient::builder("app", "secret")
         .base_url(format!("http://{addr}"))
-        .max_retries(3)
+        .max_attempts(3)
         .log_req_at_debug()
         .build()
         .unwrap()

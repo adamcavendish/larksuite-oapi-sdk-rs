@@ -449,7 +449,7 @@ async fn writes_preserve_platform_or_http_errors_without_replay() {
             .await;
             let client = LarkClient::builder("app", "secret")
                 .base_url(format!("http://{addr}"))
-                .max_retries(2)
+                .max_attempts(2)
                 .build()
                 .unwrap();
             let spark = client.spark();

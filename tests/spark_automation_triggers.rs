@@ -46,11 +46,11 @@ fn logs() -> &'static Logs {
     })
 }
 
-fn client(addr: SocketAddr, max_retries: u32) -> LarkClient {
+fn client(addr: SocketAddr, max_attempts: u32) -> LarkClient {
     logs();
     LarkClient::builder("app", "secret")
         .base_url(format!("http://{addr}/gateway"))
-        .max_retries(max_retries)
+        .max_attempts(max_attempts)
         .log_req_at_debug()
         .build()
         .unwrap()

@@ -9,7 +9,7 @@ fn client(addr: std::net::SocketAddr) -> LarkClient {
     LarkClient::builder("app", "secret")
         .base_url(format!("http://{addr}"))
         .disable_token_cache()
-        .max_retries(1)
+        .max_attempts(1)
         .build()
         .unwrap()
 }

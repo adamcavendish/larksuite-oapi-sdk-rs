@@ -1261,7 +1261,7 @@ async fn meeting_operations_do_not_replay_writes_or_refresh_a_rejected_token() {
     .await;
     let client = LarkClient::builder("app", "secret")
         .base_url(format!("http://{addr}"))
-        .max_retries(3)
+        .max_attempts(3)
         .build()
         .unwrap();
     let meeting = client.vc().meeting;

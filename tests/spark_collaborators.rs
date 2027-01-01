@@ -53,7 +53,7 @@ fn client(addr: SocketAddr) -> LarkClient {
     logs();
     LarkClient::builder("app", "secret")
         .base_url(format!("http://{addr}/gateway"))
-        .max_retries(1)
+        .max_attempts(1)
         .log_req_at_debug()
         .build()
         .unwrap()
@@ -495,7 +495,7 @@ async fn write_errors_keep_diagnostics_without_replays_or_response_bodies() {
     logs();
     let client = LarkClient::builder("app", "secret")
         .base_url(format!("http://{addr}/gateway"))
-        .max_retries(3)
+        .max_attempts(3)
         .log_req_at_debug()
         .build()
         .unwrap();
@@ -632,7 +632,7 @@ async fn write_timeout_sends_only_one_request() {
     let addr = listener.local_addr().unwrap();
     let client = LarkClient::builder("app", "secret")
         .base_url(format!("http://{addr}"))
-        .max_retries(3)
+        .max_attempts(3)
         .timeout(Duration::from_millis(200))
         .build()
         .unwrap();

@@ -140,13 +140,14 @@ impl LarkClientBuilder {
         self
     }
 
-    /// Set the total number of resource attempts for requests that allow retries.
+    /// Limit SDK attempts for one resource request, including the first (default 2).
     ///
-    /// The initial attempt counts toward this limit. A rejected SDK-managed app
-    /// or tenant token can be replaced once if another attempt is available.
-    /// Token rejection never triggers a retry for caller-supplied credentials.
-    pub fn max_retries(mut self, n: u32) -> Self {
-        self.config.max_retries = n;
+    /// Set this to 1 to disable SDK retries. [`Self::build`] rejects zero.
+    /// Single-attempt operations keep their stricter limit. Replacing a rejected
+    /// SDK-managed token consumes another resource attempt. The SDK never
+    /// replaces caller-supplied credentials.
+    pub fn max_attempts(mut self, attempts: u32) -> Self {
+        self.config.max_attempts = attempts;
         self
     }
 
@@ -157,6 +158,12 @@ impl LarkClientBuilder {
 
     pub fn build(self) -> Result<LarkClient, LarkError> {
         let mut config = self.config;
+        if config.max_attempts == 0 {
+            return Err(LarkError::InvalidParameter {
+                field: "max_attempts",
+                requirement: "expected at least one attempt",
+            });
+        }
         config.http_client = aioduct::TokioClient::builder()
             .system_proxy()
             .tls(aioduct::tls::RustlsConnector::with_webpki_roots())

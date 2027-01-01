@@ -139,7 +139,7 @@ async fn exhausted_budget_unchanged_token_and_second_rejection_stop_replay() {
         let (addr, _server, requests) = mock_server_with_requests(responses).await;
         let client = LarkClient::builder("app", "secret")
             .base_url(format!("http://{addr}"))
-            .max_retries(budget)
+            .max_attempts(budget)
             .build()
             .unwrap();
         let error = client
@@ -287,7 +287,7 @@ async fn refresh_rechecks_the_same_scope_and_survives_a_failed_cache_write() {
         let client = LarkClient::builder("app", "secret")
             .base_url(format!("http://{addr}"))
             .token_cache(cache)
-            .max_retries(3)
+            .max_attempts(3)
             .build()
             .unwrap();
         let option = RequestOption {

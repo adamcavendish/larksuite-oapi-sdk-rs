@@ -28,7 +28,7 @@ const SSE: &str = "Content-Type: text/event-stream; charset=utf-8\r\n";
 fn client(addr: std::net::SocketAddr) -> LarkClient {
     LarkClient::builder("app", "secret")
         .base_url(format!("http://{addr}"))
-        .max_retries(3)
+        .max_attempts(3)
         .log_req_at_debug()
         .build()
         .unwrap()

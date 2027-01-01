@@ -57,7 +57,7 @@ The source snapshot depends on app type. The official CLI describes the
 default branch's last commit (not uncommitted sandbox work) for source-backed
 apps; artifact-hosted apps require a successfully published build. The SDK
 does not publish, poll for builds, or retry business-level export failures.
-Existing configured transport retries still apply; `.max_retries(1)` on the
+Existing configured transport retries still apply; `.max_attempts(1)` on the
 client selects one transport attempt.
 
 Contract source: official Lark CLI commit `0493db0c`, in

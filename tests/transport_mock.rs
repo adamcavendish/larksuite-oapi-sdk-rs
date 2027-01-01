@@ -74,7 +74,7 @@ async fn buffered_reply_times_out_after_the_first_body_byte() {
     let client = LarkClient::builder("app", "secret")
         .base_url(format!("http://{addr}"))
         .timeout(Duration::from_millis(200))
-        .max_retries(1)
+        .max_attempts(1)
         .build()
         .unwrap();
     let option = RequestOption {
@@ -118,7 +118,7 @@ async fn stalled_body_after_slow_headers(status: u16) -> LarkError {
     let client = LarkClient::builder("app", "secret")
         .base_url(format!("http://{addr}"))
         .timeout(Duration::from_secs(5))
-        .max_retries(1)
+        .max_attempts(1)
         .build()
         .unwrap();
     let req = ApiReq::new(
@@ -290,7 +290,7 @@ async fn transport_dpop_retry_generates_a_fresh_proof() {
     let client = LarkClient::builder("test_app_id", "test_secret")
         .base_url(format!("http://{addr}"))
         .disable_token_cache()
-        .max_retries(2)
+        .max_attempts(2)
         .build()
         .unwrap();
     let token = "user-token-retry";
@@ -656,40 +656,28 @@ async fn transport_file_download_skips_json_parse() {
     assert!(raw.code_error.success());
 }
 
-// ── HTTP 504 triggers retry and eventually returns MaxRetries ──
-
 #[tokio::test]
-async fn transport_504_retries_then_fails() {
-    let (addr, _h) = mock_server(vec![
-        "HTTP/1.1 504 Gateway Timeout\r\nContent-Length: 0\r\n\r\n".to_string(),
-    ])
-    .await;
-
-    let client = LarkClient::builder("app", "secret")
-        .base_url(format!("http://{addr}"))
-        .disable_token_cache()
-        .max_retries(2)
-        .build()
-        .unwrap();
-
-    let mut api_req = ApiReq::new(http::Method::GET, "/open-apis/test");
-    api_req.supported_access_token_types = vec![AccessTokenType::None];
-
-    let err = client
-        .raw_request(&api_req, &RequestOption::default())
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(err, LarkError::ServerTimeout(_) | LarkError::MaxRetries),
-        "expected ServerTimeout or MaxRetries, got {err:?}"
-    );
+async fn gateway_timeouts_consume_the_first_attempt_and_return_the_last_error() {
+    for (limit, count) in [(None, 2), (Some(1), 1), (Some(2), 2), (Some(3), 3)] {
+        let (addr, _h, requests) =
+            mock_server_with_requests(vec![http_response(504, "gateway timeout")]).await;
+        let mut builder = LarkClient::builder("app", "secret")
+            .base_url(format!("http://{addr}"))
+            .disable_token_cache();
+        if let Some(limit) = limit {
+            builder = builder.max_attempts(limit);
+        }
+        let client = builder.build().unwrap();
+        let req = ApiReq::new(http::Method::GET, "/open-apis/test");
+        let result = client.raw_request(&req, &RequestOption::default()).await;
+        assert!(matches!(result, Err(LarkError::ServerTimeout(_))));
+        assert_eq!(requests.lock().unwrap().len(), count);
+    }
 }
 
-// ── HTTP 429 triggers retry ──
-
 #[tokio::test]
-async fn transport_429_retries_then_fails() {
-    let (addr, _h) = mock_server(vec![
+async fn rate_limit_response_stops_before_the_next_attempt() {
+    let (addr, _h, requests) = mock_server_with_requests(vec![
         "HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\n\r\n".to_string(),
     ])
     .await;
@@ -697,7 +685,7 @@ async fn transport_429_retries_then_fails() {
     let client = LarkClient::builder("app", "secret")
         .base_url(format!("http://{addr}"))
         .disable_token_cache()
-        .max_retries(2)
+        .max_attempts(2)
         .build()
         .unwrap();
 
@@ -708,10 +696,8 @@ async fn transport_429_retries_then_fails() {
         .raw_request(&api_req, &RequestOption::default())
         .await
         .unwrap_err();
-    assert!(
-        matches!(err, LarkError::RateLimited(_) | LarkError::MaxRetries),
-        "expected RateLimited or MaxRetries, got {err:?}"
-    );
+    assert!(matches!(err, LarkError::RateLimited(_)));
+    assert_eq!(requests.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]
@@ -726,7 +712,7 @@ async fn transport_retry_succeeds_after_504() {
     let client = LarkClient::builder("app", "secret")
         .base_url(format!("http://{addr}"))
         .disable_token_cache()
-        .max_retries(3)
+        .max_attempts(3)
         .build()
         .unwrap();
 

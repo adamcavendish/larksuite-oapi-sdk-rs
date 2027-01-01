@@ -548,7 +548,7 @@ where
 {
     let mode = SendMode::Resource(policy);
     let attempts = match policy.replay {
-        ReplayPolicy::Standard | ReplayPolicy::SameRequest => config.max_retries,
+        ReplayPolicy::Standard | ReplayPolicy::SameRequest => config.max_attempts,
         ReplayPolicy::Never => 1,
     };
     let mut refreshed: Option<ResolvedCredentials> = None;

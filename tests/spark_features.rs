@@ -15,7 +15,7 @@ async fn feature_contract_and_no_replay() {
     .await;
     let client = LarkClient::builder("a", "s")
         .base_url(format!("http://{addr}"))
-        .max_retries(3)
+        .max_attempts(3)
         .build()
         .unwrap();
     let user = RequestOption {

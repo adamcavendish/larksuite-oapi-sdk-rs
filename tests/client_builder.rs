@@ -1,6 +1,7 @@
-use larksuite_oapi_sdk_rs::LarkClient;
-use larksuite_oapi_sdk_rs::constants::AppType;
 use std::time::Duration;
+
+use larksuite_oapi_sdk_rs::constants::AppType;
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError};
 
 mod common;
 
@@ -93,7 +94,7 @@ async fn builder_defaults() {
     assert_eq!(config.app_secret(), "app_secret");
     assert_eq!(config.app_type(), AppType::SelfBuilt);
     assert!(config.enable_token_cache());
-    assert_eq!(config.max_retries(), 2);
+    assert_eq!(config.max_attempts(), 2);
 }
 
 #[test]
@@ -159,13 +160,25 @@ async fn builder_skip_sign_verify() {
     assert!(client.config().skip_sign_verify());
 }
 
-#[tokio::test]
-async fn builder_max_retries() {
+#[test]
+fn zero_attempts_fail_when_building_the_client() {
+    let result = LarkClient::builder("app", "secret").max_attempts(0).build();
+    assert!(matches!(
+        result,
+        Err(LarkError::InvalidParameter {
+            field: "max_attempts",
+            ..
+        })
+    ));
+}
+
+#[test]
+fn builder_max_attempts() {
     let client = LarkClient::builder("app", "secret")
-        .max_retries(5)
+        .max_attempts(5)
         .build()
         .unwrap();
-    assert_eq!(client.config().max_retries(), 5);
+    assert_eq!(client.config().max_attempts(), 5);
 }
 
 #[tokio::test]

@@ -135,7 +135,7 @@ async fn bot_v3_menu_encodes_user_and_three_levels_and_keeps_unknown_actions() {
     ]).await;
     let client = LarkClient::builder("app", "secret")
         .base_url(format!("http://{addr}"))
-        .max_retries(2)
+        .max_attempts(2)
         .build()
         .unwrap();
     let resource = client.bot_v3().bot_menu;
@@ -407,7 +407,7 @@ async fn bot_v3_menu_writes_never_replay_after_redirect_timeout_or_managed_token
     let (addr, server, requests) = mock_server_with_requests(replies).await;
     let client = LarkClient::builder("app", "secret")
         .base_url(format!("http://{addr}"))
-        .max_retries(3)
+        .max_attempts(3)
         .build()
         .unwrap();
     for err in write_errors(&client, &tenant()).await {
