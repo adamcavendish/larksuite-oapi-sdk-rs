@@ -91,10 +91,14 @@ describes table, dashboard and document rules keyed by resource name.
 
 Role reads use `base:role:read`. Writes use `base:role:create`,
 `base:role:update` or `base:role:delete`. The advanced permission switch
-uses `base:app:update`. Each write is sent once. The SDK checks the outer
-response and the [nested business result](https://github.com/larksuite/cli/blob/ed1250820a5838b150a94488a8ecde50a0bdf009/shortcuts/base/base_role_common.go)
-even on a successful HTTP response. A nonzero inner code returns
-`LarkError::Api` with a redacted message.
+uses `base:app:update`. Each write is sent once.
+
+Only `role().delete` and `set_advanced_permissions` accept a zero-byte 2xx
+response. Listing, fetching, creating and updating roles require an OpenAPI
+envelope. When a 2xx response has a body, the SDK checks the outer envelope
+and any [nested business result](https://github.com/larksuite/cli/blob/ed1250820a5838b150a94488a8ecde50a0bdf009/shortcuts/base/base_role_common.go).
+A nonzero inner code returns `LarkError::Api` with a redacted message, even
+on HTTP 200.
 
 ## Record attachments
 

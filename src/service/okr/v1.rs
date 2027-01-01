@@ -1078,7 +1078,7 @@ impl ProgressRecordResource<'_> {
             vec![AccessTokenType::Tenant, AccessTokenType::User],
             option,
         )
-        .send_v2_response::<serde::de::IgnoredAny, EmptyResp>()
+        .send_empty_v2()
         .await
     }
 

@@ -61,11 +61,14 @@ provide `into_data()?` when an application requires a value. Missing and null
 and zero are preserved. Use `response.api_resp.missing_field("data.id")`
 when a nested optional field is required by your application.
 
-Operations explicitly returning `EmptyResp` or `EmptyRespV2` accept a zero-byte
-2xx response. A nonempty body must still decode. Other generated response
-types, including those with unit `()` data, require their envelope unless
-the individual endpoint explicitly documents another contract. Some buffered and streamed
-downloads preserve non-2xx responses for inspection. Check
+Operations returning `EmptyResp` or `EmptyRespV2` accept a zero-byte 2xx
+response. Examples include deleting Directory employees or OKR progress
+records and [deleting Base roles or toggling advanced permissions](base-v3-management.md#roles-and-advanced-permissions).
+A nonempty body must decode as an OpenAPI envelope. Whitespace alone fails.
+Other generated response types, including those with unit `()` data, require
+their envelope unless the individual endpoint documents another contract.
+
+Some buffered and streamed downloads preserve non-2xx responses for inspection. Check
 `response.api_resp.check_status()?` before saving those bytes, then read
 streams to completion and handle failures from `next_chunk()`. A successful
 JSON file may be file content. Checked downloads follow the specific

@@ -294,6 +294,131 @@ async fn empty_responses_and_missing_required_data_are_distinct() {
 }
 
 #[tokio::test]
+async fn directory_and_okr_writes_accept_zero_byte_success() {
+    let option = RequestOption {
+        tenant_access_token: Some("tenant".into()),
+        ..Default::default()
+    };
+    for status in [200, 204] {
+        let (addr, server, requests) = mock_server_with_requests(vec![http_response_with_headers(
+            status,
+            "X-Request-Id: write-id\r\n",
+            "",
+        )])
+        .await;
+        let sdk = client(addr, 1);
+        let directory = sdk.directory();
+        let rules = directory.collaboration_rule;
+        let departments = directory.department;
+        let employees = directory.employee;
+        let results = [
+            rules.delete("rule", None, None, &option).await,
+            rules
+                .update("rule", &Default::default(), None, None, &option)
+                .await,
+            departments.delete("department", None, None, &option).await,
+            departments
+                .patch("department", &Default::default(), None, None, None, &option)
+                .await,
+            employees
+                .delete("employee", None, None, None, None, &option)
+                .await,
+            employees
+                .patch("employee", &Default::default(), None, None, None, &option)
+                .await,
+            employees
+                .regular("employee", None, None, None, None, &option)
+                .await,
+            employees
+                .resurrect("employee", None, None, None, None, &option)
+                .await,
+            employees
+                .to_be_resigned("employee", &Default::default(), None, None, None, &option)
+                .await,
+            sdk.okr().progress_record.delete("progress", &option).await,
+        ];
+        assert_eq!(requests.lock().unwrap().len(), results.len());
+        for result in results {
+            let response = result.unwrap();
+            assert!(response.success());
+            assert!(response.code_error.is_none());
+            assert_eq!(response.api_resp.status_code, status);
+            assert_eq!(response.api_resp.request_id(), Some("write-id"));
+            assert!(response.api_resp.raw_body.is_empty());
+        }
+        server.abort();
+    }
+}
+
+#[tokio::test]
+async fn directory_and_okr_reject_malformed_bodies_and_missing_required_envelopes() {
+    let option = RequestOption {
+        user_access_token: Some("private-user".into()),
+        ..Default::default()
+    };
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        http_response(200, "  "),
+        http_response(200, "private-malformed"),
+        http_response_with_headers(
+            200,
+            "X-Request-Id: rejected\r\n",
+            r#"{"code":7,"data":false}"#,
+        ),
+        http_response(403, ""),
+        http_response(204, ""),
+    ])
+    .await;
+    let sdk = client(addr, 1);
+    let rules = sdk.directory().collaboration_rule;
+    let records = sdk.okr().progress_record;
+    for error in [
+        rules
+            .delete("private-rule", None, None, &option)
+            .await
+            .unwrap_err(),
+        records
+            .delete("private-progress", &option)
+            .await
+            .unwrap_err(),
+    ] {
+        assert_eq!(error.json_error().unwrap().phase, JsonPhase::Decode);
+        assert_eq!(error.status(), Some(200));
+        assert_private(&error);
+    }
+    let rejection = records
+        .delete("private-progress", &option)
+        .await
+        .unwrap_err();
+    assert_eq!(rejection.api_code(), Some(7));
+    assert_eq!(rejection.log_id(), Some("rejected"));
+    assert_private(&rejection);
+    let denied = rules
+        .delete("private-rule", None, None, &option)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        denied.transport(),
+        Some(TransportError::Status { status: 403, .. })
+    ));
+    assert_private(&denied);
+    for error in [
+        rules
+            .list(None, None, None, None, &option)
+            .await
+            .unwrap_err(),
+        records.get("progress", None, &option).await.unwrap_err(),
+        sdk.raw_request_typed::<()>(&request(AccessTokenType::None), &RequestOption::default())
+            .await
+            .unwrap_err(),
+    ] {
+        assert_eq!(error.json_error().unwrap().category, JsonCategory::Eof);
+        assert_eq!(error.status(), Some(204));
+    }
+    assert_eq!(requests.lock().unwrap().len(), 7);
+    server.abort();
+}
+
+#[tokio::test]
 async fn credential_failure_keeps_diagnostics_without_reporting_a_resource_rejection() {
     let (addr, server, requests) = mock_server_with_requests(vec![http_response_with_headers(
         403, "X-Request-Id: credential-id\r\n",

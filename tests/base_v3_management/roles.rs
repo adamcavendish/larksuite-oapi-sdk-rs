@@ -1,5 +1,12 @@
-use super::*;
+use http::Method;
 use larksuite_oapi_sdk_rs::service::base::v3::{BaseRoleConfig, BaseRoleType};
+use larksuite_oapi_sdk_rs::{JsonCategory, LarkError};
+use serde_json::{Value, json};
+
+use super::{check_redaction, check_request, client, tenant, user};
+use crate::common::{
+    http_response, http_response_with_headers, mock_server_with_requests, success,
+};
 
 #[tokio::test]
 async fn role_reads_accept_direct_and_nested_data_and_keep_future_fields() {
@@ -156,6 +163,46 @@ async fn custom_roles_and_delta_updates_do_not_implicitly_toggle_permissions() {
 }
 
 #[tokio::test]
+async fn only_role_deletion_and_permission_toggle_accept_zero_byte_success() {
+    for status in [200, 204] {
+        let (addr, server, requests) = mock_server_with_requests(vec![http_response_with_headers(
+            status,
+            "X-Request-Id: write-id\r\n",
+            "",
+        )])
+        .await;
+        let sdk = client(addr);
+        let base = sdk.base_v3();
+        let roles = base.role();
+        for response in [
+            roles.delete("b", "rol", &user()).await.unwrap(),
+            base.set_advanced_permissions("b", true, &tenant())
+                .await
+                .unwrap(),
+        ] {
+            assert!(response.success());
+            assert_eq!(response.api_resp.status_code, status);
+            assert_eq!(response.api_resp.request_id(), Some("write-id"));
+            assert!(response.api_resp.raw_body.is_empty());
+        }
+        let body = BaseRoleConfig::custom("Reviewer");
+        let opt = user();
+        for error in [
+            roles.list("b", &opt).await.unwrap_err(),
+            roles.get("b", "rol", &opt).await.unwrap_err(),
+            roles.create("b", &body, &opt).await.unwrap_err(),
+            roles.update("b", "rol", &body, &opt).await.unwrap_err(),
+        ] {
+            assert_eq!(error.json_error().unwrap().category, JsonCategory::Eof);
+            assert_eq!(error.status(), Some(status));
+            assert_eq!(error.log_id(), Some("write-id"));
+        }
+        assert_eq!(requests.lock().unwrap().len(), 6);
+        server.abort();
+    }
+}
+
+#[tokio::test]
 async fn inner_rejections_are_errors_even_for_empty_responses() {
     let (addr, server, requests) = mock_server_with_requests(vec![
         http_response_with_headers(
@@ -164,46 +211,73 @@ async fn inner_rejections_are_errors_even_for_empty_responses() {
             r#"{"code":0,"data":"{\"code\":50001,\"message\":\"private-role\"}"}"#,
         ),
         success(json!({"code":190002,"data":{"role_id":"private-id"}})),
+        http_response_with_headers(
+            200,
+            "X-Request-Id: delete-id\r\n",
+            r#"{"code":0,"data":"{\"code\":190003,\"message\":\"private-role\"}"}"#,
+        ),
         http_response(
             200,
             r#"{"code":999,"msg":"private-error","data":"invalid"}"#,
         ),
         success(json!({"code":"private-bad-code","data":{}})),
         success(json!({"code":0,"data":"private-malformed"})),
+        success(json!("private-malformed")),
+        http_response(200, "private-malformed"),
     ])
     .await;
     let sdk = client(addr);
     let base = sdk.base_v3();
     let roles = base.role();
     let opt = tenant();
-    for (err, expected) in [
-        (roles.get("b", "id", &opt).await.unwrap_err(), 50001),
+    for (err, expected, log_id) in [
+        (
+            roles.get("b", "id", &opt).await.unwrap_err(),
+            50001,
+            Some("safe-id"),
+        ),
         (
             base.set_advanced_permissions("b", false, &opt)
                 .await
                 .unwrap_err(),
             190002,
+            None,
         ),
-        (roles.delete("b", "id", &opt).await.unwrap_err(), 999),
+        (
+            roles
+                .delete("private-base", "private-id", &opt)
+                .await
+                .unwrap_err(),
+            190003,
+            Some("delete-id"),
+        ),
+        (roles.delete("b", "id", &opt).await.unwrap_err(), 999, None),
     ] {
-        assert!(!format!("{err:?}").contains("private-"));
-        let LarkError::Api(api) = err else {
-            panic!("expected API error")
-        };
-        assert_eq!(api.code, expected);
-        if expected == 50001 {
-            assert_eq!(api.error.unwrap().log_id.as_deref(), Some("safe-id"));
-        }
+        assert!(!format!("{err:?} {err}").contains("private-"));
+        assert_eq!(err.status(), Some(200));
+        assert_eq!(err.log_id(), log_id);
+        assert!(matches!(err, LarkError::Api(api) if api.code == expected));
     }
-    for _ in 0..2 {
-        let err = roles.list("b", &opt).await.unwrap_err();
+    for err in [
+        roles.list("b", &opt).await.unwrap_err(),
+        roles.list("b", &opt).await.unwrap_err(),
+        base.set_advanced_permissions("private-base", true, &opt)
+            .await
+            .unwrap_err(),
+    ] {
         assert!(matches!(
             err,
             LarkError::InvalidResponseField { field: "data", .. }
         ));
-        assert!(!format!("{err:?}").contains("private-"));
+        assert!(!format!("{err:?} {err}").contains("private-"));
     }
-    assert_eq!(requests.lock().unwrap().len(), 5);
+    let malformed = roles
+        .delete("private-base", "private-id", &opt)
+        .await
+        .unwrap_err();
+    assert!(malformed.json_error().is_some());
+    assert!(!format!("{malformed:?} {malformed}").contains("private-"));
+    assert_eq!(requests.lock().unwrap().len(), 8);
     server.abort();
 }
 

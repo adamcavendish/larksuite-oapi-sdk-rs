@@ -9,7 +9,7 @@ use super::{V3, required, schema_request, with_app_id};
 use crate::config::Config;
 use crate::resp::RawResponse;
 use crate::service::common::{EmptyResp, FromRawResponse, RestRequest};
-use crate::transport::SensitiveResource;
+use crate::transport::{EnvelopeMode, SensitiveResource};
 use crate::{JsonValue, LarkError, RequestOption};
 
 /// Role kinds that can be updated. Only custom roles can be created.
@@ -129,8 +129,10 @@ fn unpack(value: Value) -> Result<Value, LarkError> {
 
 async fn role_response<T: DeserializeOwned, R: FromRawResponse<T>>(
     request: RestRequest<'_>,
+    mode: EnvelopeMode,
 ) -> Result<R, LarkError> {
-    let (response, raw) = request.send::<Value>().await?;
+    // Even an operation returning EmptyResp can carry a nested rejection.
+    let (response, raw) = request.send_envelope::<Value>(mode).await?;
     let invalid = || response.invalid_field("data", crate::ResponseFieldFailure::Invalid);
     let mut data = unpack(raw.data.unwrap_or_default()).map_err(|_| invalid())?;
     if let Some(code) = data.get("code") {
@@ -184,7 +186,7 @@ impl<'a> V3<'a> {
         )?
         .without_replay()
         .query("enable", enabled);
-        role_response::<Value, _>(req).await
+        role_response::<Value, _>(req, EnvelopeMode::AllowEmpty).await
     }
 }
 
@@ -203,7 +205,7 @@ impl BaseRoleResource<'_> {
             &[("base_token", base_token)],
             &option,
         )?;
-        role_response::<Vec<BaseRole>, _>(req).await
+        role_response::<Vec<BaseRole>, _>(req, EnvelopeMode::Required).await
     }
 
     /// Fetch one role and its configuration with `base:role:read`.
@@ -221,7 +223,7 @@ impl BaseRoleResource<'_> {
             &[("base_token", base_token), ("role_id", role_id)],
             &option,
         )?;
-        role_response::<BaseRole, _>(req).await
+        role_response::<BaseRole, _>(req, EnvelopeMode::Required).await
     }
 
     /// Create a custom role with `base:role:create`.
@@ -248,7 +250,7 @@ impl BaseRoleResource<'_> {
         )?
         .without_replay()
         .json_body(body)?;
-        role_response::<BaseRole, _>(req).await
+        role_response::<BaseRole, _>(req, EnvelopeMode::Required).await
     }
 
     /// Merge the supplied permission changes with `base:role:update`.
@@ -271,7 +273,7 @@ impl BaseRoleResource<'_> {
         )?
         .without_replay()
         .json_body(body)?;
-        role_response::<BaseRole, _>(req).await
+        role_response::<BaseRole, _>(req, EnvelopeMode::Required).await
     }
 
     /// Delete a custom role with `base:role:delete`.
@@ -290,6 +292,6 @@ impl BaseRoleResource<'_> {
             &option,
         )?
         .without_replay();
-        role_response::<Value, _>(req).await
+        role_response::<Value, _>(req, EnvelopeMode::AllowEmpty).await
     }
 }
