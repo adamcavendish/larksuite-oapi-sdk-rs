@@ -14,6 +14,7 @@ pub(super) fn continuation<'a>(
         .find(|token| has_more == Some(true) && !token.is_empty())
 }
 
+#[derive(Clone)]
 pub(super) struct SearchCursor {
     seen: HashSet<String>,
     token: Option<String>,

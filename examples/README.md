@@ -48,7 +48,7 @@ Most examples use this shape:
 | Example | Service | Scenario | Required env vars | Command |
 | --- | --- | --- | --- | --- |
 | `authen_oauth` | Authen v1 | Exchange an authorization code, refresh a user token, and fetch user info | `APP_ID`, `APP_SECRET`, `AUTH_CODE`, optional `REDIRECT_URI`, `REFRESH_TOKEN` | `cargo run --example authen_oauth` |
-| `im_message_query` | IM v1 | List recent messages in a chat with query parameters | `APP_ID`, `APP_SECRET`, `CHAT_ID`, optional `START_TIME`, `END_TIME`, `PAGE_TOKEN` | `cargo run --example im_message_query` |
+| `im_message_query` | IM v1 | Read one chat history page with optional Unix second bounds and an opaque cursor | `APP_ID`, `APP_SECRET`, `CHAT_ID`, optional `START_TIME`, `END_TIME`, `PAGE_TOKEN` | `cargo run --example im_message_query` |
 | `im_upload_download` | IM v1 | Upload authorized files on a blocking worker, or download an existing image or file by key | `APP_ID`, `APP_SECRET`, optional `IMAGE_PATH`, `FILE_PATH`, `IMAGE_KEY`, `FILE_KEY` | `cargo run --features messaging --example im_upload_download` |
 | `im_stream_download` | IM v1 | Resume interrupted IM file ranges, enforce an optional byte limit and publish the staged file after successful EOF | `APP_ID`, `APP_SECRET`, `MESSAGE_ID`, `FILE_KEY`, optional `RESOURCE_TYPE`, `OUTPUT_PATH`, `MAX_BYTES` | `cargo run --example im_stream_download` |
 | `drive_files` | Drive v1 | List Drive files and optionally download/export files | `APP_ID`, `APP_SECRET`, optional `FOLDER_TOKEN`, `DRIVE_FILE_TOKEN`, `EXPORT_FILE_TOKEN`, `EXPORT_TICKET` | `cargo run --example drive_files` |

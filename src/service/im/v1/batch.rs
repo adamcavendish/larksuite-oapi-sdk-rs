@@ -1,6 +1,11 @@
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 
-use super::{ChatResource, GetChatRespData, GetMessageResp, GetMessageRespData, MessageResource};
+use super::{
+    ChatResource, GetChatRespData, GetMessageResp, GetMessageRespData, Message, MessageCardFormat,
+    MessageResource,
+};
 use crate::constants::AccessTokenType;
 use crate::error::LarkError;
 use crate::id::{ChatId, MessageId};
@@ -31,6 +36,23 @@ fn batch_ids<T>(
     Ok(ids)
 }
 
+/// The result of associating one requested ID with a batch response.
+/// Missing items provide no evidence of deletion.
+#[derive(Clone, Copy)]
+#[non_exhaustive]
+pub enum MessageMatch<'a> {
+    /// Exactly one matching live, top-level message.
+    Found(&'a Message),
+    /// The response omitted this ID.
+    Missing,
+    /// More than one response item claimed the same ID.
+    Duplicate,
+    /// The matching item was explicitly marked deleted.
+    Deleted,
+    /// The item belongs to a forwarded message or its enclosure is malformed.
+    Enclosed,
+}
+
 /// A single batch of message IDs for [`MessageResource::mget`].
 #[derive(Debug, Clone)]
 #[must_use]
@@ -48,6 +70,42 @@ impl MgetMessageQuery {
             with_sender_name: None,
             raw_card_content: false,
         })
+    }
+
+    /// IDs in input order, including duplicates.
+    pub fn message_ids(&self) -> &[MessageId] {
+        &self.message_ids
+    }
+
+    /// Associate results with the original request order, preserving duplicate
+    /// requests. Unexpected IDs stay on the response. No network calls are made.
+    pub fn matches<'a>(
+        &'a self,
+        response: &'a GetMessageResp,
+    ) -> Result<impl ExactSizeIterator<Item = (&'a MessageId, MessageMatch<'a>)>, LarkError> {
+        let mut found: HashMap<_, _> = self
+            .message_ids
+            .iter()
+            .map(|id| (id, MessageMatch::Missing))
+            .collect();
+        for item in response.items()? {
+            let Some(slot) = item.message_id.valid().and_then(|id| found.get_mut(id)) else {
+                continue;
+            };
+            *slot = if !matches!(slot, MessageMatch::Missing) {
+                MessageMatch::Duplicate
+            } else if !matches!(item.upper_message_id.optional(), Ok(None)) {
+                MessageMatch::Enclosed
+            } else if item.deleted == Some(true) {
+                MessageMatch::Deleted
+            } else {
+                MessageMatch::Found(item)
+            };
+        }
+        Ok(self
+            .message_ids
+            .iter()
+            .map(move |id| (id, found.get(id).copied().unwrap_or(MessageMatch::Missing))))
     }
 
     /// Request sender names and bot open IDs. Omitted by default.
@@ -114,7 +172,9 @@ impl MessageResource<'_> {
         .query("with_sender_name", query.with_sender_name)
         .query(
             "card_msg_content_type",
-            query.raw_card_content.then_some("raw_card_content"),
+            query
+                .raw_card_content
+                .then_some(MessageCardFormat::Raw.as_str()),
         )
         .send_response::<GetMessageRespData, GetMessageResp>()
         .await

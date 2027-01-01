@@ -32,11 +32,14 @@ mod delivery;
 mod discovery;
 mod feed_groups;
 mod flags;
+mod history;
 mod identities;
 mod join_requests;
 mod media;
+mod merged_forward;
 mod message_search;
 mod reaction_batch;
+mod reference;
 pub use attachment::Attachment;
 pub use batch::*;
 pub use chat_preferences::*;
@@ -56,12 +59,18 @@ pub use delivery::{
 pub use discovery::*;
 pub use feed_groups::*;
 pub use flags::*;
+pub use history::{
+    GetMessageQuery, HistoryWindow, ListMessageIterator, ListMessageQuery, MessageCardFormat,
+    MessageContainer, MessageHistoryPages, MessageOrder,
+};
 pub(crate) use identities::user_id_type;
 pub use identities::{ActorId, Recipient, UserIdType, UserIds};
 pub use join_requests::*;
 pub use media::{MediaDuration, MediaUpload, UploadFileType, UploadSource};
+pub use merged_forward::{ForwardBody, ForwardEntry, ForwardExpansion, ForwardOptions};
 pub use message_search::*;
 pub use reaction_batch::*;
+pub use reference::MessageReference;
 
 // ── Domain types ──
 
@@ -933,13 +942,15 @@ pub struct GetMessageRespData {
     pub items: Option<Vec<Message>>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 #[non_exhaustive]
 pub struct ListMessageRespData {
     pub has_more: Option<bool>,
     pub page_token: Option<String>,
     pub items: Option<Vec<Message>>,
 }
+
+redacted_debug!(ListMessageRespData);
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[non_exhaustive]
@@ -1355,30 +1366,6 @@ impl_resp!(CreateImageResp, CreateImageRespData, redacted);
 // ── Iterators ──
 
 #[derive(Debug, Clone)]
-pub struct ListMessageIterator<'a> {
-    config: &'a Config,
-    state: PageIteratorState<Message>,
-    query: ListMessageQuery<'a>,
-}
-
-impl_page_iterator_controls!(ListMessageIterator);
-
-impl<'a> ListMessageIterator<'a> {
-    pub async fn next(&mut self, option: &RequestOption) -> Result<Option<Message>, LarkError> {
-        crate::service::common::page_iterator_next!(self.state, page_token, {
-            let resource = MessageResource {
-                config: self.config,
-                send_mode: None,
-            };
-            let query = self.query.page_token(page_token);
-            let resp = resource.list_by_query(&query, option).await?;
-            let data = resp.data.unwrap_or_default();
-            Ok((data.items, data.page_token, data.has_more))
-        })
-    }
-}
-
-#[derive(Debug, Clone)]
 pub struct ListMessageReactionIterator<'a> {
     config: &'a Config,
     state: PageIteratorState<MessageReaction>,
@@ -1590,115 +1577,6 @@ pub struct MessageResource<'a> {
 
 #[derive(Debug, Clone, Copy)]
 #[non_exhaustive]
-pub struct GetMessageQuery<'a> {
-    pub message_id: &'a MessageId,
-    pub user_id_type: Option<UserIdType>,
-}
-
-impl<'a> GetMessageQuery<'a> {
-    pub fn new(message_id: &'a MessageId) -> Self {
-        Self {
-            message_id,
-            user_id_type: None,
-        }
-    }
-
-    pub fn user_id_type(mut self, value: impl Into<Option<UserIdType>>) -> Self {
-        self.user_id_type = value.into();
-        self
-    }
-}
-
-/// A conversation or a topic. The choice determines both query parameters.
-#[derive(Debug, Clone, Copy)]
-#[non_exhaustive]
-pub enum MessageContainer<'a> {
-    /// List a conversation's messages.
-    Chat(&'a ChatId),
-    /// List a topic's messages.
-    Thread(&'a ThreadId),
-}
-
-#[derive(Debug, Clone, Copy)]
-#[non_exhaustive]
-pub struct ListMessageQuery<'a> {
-    /// The conversation or topic to read.
-    pub container: MessageContainer<'a>,
-    pub start_time: Option<&'a str>,
-    pub end_time: Option<&'a str>,
-    pub sort_type: Option<&'a str>,
-    pub page_size: Option<i64>,
-    pub page_token: Option<&'a str>,
-    /// Request sender names and bot open IDs. Omitted by default.
-    pub with_sender_name: Option<bool>,
-    /// Request raw card content instead of the platform default.
-    pub raw_card_content: bool,
-}
-
-impl<'a> ListMessageQuery<'a> {
-    /// Read a conversation.
-    pub fn chat(chat_id: &'a ChatId) -> Self {
-        Self::new(MessageContainer::Chat(chat_id))
-    }
-
-    /// Read a topic.
-    pub fn thread(thread_id: &'a ThreadId) -> Self {
-        Self::new(MessageContainer::Thread(thread_id))
-    }
-
-    pub fn new(container: MessageContainer<'a>) -> Self {
-        Self {
-            container,
-            start_time: None,
-            end_time: None,
-            sort_type: None,
-            page_size: None,
-            page_token: None,
-            with_sender_name: None,
-            raw_card_content: false,
-        }
-    }
-
-    pub fn start_time(mut self, value: impl Into<Option<&'a str>>) -> Self {
-        self.start_time = value.into();
-        self
-    }
-
-    pub fn end_time(mut self, value: impl Into<Option<&'a str>>) -> Self {
-        self.end_time = value.into();
-        self
-    }
-
-    pub fn sort_type(mut self, value: impl Into<Option<&'a str>>) -> Self {
-        self.sort_type = value.into();
-        self
-    }
-
-    pub fn page_size(mut self, value: impl Into<Option<i64>>) -> Self {
-        self.page_size = value.into();
-        self
-    }
-
-    pub fn page_token(mut self, value: impl Into<Option<&'a str>>) -> Self {
-        self.page_token = value.into();
-        self
-    }
-
-    /// Request sender names and bot open IDs. Omitted by default.
-    pub fn with_sender_name(mut self, enabled: bool) -> Self {
-        self.with_sender_name = Some(enabled);
-        self
-    }
-
-    /// Request raw card content. False leaves the platform default in effect.
-    pub fn raw_card_content(mut self, enabled: bool) -> Self {
-        self.raw_card_content = enabled;
-        self
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-#[non_exhaustive]
 pub struct ReadUsersMessageQuery<'a> {
     pub message_id: &'a MessageId,
     pub user_id_type: UserIdType,
@@ -1863,107 +1741,6 @@ impl<'a> MessageResource<'a> {
         .path_param("message_id", message_id.as_str())
         .send_empty()
         .await
-    }
-
-    pub async fn get(
-        &self,
-        message_id: &MessageId,
-        user_id_type: Option<UserIdType>,
-        option: &RequestOption,
-    ) -> Result<GetMessageResp, LarkError> {
-        let query = GetMessageQuery::new(message_id).user_id_type(user_id_type);
-        self.get_by_query(&query, option).await
-    }
-
-    pub async fn get_by_query(
-        &self,
-        query: &GetMessageQuery<'_>,
-        option: &RequestOption,
-    ) -> Result<GetMessageResp, LarkError> {
-        RestRequest::new(
-            self.config,
-            http::Method::GET,
-            "/open-apis/im/v1/messages/:message_id",
-            vec![AccessTokenType::Tenant, AccessTokenType::User],
-            option,
-        )
-        .path_param("message_id", query.message_id.as_str())
-        .query("user_id_type", query.user_id_type.map(UserIdType::as_str))
-        .send_response::<GetMessageRespData, GetMessageResp>()
-        .await
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub async fn list(
-        &self,
-        container: MessageContainer<'_>,
-        start_time: Option<&str>,
-        end_time: Option<&str>,
-        sort_type: Option<&str>,
-        page_size: Option<i64>,
-        page_token: Option<&str>,
-        option: &RequestOption,
-    ) -> Result<ListMessageResp, LarkError> {
-        let query = ListMessageQuery::new(container)
-            .start_time(start_time)
-            .end_time(end_time)
-            .sort_type(sort_type)
-            .page_size(page_size)
-            .page_token(page_token);
-        self.list_by_query(&query, option).await
-    }
-
-    pub async fn list_by_query(
-        &self,
-        query: &ListMessageQuery<'_>,
-        option: &RequestOption,
-    ) -> Result<ListMessageResp, LarkError> {
-        let (kind, id) = match query.container {
-            MessageContainer::Chat(id) => ("chat", id.as_str()),
-            MessageContainer::Thread(id) => {
-                if query.start_time.is_some() || query.end_time.is_some() {
-                    return Err(LarkError::conflict(
-                        "container_id_type",
-                        "time filters require a chat",
-                    ));
-                }
-                ("thread", id.as_str())
-            }
-        };
-        RestRequest::new(
-            self.config,
-            http::Method::GET,
-            "/open-apis/im/v1/messages",
-            vec![AccessTokenType::Tenant, AccessTokenType::User],
-            option,
-        )
-        .query("container_id_type", kind)
-        .query("container_id", id)
-        .query("start_time", query.start_time)
-        .query("end_time", query.end_time)
-        .query("sort_type", query.sort_type)
-        .query("page_size", query.page_size)
-        .query("page_token", query.page_token)
-        .query("with_sender_name", query.with_sender_name)
-        .query(
-            "card_msg_content_type",
-            query.raw_card_content.then_some("raw_card_content"),
-        )
-        .send_response::<ListMessageRespData, ListMessageResp>()
-        .await
-    }
-
-    /// Iterate with the same filters as a single page, including sender and card options.
-    pub fn list_by_iterator<'b>(&self, query: ListMessageQuery<'b>) -> ListMessageIterator<'b>
-    where
-        'a: 'b,
-    {
-        ListMessageIterator {
-            config: self.config,
-            state: PageIteratorState::default()
-                .with_page_token(query.page_token.map(str::to_owned)),
-            query,
-        }
     }
 
     /// Forward a message with a user or tenant token. No redirects.

@@ -1,5 +1,5 @@
 use larksuite_oapi_sdk_rs::id::MessageId;
-use larksuite_oapi_sdk_rs::service::im::UserIdType;
+use larksuite_oapi_sdk_rs::service::im::{MessageOrder, UserIdType};
 
 use super::prelude::*;
 
@@ -47,9 +47,9 @@ async fn im_list_message_by_query_smoke() {
         .message
         .list_by_query(
             &ListImMessageQuery::chat(&"oc_1".parse().unwrap())
-                .start_time("1782910000")
-                .end_time("1782913600")
-                .sort_type("ByCreateTimeAsc")
+                .start_time_seconds(1782910000)
+                .end_time_seconds(1782913600)
+                .order(MessageOrder::Ascending)
                 .page_size(20)
                 .page_token("next-page"),
             &crate::common::tenant_option(),
