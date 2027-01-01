@@ -22,6 +22,9 @@
 // Keep the guides standalone in rustdoc while testing their Markdown examples.
 #[cfg(doctest)]
 mod guide_doctests {
+    #[doc = include_str!("../docs/identifiers.md")]
+    mod identifiers {}
+
     #[doc = include_str!("../docs/typed-service-operations.md")]
     mod typed_service_operations {}
 
@@ -127,6 +130,7 @@ pub mod error;
 pub mod event;
 pub mod events;
 pub mod http_handler;
+pub mod id;
 pub mod json;
 pub mod registration;
 pub mod req;

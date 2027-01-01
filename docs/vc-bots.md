@@ -109,7 +109,7 @@ share was discovered. Deserialization retains absence rather than inserting a
 synthetic default.
 
 VC bot users, including countdown operators and meeting hosts, accept both
-legacy string IDs and the newer structured `UserId` objects. The existing
+legacy string IDs and the newer structured `UserIdentity` objects. The existing
 `MeetingAgentEventUser.id: Option<String>` retains legacy IDs. New object IDs
 are available through `structured_id`, preserving user/open/union namespaces.
 Serialization emits the original `id` shape, never a `structured_id` wire key;

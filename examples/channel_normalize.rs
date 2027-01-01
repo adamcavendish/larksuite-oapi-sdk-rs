@@ -14,11 +14,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     Channel::builder(&client, dispatcher)
         .policy(ChannelPolicy::default().require_mention(false))
         .on_message(|message| async move {
-            println!("message_id: {}", message.message_id);
-            println!("raw content: {}", message.content);
-            println!("normalized text: {}", message.text.unwrap_or_default());
-            for resource in message.resources {
-                println!("resource: {} {}", resource.resource_type, resource.file_key);
+            println!("received {} message", message.message_type);
+            for attachment in &message.resources {
+                if attachment.download(&message.message_id).is_some() {
+                    println!("downloadable message attachment");
+                }
             }
             Ok::<(), LarkError>(())
         })

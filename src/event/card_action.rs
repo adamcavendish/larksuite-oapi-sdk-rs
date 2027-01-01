@@ -6,6 +6,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{EventError, JsonError, LarkError};
+use crate::id::{ChatId, MessageId, OpenId, ReceivedId, UnionId, UserId};
 
 use super::callback::CallbackAction;
 use super::{
@@ -55,17 +56,20 @@ pub struct CardActionHandler {
     handler: ActionHandler<EventResp>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct CardAction {
-    #[serde(default)]
-    pub open_id: String,
-    #[serde(default)]
-    pub user_id: String,
-    #[serde(default)]
-    pub open_message_id: String,
-    #[serde(default)]
-    pub open_chat_id: String,
+    #[serde(default, skip_serializing_if = "ReceivedId::is_missing")]
+    pub open_id: ReceivedId<OpenId>,
+    /// Developer-scoped identifier, when the callback provides it.
+    #[serde(default, skip_serializing_if = "ReceivedId::is_missing")]
+    pub union_id: ReceivedId<UnionId>,
+    #[serde(default, skip_serializing_if = "ReceivedId::is_missing")]
+    pub user_id: ReceivedId<UserId>,
+    #[serde(default, skip_serializing_if = "ReceivedId::is_missing")]
+    pub open_message_id: ReceivedId<MessageId>,
+    #[serde(default, skip_serializing_if = "ReceivedId::is_missing")]
+    pub open_chat_id: ReceivedId<ChatId>,
     #[serde(default)]
     pub tenant_key: String,
     #[serde(default)]
@@ -83,6 +87,8 @@ pub struct CardAction {
     #[serde(skip)]
     pub req: Option<EventReq>,
 }
+
+redacted_debug!(CardAction);
 
 impl CardActionHandler {
     /// Create a card action handler that returns a JSON response with HTTP 200.

@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 // ── Shared sub-types ──
 
-pub use crate::events::common::{UserId, UserIdList};
+pub use crate::events::common::{UserIdentity, UserIdentityList};
 
 // ── Event payload types ──
 
@@ -12,7 +12,7 @@ pub use crate::events::common::{UserId, UserIdList};
 #[non_exhaustive]
 pub struct P2TaskUpdateTenantV1 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub user_id_list: Option<UserIdList>,
+    pub user_id_list: Option<UserIdentityList>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

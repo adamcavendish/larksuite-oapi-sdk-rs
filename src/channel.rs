@@ -23,10 +23,7 @@ mod util;
 
 pub use messaging::ChannelMessaging;
 pub use stream::{StreamUpdate, split_markdown, split_text, text_content};
-pub use types::{
-    ChannelMention, MediaKind, ReceiveIdType, SendInput, SendResult, SendTarget, UploadInput,
-    UploadResult,
-};
+pub use types::{ChannelMention, MediaKind, SendInput, SendResult, UploadInput};
 
 #[cfg(feature = "channel")]
 pub use builder::ChannelBuilder;
@@ -38,9 +35,9 @@ pub use policy::{ChannelPolicy, DmMode};
 pub use runtime::Channel;
 #[cfg(feature = "channel")]
 pub use types::{
-    BotMembership, BotMembershipAction, ChannelDecision, ChannelEvent, ChannelResource,
-    ChannelSender, NormalizedCardAction, NormalizedMessage, NormalizedReaction, ReactionAction,
-    RejectEvent, RejectReason,
+    BotMembership, BotMembershipAction, ChannelDecision, ChannelEvent, ChannelSender,
+    NormalizedCardAction, NormalizedMessage, NormalizedReaction, ReactionAction, RejectEvent,
+    RejectReason,
 };
 
 #[cfg(test)]

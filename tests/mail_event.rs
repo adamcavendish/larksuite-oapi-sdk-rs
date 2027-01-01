@@ -218,9 +218,15 @@ fn mail_message_received_event_is_typed() {
     assert_eq!(event.mail_address.as_deref(), Some("ada@example.test"));
     assert_eq!(event.message_id.as_deref(), Some("message_1"));
     assert_eq!(event.mailbox_type, Some(1));
-    assert_eq!(subscribers[0].open_id(), Some("ou_1"));
-    assert_eq!(subscribers[1].user_id(), Some("user_2"));
-    assert_eq!(subscribers[2].union_id(), Some("on_3"));
+    assert_eq!(subscribers[0].open_id().map(|id| id.as_str()), Some("ou_1"));
+    assert_eq!(
+        subscribers[1].user_id().map(|id| id.as_str()),
+        Some("user_2")
+    );
+    assert_eq!(
+        subscribers[2].union_id().map(|id| id.as_str()),
+        Some("on_3")
+    );
 }
 
 #[test]

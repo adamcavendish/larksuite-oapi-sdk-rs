@@ -22,7 +22,14 @@ fn performance_review_data_changed_event_is_typed() {
 
     let item = &event.items[0];
     let stage = &item.stage_changes[0];
-    assert_eq!(item.user_id.as_ref().unwrap().open_id(), Some("ou_user"));
+    assert_eq!(
+        item.user_id
+            .as_ref()
+            .unwrap()
+            .open_id()
+            .map(|id| id.as_str()),
+        Some("ou_user")
+    );
     assert_eq!(item.semester_id.as_deref(), Some("semester_1"));
     assert_eq!(item.activity_id.as_deref(), Some("activity_1"));
     assert_eq!(stage.stage_id.as_deref(), Some("stage_1"));
@@ -48,7 +55,14 @@ fn performance_stage_task_open_result_event_is_typed() {
     .unwrap();
 
     let item = &event.items[0];
-    assert_eq!(item.user_id.as_ref().unwrap().union_id(), Some("on_user"));
+    assert_eq!(
+        item.user_id
+            .as_ref()
+            .unwrap()
+            .union_id()
+            .map(|id| id.as_str()),
+        Some("on_user")
+    );
     assert_eq!(item.semester_id.as_deref(), Some("semester_1"));
     assert_eq!(item.activity_id.as_deref(), Some("activity_1"));
     assert_eq!(item.open_time.as_deref(), Some("1704038400000"));

@@ -1,8 +1,9 @@
+use std::time::Duration;
+
 use larksuite_oapi_sdk_rs::event::EventDispatcher;
 use larksuite_oapi_sdk_rs::events::im::P2MessageReceiveV1;
-use larksuite_oapi_sdk_rs::service::im::v1::CreateMessageReqBody;
+use larksuite_oapi_sdk_rs::service::im::v1::{CreateMessageReqBody, Recipient};
 use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
-use std::time::Duration;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -23,25 +24,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 continue;
             }
 
-            let message_id = event.message.message_id;
-            let chat_id = event.message.chat_id;
-            println!(
-                "[worker] message: id={message_id} content={}",
-                event.message.content
-            );
+            let Ok(ids) = event.message.identifiers() else {
+                eprintln!("[worker] invalid message identifiers");
+                continue;
+            };
+            let Some(chat_id) = ids.chat_id() else {
+                eprintln!("[worker] missing chat ID");
+                continue;
+            };
 
             let body = CreateMessageReqBody {
-                receive_id: Some(chat_id),
+                receive_id: Recipient::Chat(chat_id.clone()),
                 msg_type: Some("text".to_string()),
                 content: Some(r#"{"text":"Hello from the queued worker!"}"#.to_string()),
                 // Keep retries for the same inbound message idempotent.
-                uuid: Some(format!("reply-{message_id}")),
+                uuid: Some(format!("reply-{}", ids.message_id().as_str())),
             };
 
             match worker_client
                 .im()
                 .message
-                .create("chat_id", &body, &RequestOption::default())
+                .create(&body, &RequestOption::default())
                 .await
             {
                 Ok(response) if response.success() => {

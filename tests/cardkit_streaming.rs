@@ -7,7 +7,8 @@ use larksuite_oapi_sdk_rs::card::cardkit::{
 };
 use larksuite_oapi_sdk_rs::card::template::TemplateMessage;
 use larksuite_oapi_sdk_rs::card::v2::{Body, Card, Config, Element, Markdown};
-use larksuite_oapi_sdk_rs::service::im::v1::CreateMessageReqBody;
+use larksuite_oapi_sdk_rs::id::{CardId, ElementId};
+use larksuite_oapi_sdk_rs::service::im::v1::{CreateMessageReqBody, Recipient};
 use larksuite_oapi_sdk_rs::{LarkClient, LarkError};
 
 fn client_for(addr: std::net::SocketAddr) -> LarkClient {
@@ -56,21 +57,25 @@ fn cardkit_document_rejects_invalid_card_and_serializes_card_json_envelopes() {
 
 #[test]
 fn cardkit_entity_message_serializes_as_the_documented_im_envelope() {
-    let message = CardEntityMessage::new("card-1").unwrap();
-    assert_eq!(message.card_id(), "card-1");
+    let message = CardEntityMessage::new("card-1".parse().unwrap());
+    assert_eq!(message.card_id().as_str(), "card-1");
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&message.to_content().unwrap()).unwrap(),
         serde_json::json!({"type": "card", "data": {"card_id": "card-1"}}),
     );
 
-    let request = CreateMessageReqBody::interactive_card("oc_card", &message).unwrap();
+    let request = CreateMessageReqBody::interactive_card(
+        Recipient::Chat("oc_card".parse().unwrap()),
+        &message,
+    )
+    .unwrap();
     assert_eq!(request.msg_type.as_deref(), Some("interactive"));
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(request.content.as_deref().unwrap()).unwrap(),
         serde_json::json!({"type": "card", "data": {"card_id": "card-1"}}),
     );
-    assert!(CardEntityMessage::new("").is_err());
-    assert!(CardEntityMessage::new("   ").is_err());
+    assert!("".parse::<CardId>().is_err());
+    assert!("   ".parse::<CardId>().is_err());
 }
 
 #[tokio::test]
@@ -96,15 +101,14 @@ async fn cardkit_helpers_create_update_and_stream_in_sequence() {
         .create(&document, &option)
         .await
         .unwrap();
-    let card_id = created.data.unwrap().card_id.unwrap();
-    let entity = CardEntityMessage::new(card_id).unwrap();
-    let send = CreateMessageReqBody::interactive_card("oc_card", &entity).unwrap();
-    client
-        .im()
-        .message
-        .create("chat_id", &send, &option)
-        .await
-        .unwrap();
+    let card_id = created.card_id().unwrap().clone();
+    let entity = CardEntityMessage::new(card_id.clone());
+    let send = CreateMessageReqBody::interactive_card(
+        Recipient::Chat("oc_card".parse().unwrap()),
+        &entity,
+    )
+    .unwrap();
+    client.im().message.create(&send, &option).await.unwrap();
 
     let metadata = CardUpdateMetadata::new(
         IdempotencyKey::new("full-update").unwrap(),
@@ -112,8 +116,7 @@ async fn cardkit_helpers_create_update_and_stream_in_sequence() {
     );
     let mut updates = client
         .cardkit_cards()
-        .resume_update_session("card-1", metadata.sequence)
-        .unwrap();
+        .resume_update_session(card_id, metadata.sequence);
     let update = updates
         .replace_document(&document, &metadata.idempotency_key, &option)
         .await
@@ -125,7 +128,7 @@ async fn cardkit_helpers_create_update_and_stream_in_sequence() {
         Some(UpdateSequence::new(6).unwrap())
     );
 
-    let mut stream = updates.content_stream("stream_content").unwrap();
+    let mut stream = updates.content_stream("stream_content".parse().unwrap());
     stream
         .replace(
             "Preparing",
@@ -172,12 +175,8 @@ async fn cardkit_helpers_create_update_and_stream_in_sequence() {
 
 #[test]
 fn cardkit_stream_rejects_empty_identifiers() {
-    let client = LarkClient::builder("test_app_id", "test_secret")
-        .build()
-        .unwrap();
-    assert!(client.cardkit_cards().update_session("").is_err());
-    let mut updates = client.cardkit_cards().update_session("card").unwrap();
-    assert!(updates.content_stream("").is_err());
+    assert!("".parse::<CardId>().is_err());
+    assert!("".parse::<ElementId>().is_err());
 }
 
 #[tokio::test]
@@ -190,8 +189,10 @@ async fn failed_content_update_keeps_its_sequence_for_retry() {
     let client = client_for(addr);
     let option = common::tenant_option();
     let key = IdempotencyKey::new("retry-content").unwrap();
-    let mut updates = client.cardkit_cards().update_session("card-1").unwrap();
-    let mut stream = updates.content_stream("stream_content").unwrap();
+    let mut updates = client
+        .cardkit_cards()
+        .update_session("card-1".parse().unwrap());
+    let mut stream = updates.content_stream("stream_content".parse().unwrap());
 
     assert!(stream.replace("Preparing", &key, &option).await.is_err());
     assert_eq!(
@@ -260,8 +261,7 @@ async fn cardkit_template_entity_uses_one_escaped_data_object_and_never_submits_
     .await;
     let client = client_for(addr);
     let option = common::tenant_option();
-    let oversized = TemplateMessage::new("template-1")
-        .unwrap()
+    let oversized = TemplateMessage::new("template-1".parse().unwrap())
         .template_variable("body", serde_json::json!("x".repeat(3_000_001)))
         .unwrap();
     assert!(matches!(
@@ -273,16 +273,17 @@ async fn cardkit_template_entity_uses_one_escaped_data_object_and_never_submits_
     ));
     assert!(requests.lock().unwrap().is_empty());
 
-    let template = TemplateMessage::with_variables("template-1", Variables { count: 0 })
-        .unwrap()
-        .template_version_name("1.0.0")
-        .unwrap();
+    let template =
+        TemplateMessage::with_variables("template-1".parse().unwrap(), Variables { count: 0 })
+            .unwrap()
+            .template_version_name("1.0.0")
+            .unwrap();
     let response = client
         .cardkit_cards()
         .create_from_template(&template, &option)
         .await
         .unwrap();
-    assert_eq!(response.data.unwrap().card_id.as_deref(), Some("card-1"));
+    assert_eq!(response.card_id().unwrap().as_str(), "card-1");
     let requests = requests.lock().unwrap();
     assert_eq!(requests.len(), 1);
     assert!(requests[0].starts_with("POST /open-apis/cardkit/v1/cards "));

@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use common::{http_response, http_response_with_headers, mock_server_with_requests};
 use larksuite_oapi_sdk_rs::cache::Cache;
+use larksuite_oapi_sdk_rs::service::im::v1::{CreateMessageReqBody, Recipient};
 use larksuite_oapi_sdk_rs::{AccessTokenType, ApiReq, LarkClient, LarkError, RequestOption};
 
 fn tenant_token(token: &str) -> String {
@@ -195,8 +196,6 @@ async fn empty_refresh_token_reports_the_original_rejection_without_replay() {
 
 #[tokio::test]
 async fn im_create_can_refresh_a_managed_token_only_with_a_nonblank_uuid() {
-    use larksuite_oapi_sdk_rs::service::im::v1::CreateMessageReqBody;
-
     for uuid in [None, Some(" "), Some("same-message")] {
         let (addr, _server, requests) = mock_server_with_requests(vec![
             tenant_token("old"),
@@ -211,12 +210,12 @@ async fn im_create_can_refresh_a_managed_token_only_with_a_nonblank_uuid() {
             .unwrap();
         let body = CreateMessageReqBody {
             uuid: uuid.map(str::to_owned),
-            ..Default::default()
+            ..CreateMessageReqBody::new(Recipient::Chat("oc_chat".parse().unwrap()))
         };
         let result = client
             .im()
             .message
-            .create("chat_id", &body, &RequestOption::default())
+            .create(&body, &RequestOption::default())
             .await;
         let requests = requests.lock().unwrap();
         if uuid == Some(" ") {
@@ -230,7 +229,13 @@ async fn im_create_can_refresh_a_managed_token_only_with_a_nonblank_uuid() {
         assert!(requests[1].contains("authorization: Bearer old\r\n"));
         if uuid == Some("same-message") {
             assert_eq!(
-                result.unwrap().data.unwrap().message_id.as_deref(),
+                result
+                    .unwrap()
+                    .data
+                    .unwrap()
+                    .message_id
+                    .valid()
+                    .map(|id| id.as_str()),
                 Some("sent")
             );
             assert_eq!(requests.len(), 4);

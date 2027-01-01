@@ -1,4 +1,5 @@
 use super::prelude::*;
+use larksuite_oapi_sdk_rs::service::im::UserIdType;
 
 // ── IM ──
 
@@ -12,11 +13,11 @@ async fn im_list_message_reaction_by_query_smoke() {
         .im()
         .message_reaction
         .list_by_query(
-            &ListMessageReactionQuery::new("om_1")
+            &ListMessageReactionQuery::new(&"om_1".parse().unwrap())
                 .reaction_type("OK")
                 .page_size(20)
                 .page_token("next-page")
-                .user_id_type("open_id"),
+                .user_id_type(UserIdType::OpenId),
             &crate::common::tenant_option(),
         )
         .await

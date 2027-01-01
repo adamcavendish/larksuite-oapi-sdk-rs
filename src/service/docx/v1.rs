@@ -3,16 +3,18 @@ use serde::{Deserialize, Serialize};
 use crate::config::Config;
 use crate::constants::AccessTokenType;
 use crate::error::LarkError;
+use crate::id::{DocumentId, ReceivedId};
 use crate::req::RequestOption;
-use crate::service::common::{EmptyResp, PageQuery, RestRequest};
+use crate::service::common::{EmptyResp, PageQuery, RestRequest, validate_user_or_tenant_json};
 
 // ── Domain types ──
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct Document {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub document_id: Option<String>,
+    /// A document identifier suitable for [DocumentResource::raw_content].
+    #[serde(default, skip_serializing_if = "ReceivedId::is_missing")]
+    pub document_id: ReceivedId<DocumentId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revision_id: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -481,16 +483,33 @@ pub struct BuildingBlockData {
     pub building_block: Option<BuildingBlock>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct GetDocumentRawContentData {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content: Option<String>,
 }
 
-impl_resp!(CreateDocumentResp, DocumentData);
-impl_resp!(GetDocumentResp, DocumentData);
-impl_resp!(GetDocumentRawContentResp, GetDocumentRawContentData);
+impl_resp!(CreateDocumentResp, DocumentData, redacted);
+impl_resp!(GetDocumentResp, DocumentData, redacted);
+redacted_debug!(GetDocumentRawContentData);
+impl_resp!(
+    GetDocumentRawContentResp,
+    GetDocumentRawContentData,
+    redacted
+);
+
+impl GetDocumentRawContentResp {
+    /// Extract the text, including an empty document. Missing or null fields
+    /// indicate an incomplete response.
+    pub fn into_content(self) -> Result<String, LarkError> {
+        let data = self
+            .data
+            .ok_or_else(|| self.api_resp.missing_field("data"))?;
+        data.content
+            .ok_or_else(|| self.api_resp.missing_field("data.content"))
+    }
+}
 impl_resp!(CreateBlockResp, CreateBlockData);
 impl_resp!(GetBlockResp, BlockData);
 impl_resp!(UpdateBlockResp, UpdateBlockData);
@@ -564,12 +583,12 @@ impl<'a> ConvertDocumentQuery<'a> {
 
 #[derive(Debug, Clone, Copy)]
 pub struct GetDocumentRawContentQuery<'a> {
-    pub document_id: &'a str,
+    pub document_id: &'a DocumentId,
     pub lang: Option<i32>,
 }
 
 impl<'a> GetDocumentRawContentQuery<'a> {
-    pub fn new(document_id: &'a str) -> Self {
+    pub fn new(document_id: &'a DocumentId) -> Self {
         Self {
             document_id,
             lang: None,
@@ -2017,32 +2036,44 @@ impl<'a> DocumentResource<'a> {
         .await
     }
 
+    /// Read the plain text of a document with a user or tenant token.
+    /// An empty document is returned as an empty string.
     pub async fn raw_content(
         &self,
-        document_id: &str,
+        document_id: &DocumentId,
         lang: Option<i32>,
         option: &RequestOption,
-    ) -> Result<GetDocumentRawContentResp, LarkError> {
+    ) -> Result<String, LarkError> {
         let query = GetDocumentRawContentQuery::new(document_id).lang(lang);
         self.raw_content_by_query(&query, option).await
     }
 
+    /// Read plain text with the supplied language selection.
     pub async fn raw_content_by_query(
         &self,
         query: &GetDocumentRawContentQuery<'_>,
         option: &RequestOption,
+    ) -> Result<String, LarkError> {
+        self.raw_content_response_by_query(query, option)
+            .await?
+            .into_content()
+    }
+
+    /// Keep the response envelope for applications that also need its headers.
+    pub async fn raw_content_response_by_query(
+        &self,
+        query: &GetDocumentRawContentQuery<'_>,
+        option: &RequestOption,
     ) -> Result<GetDocumentRawContentResp, LarkError> {
-        let path = format!(
-            "/open-apis/docx/v1/documents/{}/raw_content",
-            query.document_id
-        );
+        validate_user_or_tenant_json(self.config, option)?;
         RestRequest::new(
             self.config,
             http::Method::GET,
-            path,
+            "/open-apis/docx/v1/documents/:document_id/raw_content",
             vec![AccessTokenType::Tenant, AccessTokenType::User],
             option,
         )
+        .path_param("document_id", query.document_id.as_str())
         .query("lang", query.lang)
         .send_response::<GetDocumentRawContentData, GetDocumentRawContentResp>()
         .await

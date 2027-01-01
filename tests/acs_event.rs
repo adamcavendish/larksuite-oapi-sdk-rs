@@ -13,7 +13,15 @@ fn acs_access_record_created_event_is_typed() {
     .unwrap();
 
     assert_eq!(event.access_record_id.as_deref(), Some("record_1"));
-    assert_eq!(event.user_id.as_ref().unwrap().open_id(), Some("ou_user"));
+    assert_eq!(
+        event
+            .user_id
+            .as_ref()
+            .unwrap()
+            .open_id()
+            .map(|id| id.as_str()),
+        Some("ou_user")
+    );
     assert_eq!(event.device_id.as_deref(), Some("device_1"));
     assert_eq!(event.is_clock_in, Some(true));
     assert_eq!(event.is_door_open, Some(false));
@@ -29,7 +37,15 @@ fn acs_user_updated_event_is_typed() {
     }))
     .unwrap();
 
-    assert_eq!(event.user_id.as_ref().unwrap().union_id(), Some("on_user"));
+    assert_eq!(
+        event
+            .user_id
+            .as_ref()
+            .unwrap()
+            .union_id()
+            .map(|id| id.as_str()),
+        Some("on_user")
+    );
     assert_eq!(event.card, Some(12345));
     assert_eq!(event.face_uploaded, Some(true));
 }

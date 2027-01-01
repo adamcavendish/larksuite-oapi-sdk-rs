@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 // ── Event payload types ──
 
-pub use crate::events::common::UserId;
+pub use crate::events::common::UserIdentity;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -12,7 +12,7 @@ pub struct P2AccessRecordCreatedV1 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub access_record_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub user_id: Option<UserId>,
+    pub user_id: Option<UserIdentity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -27,7 +27,7 @@ pub struct P2AccessRecordCreatedV1 {
 #[non_exhaustive]
 pub struct P2AcsUserUpdatedV1 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub user_id: Option<UserId>,
+    pub user_id: Option<UserIdentity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub card: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

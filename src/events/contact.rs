@@ -9,7 +9,7 @@ use crate::service::contact::v3::{
 
 // ── Event payload types ──
 
-pub use crate::events::common::UserId;
+pub use crate::events::common::UserIdentity;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -123,7 +123,7 @@ pub struct DepartmentEvent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub leaders: Option<Vec<DepartmentLeader>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub department_hrbps: Option<Vec<UserId>>,
+    pub department_hrbps: Option<Vec<UserIdentity>>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

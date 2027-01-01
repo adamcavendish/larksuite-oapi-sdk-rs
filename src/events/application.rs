@@ -4,7 +4,8 @@ use serde::{Deserialize, Serialize};
 
 // ── Event payload types ──
 
-pub use crate::events::common::UserId;
+pub use crate::events::common::UserIdentity;
+use crate::id::{OpenId, UnionId, UserId};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -12,18 +13,18 @@ pub struct Operator {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operator_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub operator_id: Option<UserId>,
+    pub operator_id: Option<UserIdentity>,
 }
 
 impl Operator {
-    pub fn open_id(&self) -> Option<&str> {
-        self.operator_id.as_ref().and_then(UserId::open_id)
+    pub fn open_id(&self) -> Option<&OpenId> {
+        self.operator_id.as_ref().and_then(UserIdentity::open_id)
     }
-    pub fn user_id(&self) -> Option<&str> {
-        self.operator_id.as_ref().and_then(UserId::user_id)
+    pub fn user_id(&self) -> Option<&UserId> {
+        self.operator_id.as_ref().and_then(UserIdentity::user_id)
     }
-    pub fn union_id(&self) -> Option<&str> {
-        self.operator_id.as_ref().and_then(UserId::union_id)
+    pub fn union_id(&self) -> Option<&UnionId> {
+        self.operator_id.as_ref().and_then(UserIdentity::union_id)
     }
 }
 
@@ -31,7 +32,7 @@ impl Operator {
 #[non_exhaustive]
 pub struct User {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub user_id: Option<UserId>,
+    pub user_id: Option<UserIdentity>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -285,7 +286,7 @@ pub struct AppVisibilityEvent {
 #[non_exhaustive]
 pub struct AppVisibleListEvent {
     #[serde(default)]
-    pub open_ids: Vec<UserId>,
+    pub open_ids: Vec<UserIdentity>,
     #[serde(default)]
     pub department_ids: Vec<String>,
 }
@@ -294,7 +295,7 @@ pub struct AppVisibleListEvent {
 #[non_exhaustive]
 pub struct P2ApplicationCreatedV6 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub operator_id: Option<UserId>,
+    pub operator_id: Option<UserIdentity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -349,11 +350,11 @@ fn menu_timestamp<'de, D: serde::Deserializer<'de>>(
 #[non_exhaustive]
 pub struct P2ApplicationAppVersionAuditV6 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub operator_id: Option<UserId>,
+    pub operator_id: Option<UserIdentity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub creator_id: Option<UserId>,
+    pub creator_id: Option<UserIdentity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -368,7 +369,7 @@ pub struct P2ApplicationAppVersionAuditV6 {
 #[non_exhaustive]
 pub struct P2ApplicationAppVersionPublishApplyV6 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub operator_id: Option<UserId>,
+    pub operator_id: Option<UserIdentity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub online_version: Option<ApplicationAppVersionEvent>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -381,9 +382,9 @@ pub struct P2ApplicationAppVersionPublishApplyV6 {
 #[non_exhaustive]
 pub struct P2ApplicationAppVersionPublishRevokeV6 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub operator_id: Option<UserId>,
+    pub operator_id: Option<UserIdentity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub creator_id: Option<UserId>,
+    pub creator_id: Option<UserIdentity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -394,7 +395,7 @@ pub struct P2ApplicationAppVersionPublishRevokeV6 {
 #[non_exhaustive]
 pub struct P2ApplicationFeedbackCreatedV6 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub user_id: Option<UserId>,
+    pub user_id: Option<UserIdentity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -433,7 +434,7 @@ pub struct P2ApplicationFeedbackUpdatedV6 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update_time: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub operator_id: Option<UserId>,
+    pub operator_id: Option<UserIdentity>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

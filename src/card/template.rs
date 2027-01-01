@@ -10,6 +10,7 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use super::SendReadyCard;
+use crate::id::TemplateId;
 use crate::{JsonValue, LarkError};
 
 /// Named bindings for a published template or an existing template instance.
@@ -91,7 +92,7 @@ impl<T> fmt::Debug for TemplateMessage<T> {
 
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct TemplateData {
-    template_id: String,
+    template_id: TemplateId,
     #[serde(skip_serializing_if = "Option::is_none")]
     template_version_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -100,10 +101,8 @@ pub(crate) struct TemplateData {
 
 impl TemplateMessage<JsonValue> {
     /// Reference a nonblank Card Builder template ID.
-    pub fn new(template_id: impl Into<String>) -> Result<Self, LarkError> {
-        let template_id = template_id.into();
-        validate_non_empty("template_id", &template_id)?;
-        Ok(Self {
+    pub fn new(template_id: TemplateId) -> Self {
+        Self {
             message_type: "template",
             data: TemplateData {
                 template_id,
@@ -111,7 +110,7 @@ impl TemplateMessage<JsonValue> {
                 template_variable: None,
             },
             source: PhantomData,
-        })
+        }
     }
 
     /// Set the complete object of dynamic bindings.
@@ -163,11 +162,11 @@ impl TemplateMessage<JsonValue> {
 
 impl<T> TemplateMessage<T> {
     /// Construct a message with a caller-defined variable object.
-    pub fn with_variables(template_id: impl Into<String>, variables: T) -> Result<Self, LarkError>
+    pub fn with_variables(template_id: TemplateId, variables: T) -> Result<Self, LarkError>
     where
         T: Serialize,
     {
-        TemplateMessage::new(template_id)?.typed_variables(variables)
+        TemplateMessage::new(template_id).typed_variables(variables)
     }
 
     /// Pin the published template version. Whitespace alone is invalid.

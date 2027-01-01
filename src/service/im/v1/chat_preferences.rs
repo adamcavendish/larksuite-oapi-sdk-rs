@@ -3,8 +3,9 @@ use serde::{Deserialize, Serialize};
 use super::ChatResource;
 use crate::constants::AccessTokenType;
 use crate::error::LarkError;
+use crate::id::{ChatId, ReceivedId};
 use crate::req::RequestOption;
-use crate::service::common::{EmptyResp, RestRequest, validate_path_id, validate_user_json};
+use crate::service::common::{EmptyResp, RestRequest, validate_user_json};
 
 #[derive(Debug, Clone, Deserialize)]
 #[non_exhaustive]
@@ -21,7 +22,8 @@ struct NicknameBody<'a> {
 #[derive(Debug, Clone, Deserialize)]
 #[non_exhaustive]
 pub struct ChatUserSetting {
-    pub chat_id: Option<String>,
+    #[serde(default)]
+    pub chat_id: ReceivedId<ChatId>,
     /// Mute ordinary messages, excluding @all.
     pub is_muted: Option<bool>,
     /// Mute @all mentions independently of ordinary messages.
@@ -32,7 +34,7 @@ pub struct ChatUserSetting {
 #[derive(Debug, Clone, Copy, Serialize)]
 #[non_exhaustive]
 pub struct ChatUserSettingUpdate<'a> {
-    pub chat_id: &'a str,
+    pub chat_id: &'a ChatId,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub is_muted: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -40,7 +42,7 @@ pub struct ChatUserSettingUpdate<'a> {
 }
 
 impl<'a> ChatUserSettingUpdate<'a> {
-    pub fn new(chat_id: &'a str) -> Self {
+    pub fn new(chat_id: &'a ChatId) -> Self {
         Self {
             chat_id,
             is_muted: None,
@@ -61,7 +63,7 @@ impl<'a> ChatUserSettingUpdate<'a> {
 
 #[derive(Serialize)]
 struct QuerySettingsBody<'a> {
-    chat_ids: &'a [&'a str],
+    chat_ids: &'a [ChatId],
 }
 
 #[derive(Serialize)]
@@ -91,14 +93,16 @@ pub struct BatchUpdateChatUserSettingsRespData {
     pub invalid_ids: Option<Vec<InvalidChatSettingId>>,
 }
 
-impl_resp!(GetChatNicknameResp, GetChatNicknameRespData);
+impl_resp!(GetChatNicknameResp, GetChatNicknameRespData, redacted);
 impl_resp!(
     BatchQueryChatUserSettingsResp,
-    BatchQueryChatUserSettingsRespData
+    BatchQueryChatUserSettingsRespData,
+    redacted
 );
 impl_resp!(
     BatchUpdateChatUserSettingsResp,
-    BatchUpdateChatUserSettingsRespData
+    BatchUpdateChatUserSettingsRespData,
+    redacted
 );
 
 fn validate_batch_size(len: usize) -> Result<(), LarkError> {
@@ -115,11 +119,10 @@ impl ChatResource<'_> {
     /// Read the current user's nickname with `im:chat.nickname:read`.
     pub async fn get_nickname(
         &self,
-        chat_id: &str,
+        chat_id: &ChatId,
         option: &RequestOption,
     ) -> Result<GetChatNicknameResp, LarkError> {
         validate_user_json(self.config, option)?;
-        validate_path_id("chat_id", chat_id)?;
         RestRequest::new(
             self.config,
             http::Method::GET,
@@ -127,7 +130,7 @@ impl ChatResource<'_> {
             vec![AccessTokenType::User],
             option,
         )
-        .path_param("chat_id", chat_id)
+        .path_param("chat_id", chat_id.as_str())
         .send_response::<GetChatNicknameRespData, GetChatNicknameResp>()
         .await
     }
@@ -137,12 +140,11 @@ impl ChatResource<'_> {
     /// After an ambiguous failure, check [`Self::get_nickname`] before retrying.
     pub async fn update_nickname(
         &self,
-        chat_id: &str,
+        chat_id: &ChatId,
         nickname: &str,
         option: &RequestOption,
     ) -> Result<EmptyResp, LarkError> {
         validate_user_json(self.config, option)?;
-        validate_path_id("chat_id", chat_id)?;
         if !(1..=300).contains(&nickname.len()) {
             return Err(LarkError::out_of_range(
                 "nickname",
@@ -156,7 +158,7 @@ impl ChatResource<'_> {
             vec![AccessTokenType::User],
             option,
         )
-        .path_param("chat_id", chat_id)
+        .path_param("chat_id", chat_id.as_str())
         .json_body(&NicknameBody { nickname })?
         .without_replay()
         .send_empty()
@@ -166,11 +168,10 @@ impl ChatResource<'_> {
     /// Clear the current user's nickname once with `im:chat.nickname:write`.
     pub async fn delete_nickname(
         &self,
-        chat_id: &str,
+        chat_id: &ChatId,
         option: &RequestOption,
     ) -> Result<EmptyResp, LarkError> {
         validate_user_json(self.config, option)?;
-        validate_path_id("chat_id", chat_id)?;
         RestRequest::new(
             self.config,
             http::Method::DELETE,
@@ -178,7 +179,7 @@ impl ChatResource<'_> {
             vec![AccessTokenType::User],
             option,
         )
-        .path_param("chat_id", chat_id)
+        .path_param("chat_id", chat_id.as_str())
         .without_replay()
         .send_empty()
         .await
@@ -188,7 +189,7 @@ impl ChatResource<'_> {
     /// `im:chat.user_setting:read`. Check `invalid_ids` for partial failures.
     pub async fn batch_query_user_settings(
         &self,
-        chat_ids: &[&str],
+        chat_ids: &[ChatId],
         option: &RequestOption,
     ) -> Result<BatchQueryChatUserSettingsResp, LarkError> {
         validate_user_json(self.config, option)?;
@@ -215,7 +216,8 @@ impl ChatResource<'_> {
     /// use larksuite_oapi_sdk_rs::service::im::ChatUserSettingUpdate;
     /// # async fn example(client: &LarkClient, token: String) -> Result<(), LarkError> {
     /// let option = RequestOption { user_access_token: Some(token), ..Default::default() };
-    /// let updates = [ChatUserSettingUpdate::new("oc_chat").is_muted(true).is_mute_at_all(false)];
+    /// let chat = "oc_chat".parse()?;
+    /// let updates = [ChatUserSettingUpdate::new(&chat).is_muted(true).is_mute_at_all(false)];
     /// let response = client.im().chat.batch_update_user_settings(&updates, &option).await?;
     /// let failed = response.data.and_then(|data| data.invalid_ids);
     /// # Ok(())

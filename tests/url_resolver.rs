@@ -343,7 +343,10 @@ async fn streaming_download_uses_resolver_before_reading_body() {
         .im()
         .message_resource
         .get_stream_by_query(
-            &GetMessageResourceDownloadQuery::new("message", "file", "file"),
+            &GetMessageResourceDownloadQuery::file(
+                &"message".parse().unwrap(),
+                &"file".parse().unwrap(),
+            ),
             &user_option(),
         )
         .await

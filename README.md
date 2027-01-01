@@ -76,18 +76,21 @@ for import changes, new error variants and request fields.
 
 ## Quick Start
 
+See the [identifier migration guide](docs/identifiers.md) for the changes to
+message, chat, user, resource, card and document IDs since 0.4.
+
 Build a client once, then call a typed resource. The SDK handles tenant-token
 acquisition and request authentication for this endpoint.
 
 ```rust,no_run
-use larksuite_oapi_sdk_rs::service::im::v1::CreateMessageReqBody;
+use larksuite_oapi_sdk_rs::service::im::{CreateMessageReqBody, Recipient};
 use larksuite_oapi_sdk_rs::{LarkClient, RequestOption};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let client = LarkClient::builder("APP_ID", "APP_SECRET").build()?;
     let body = CreateMessageReqBody {
-        receive_id: Some("CHAT_ID".to_string()),
+        receive_id: Recipient::Chat("CHAT_ID".parse()?),
         msg_type: Some("text".to_string()),
         content: Some(r#"{"text":"Hello from Rust"}"#.to_string()),
         uuid: None,
@@ -96,7 +99,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let response = client
         .im()
         .message
-        .create("chat_id", &body, &RequestOption::default())
+        .create(&body, &RequestOption::default())
         .await?;
 
     println!("success: {}", response.success());

@@ -3,8 +3,8 @@
 Use `client.im()` for IM v1 resources and `client.im_v2().chat()` for group
 search. The nickname, notification and feed group methods operate on the
 user identified by
-`RequestOption::user_access_token`. Pass raw IDs and let the SDK encode
-path segments. These JSON methods reject custom `Authorization` headers
+`RequestOption::user_access_token`. Parse unescaped values as [typed identifiers](identifiers.md) and let the SDK
+encode path segments. These JSON methods reject custom `Authorization` headers
 and file download mode.
 
 ## Sending and forwarding messages
@@ -18,7 +18,7 @@ send. The SDK adds `send_mode` to the JSON body of `message.create`,
 `thread.forward` on that handle. A fresh handle omits the field.
 
 ```rust,no_run
-use larksuite_oapi_sdk_rs::service::im::{ForwardMessageReqBody, MessageSendMode};
+use larksuite_oapi_sdk_rs::service::im::{ForwardMessageReqBody, MessageSendMode, Recipient};
 use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
 
 async fn forward(client: &LarkClient, token: String, uuid: &str) -> Result<(), LarkError> {
@@ -27,8 +27,8 @@ async fn forward(client: &LarkClient, token: String, uuid: &str) -> Result<(), L
         ..Default::default()
     };
     let im = client.im().with_send_mode(MessageSendMode::Delegated);
-    let body = ForwardMessageReqBody { receive_id: Some("oc_target".into()) };
-    im.message.forward("om_source", "chat_id", Some(uuid), &body, &option).await?;
+    let body = ForwardMessageReqBody { receive_id: Recipient::Chat("oc_target".parse()?) };
+    im.message.forward(&"om_source".parse()?, Some(uuid), &body, &option).await?;
     Ok(())
 }
 ```
@@ -94,8 +94,8 @@ message. If an upload times out, resubmitting it may create another resource.
 ## Downloading message attachments
 
 Use `get_complete_stream_by_query` with a user or tenant token and message
-read access (`im:message:readonly`). Pass the raw message ID, resource key
-and either `file` or `image`. The stream reports the whole attachment size
+read access (`im:message:readonly`). Pass a `MessageId` and the matching `FileKey` or
+`ImageKey` to the `file` or `image` constructor. The stream reports the whole attachment size
 when known. Before reading any bytes, you can inspect `file_name()` and
 `content_type()`. Both come from the first accepted response and are
 untrusted. Later ranges cannot replace them. The content type includes
@@ -112,7 +112,9 @@ use larksuite_oapi_sdk_rs::service::im::{CompleteDownloadOptions, GetMessageReso
 use larksuite_oapi_sdk_rs::{LarkClient, RequestOption};
 
 # async fn save(client: &LarkClient, option: &RequestOption, mut staging: std::fs::File) -> Result<(), Box<dyn std::error::Error>> {
-let query = GetMessageResourceDownloadQuery::new("om_message", "file_key", "file");
+let message = "om_message".parse()?;
+let file = "file_key".parse()?;
+let query = GetMessageResourceDownloadQuery::file(&message, &file);
 let options = CompleteDownloadOptions::default().max_resume_attempts(1);
 let mut stream = client.im().message_resource
     .get_complete_stream_with_options(&query, option, &options).await?;
@@ -180,13 +182,15 @@ page omits it.
 
 ```rust,no_run
 use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+use larksuite_oapi_sdk_rs::service::im::UserIds;
 use larksuite_oapi_sdk_rs::service::im::v2::{
     ChatSearchMode, ChatSearchSorter, SearchChatV2Query,
 };
 
 # async fn search(client: &LarkClient, option: &RequestOption, resume: Option<&str>) -> Result<Option<String>, LarkError> {
+let members = ["ou_member".parse()?];
 let mut query = SearchChatV2Query::new()
-    .member_ids(&["ou_member"])
+    .member_ids(UserIds::OpenId(&members))
     .chat_modes(&[ChatSearchMode::Topic])
     .sorter(ChatSearchSorter::UpdateTimeDesc)
     .page_size(20);
@@ -202,7 +206,7 @@ for _ in 0..3 {
         eprintln!("Check the search notice for incomplete results");
     }
     let ids: Vec<_> = data.items.iter().flatten()
-        .filter_map(|item| item.meta_data.as_ref()?.chat_id.as_deref())
+        .filter_map(|item| item.meta_data.as_ref()?.chat_id.valid())
         .collect();
     println!("Found {} chat IDs", ids.len());
 }
@@ -237,8 +241,9 @@ use larksuite_oapi_sdk_rs::service::im::{MgetMessageQuery, SearchMessageQuery};
 
 # async fn search(client: &LarkClient, option: &RequestOption, resume: Option<&str>) -> Result<Option<String>, LarkError> {
 let im = client.im();
+let chats = ["oc_team".parse()?];
 let query = SearchMessageQuery::new("release")
-    .chat_ids(&["oc_team"])
+    .chat_ids(&chats)
     .page(PageQuery::new().page_size(15).page_token(resume));
 let mut pages = im.message.search_pages(query, option);
 for _ in 0..3 {
@@ -248,10 +253,10 @@ for _ in 0..3 {
         eprintln!("Check the search notice before relying on these results");
     }
     let ids: Vec<_> = data.items.iter().flatten()
-        .filter_map(|item| item.meta_data.as_ref()?.message_id.as_deref())
+        .filter_map(|item| item.meta_data.as_ref()?.message_id.valid())
         .collect();
     for batch in ids.chunks(50) {
-        let lookup = MgetMessageQuery::new(batch.iter().copied())?;
+        let lookup = MgetMessageQuery::new(batch.iter().copied().cloned())?;
         let messages = im.message.mget(&lookup, option).await?;
         let count = messages.data.and_then(|data| data.items).unwrap_or_default().len();
         println!("Read {count} messages");
@@ -280,9 +285,11 @@ use larksuite_oapi_sdk_rs::service::im::{BatchMessageReactionsQuery, MessageReac
 
 # async fn reactions(client: &LarkClient, option: &RequestOption) -> Result<(), LarkError> {
 let im = client.im();
+let first = "om_first".parse()?;
+let second = "om_second".parse()?;
 let query = BatchMessageReactionsQuery::new([
-    MessageReactionQuery::new("om_first"),
-    MessageReactionQuery::new("om_second").page_token("second_message_cursor"),
+    MessageReactionQuery::new(&first),
+    MessageReactionQuery::new(&second).page_token("second_message_cursor"),
 ])?;
 let response = im.message_reaction.batch_query(&query, option).await?;
 if let Some(data) = response.data {
@@ -291,7 +298,7 @@ if let Some(data) = response.data {
     let pending: Vec<_> = data.success_msg_reaction_details.iter().flatten()
         .filter(|detail| detail.has_more == Some(true))
         .filter_map(|detail| {
-            let id = detail.message_id.as_deref()?;
+            let id = detail.message_id.valid()?;
             let token = detail.page_token.as_deref()?;
             Some(MessageReactionQuery::new(id).page_token(token))
         })
@@ -326,19 +333,19 @@ use larksuite_oapi_sdk_rs::service::im::{BatchQueryChatReqBody, MgetMessageQuery
 
 # async fn lookup(client: &LarkClient, option: &RequestOption) -> Result<(), LarkError> {
 let im = client.im();
-let query = MgetMessageQuery::new(["om_first", "om_second"])?
+let query = MgetMessageQuery::new(["om_first".parse()?, "om_second".parse()?])?
     .with_sender_name(true)
     .raw_card_content(true);
 let messages = im.message.mget(&query, option).await?;
 let items = messages.data.and_then(|data| data.items).unwrap_or_default();
 let chat_ids: std::collections::BTreeSet<_> =
-    items.iter().filter_map(|item| item.chat_id.as_deref()).collect();
+    items.iter().filter_map(|item| item.chat_id.valid()).cloned().collect();
 if !chat_ids.is_empty() {
     let body = BatchQueryChatReqBody::new(chat_ids)?;
     let chats = im.chat.batch_query(&body, option).await?;
     for chat in chats.data.and_then(|data| data.items).unwrap_or_default() {
-        let Some(id) = chat.chat_id.as_deref() else { continue };
-        let related = items.iter().filter(|item| item.chat_id.as_deref() == Some(id)).count();
+        let Some(id) = chat.chat_id.valid() else { continue };
+        let related = items.iter().filter(|item| item.chat_id.valid() == Some(id)).count();
         println!("Matched {related} messages in this chat");
     }
 }
@@ -373,7 +380,8 @@ use larksuite_oapi_sdk_rs::service::im::{ChatMemberType, ListChatMembersQuery};
 
 # async fn list(client: &LarkClient, option: &RequestOption) -> Result<(), LarkError> {
 let members = client.im().chat_members;
-let query = ListChatMembersQuery::new("oc_example")
+let chat = "oc_example".parse()?;
+let query = ListChatMembersQuery::new(&chat)
     .member_types([ChatMemberType::User, ChatMemberType::Bot]);
 let mut cursor = None;
 loop {
@@ -454,7 +462,7 @@ let first = flags.list(page, option).await?;
 if let Some(cursor) = first.data.as_ref().and_then(|data| data.next_page_token()) {
     let second = flags.list(page.page_token(cursor), option).await?;
 }
-flags.create(FlagTarget::Message("om_example"), option).await?;
+flags.create(FlagTarget::Message(&"om_example".parse()?), option).await?;
 # Ok(())
 # }
 ```
@@ -486,7 +494,7 @@ use larksuite_oapi_sdk_rs::service::im::v2::FeedShortcutPosition;
 # async fn example(client: &LarkClient, option: &RequestOption) -> Result<(), LarkError> {
 let shortcuts = client.im_v2().feed_shortcuts();
 let result = shortcuts
-    .create(&["oc_first", "oc_second"], FeedShortcutPosition::Tail, option)
+    .create(&["oc_first".parse()?, "oc_second".parse()?], FeedShortcutPosition::Tail, option)
     .await?;
 if let Some(failures) = result.data.and_then(|data| data.failed_shortcuts) {
     for failure in failures {

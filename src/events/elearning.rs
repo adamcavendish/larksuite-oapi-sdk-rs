@@ -2,13 +2,13 @@
 
 use serde::{Deserialize, Serialize};
 
-pub use crate::events::common::UserId;
+pub use crate::events::common::UserIdentity;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct EventUser {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub user_id: Option<UserId>,
+    pub user_id: Option<UserIdentity>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

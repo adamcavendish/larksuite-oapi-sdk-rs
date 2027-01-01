@@ -4,6 +4,7 @@ use super::V1;
 use crate::config::Config;
 use crate::constants::AccessTokenType;
 use crate::error::LarkError;
+use crate::id::ChatId;
 use crate::req::RequestOption;
 use crate::service::common::{
     EmptyResp, PageQuery, RestRequest, validate_path_id, validate_user_json,
@@ -111,7 +112,7 @@ struct QueryGroupsBody<'a> {
 
 #[derive(Serialize)]
 struct ChatItem<'a> {
-    feed_id: &'a str,
+    feed_id: &'a ChatId,
     feed_type: &'static str,
 }
 
@@ -121,7 +122,7 @@ struct ItemsBody<'a> {
 }
 
 impl<'a> ItemsBody<'a> {
-    fn chats(chat_ids: &[&'a str]) -> Result<Self, LarkError> {
+    fn chats(chat_ids: &'a [ChatId]) -> Result<Self, LarkError> {
         if chat_ids.is_empty() {
             return Err(LarkError::missing(
                 "chat_ids",
@@ -131,7 +132,7 @@ impl<'a> ItemsBody<'a> {
         Ok(Self {
             items: chat_ids
                 .iter()
-                .map(|&feed_id| ChatItem {
+                .map(|feed_id| ChatItem {
                     feed_id,
                     feed_type: "chat",
                 })
@@ -255,10 +256,14 @@ pub struct ChangeFeedGroupItemsRespData {
     pub failed_items: Option<Vec<FailedFeedGroupItem>>,
 }
 
-impl_resp!(CreateFeedGroupResp, CreateFeedGroupRespData);
-impl_resp!(FeedGroupsResp, FeedGroupsRespData);
-impl_resp!(FeedGroupItemsResp, FeedGroupItemsRespData);
-impl_resp!(ChangeFeedGroupItemsResp, ChangeFeedGroupItemsRespData);
+impl_resp!(CreateFeedGroupResp, CreateFeedGroupRespData, redacted);
+impl_resp!(FeedGroupsResp, FeedGroupsRespData, redacted);
+impl_resp!(FeedGroupItemsResp, FeedGroupItemsRespData, redacted);
+impl_resp!(
+    ChangeFeedGroupItemsResp,
+    ChangeFeedGroupItemsRespData,
+    redacted
+);
 
 /// The caller's feed groups. Reads require `im:feed_group_v1:read`, writes
 /// require `im:feed_group_v1:write`. All methods require a user access token.
@@ -462,7 +467,7 @@ impl FeedGroupsResource<'_> {
     pub async fn batch_query_item(
         &self,
         feed_group_id: &str,
-        chat_ids: &[&str],
+        chat_ids: &[ChatId],
         option: &RequestOption,
     ) -> Result<FeedGroupItemsResp, LarkError> {
         validate_user_json(self.config, option)?;
@@ -484,7 +489,7 @@ impl FeedGroupsResource<'_> {
     pub async fn batch_add_item(
         &self,
         feed_group_id: &str,
-        chat_ids: &[&str],
+        chat_ids: &[ChatId],
         option: &RequestOption,
     ) -> Result<ChangeFeedGroupItemsResp, LarkError> {
         self.change_items(
@@ -500,7 +505,7 @@ impl FeedGroupsResource<'_> {
     pub async fn batch_remove_item(
         &self,
         feed_group_id: &str,
-        chat_ids: &[&str],
+        chat_ids: &[ChatId],
         option: &RequestOption,
     ) -> Result<ChangeFeedGroupItemsResp, LarkError> {
         self.change_items(
@@ -516,7 +521,7 @@ impl FeedGroupsResource<'_> {
         &self,
         path: &'static str,
         feed_group_id: &str,
-        chat_ids: &[&str],
+        chat_ids: &[ChatId],
         option: &RequestOption,
     ) -> Result<ChangeFeedGroupItemsResp, LarkError> {
         validate_user_json(self.config, option)?;

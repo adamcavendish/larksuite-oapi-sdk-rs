@@ -1,4 +1,5 @@
 use super::prelude::*;
+use larksuite_oapi_sdk_rs::service::im::UserIdType;
 
 // ── IM ──
 
@@ -12,7 +13,8 @@ async fn im_get_chat_announcement_by_query_smoke() {
         .im()
         .chat_announcement
         .get_by_query(
-            &GetChatAnnouncementQuery::new("oc_1").user_id_type("open_id"),
+            &GetChatAnnouncementQuery::new(&"oc_1".parse().unwrap())
+                .user_id_type(UserIdType::OpenId),
             &RequestOption::default(),
         )
         .await

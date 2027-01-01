@@ -17,11 +17,21 @@ fn corehr_v1_identity_and_department_events_are_typed() {
     .unwrap();
     assert_eq!(mapping.change_type.as_deref(), Some("created"));
     assert_eq!(
-        mapping.feishu_id.as_ref().unwrap().open_id(),
+        mapping
+            .feishu_id
+            .as_ref()
+            .unwrap()
+            .open_id()
+            .map(|id| id.as_str()),
         Some("ou_user")
     );
     assert_eq!(
-        mapping.feishu_id.as_ref().unwrap().user_id(),
+        mapping
+            .feishu_id
+            .as_ref()
+            .unwrap()
+            .user_id()
+            .map(|id| id.as_str()),
         Some("user_1")
     );
 
@@ -50,7 +60,12 @@ fn corehr_v1_employment_and_job_change_events_are_typed() {
     .unwrap();
     assert_eq!(created.employment_id.as_deref(), Some("emp_1"));
     assert_eq!(
-        created.target_user_id.as_ref().unwrap().open_id(),
+        created
+            .target_user_id
+            .as_ref()
+            .unwrap()
+            .open_id()
+            .map(|id| id.as_str()),
         Some("ou_target")
     );
 
@@ -61,7 +76,12 @@ fn corehr_v1_employment_and_job_change_events_are_typed() {
     }))
     .unwrap();
     assert_eq!(
-        updated.target_user_id.as_ref().unwrap().user_id(),
+        updated
+            .target_user_id
+            .as_ref()
+            .unwrap()
+            .user_id()
+            .map(|id| id.as_str()),
         Some("user_1")
     );
     assert_eq!(updated.field_changes, vec!["department"]);
@@ -80,7 +100,12 @@ fn corehr_v1_employment_and_job_change_events_are_typed() {
     }))
     .unwrap();
     assert_eq!(
-        job_change.target_user_id.as_ref().unwrap().union_id(),
+        job_change
+            .target_user_id
+            .as_ref()
+            .unwrap()
+            .union_id()
+            .map(|id| id.as_str()),
         Some("on_target")
     );
     assert_eq!(job_change.transfer_key.as_deref(), Some("key_1"));
@@ -98,7 +123,12 @@ fn corehr_v1_offboarding_and_org_role_events_are_typed() {
     .unwrap();
     assert_eq!(offboarding.offboarding_id.as_deref(), Some("off_1"));
     assert_eq!(
-        offboarding.target_user_id.as_ref().unwrap().open_id(),
+        offboarding
+            .target_user_id
+            .as_ref()
+            .unwrap()
+            .open_id()
+            .map(|id| id.as_str()),
         Some("ou_target")
     );
 

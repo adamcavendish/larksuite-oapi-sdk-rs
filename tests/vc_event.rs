@@ -36,7 +36,8 @@ fn vc_bot_countdown_and_share_reason_round_trip() {
             .structured_id
             .as_ref()
             .unwrap()
-            .open_id(),
+            .open_id()
+            .map(|id| id.as_str()),
         Some("ou_operator")
     );
     assert_eq!(
@@ -125,10 +126,23 @@ fn vc_meeting_events_have_typed_meeting_and_operator() {
     let meeting = event.meeting.as_ref().unwrap();
     assert_eq!(meeting.id.as_deref(), Some("meet_1"));
     assert_eq!(
-        meeting.host_user.as_ref().unwrap().open_id(),
+        meeting
+            .host_user
+            .as_ref()
+            .unwrap()
+            .open_id()
+            .map(|id| id.as_str()),
         Some("ou_host")
     );
-    assert_eq!(meeting.owner.as_ref().unwrap().union_id(), Some("on_owner"));
+    assert_eq!(
+        meeting
+            .owner
+            .as_ref()
+            .unwrap()
+            .union_id()
+            .map(|id| id.as_str()),
+        Some("on_owner")
+    );
     assert_eq!(
         meeting
             .security_setting
@@ -137,11 +151,17 @@ fn vc_meeting_events_have_typed_meeting_and_operator() {
             .user_ids
             .as_ref()
             .unwrap()[0]
-            .open_id(),
+            .open_id()
+            .map(|id| id.as_str()),
         Some("ou_allowed")
     );
     assert_eq!(
-        event.operator.as_ref().unwrap().open_id(),
+        event
+            .operator
+            .as_ref()
+            .unwrap()
+            .open_id()
+            .map(|id| id.as_str()),
         Some("ou_operator")
     );
 }
@@ -158,7 +178,12 @@ fn vc_meeting_left_adds_leave_reason_and_leave_user() {
 
     assert_eq!(event.leave_reason, Some(3));
     assert_eq!(
-        event.leave_user.as_ref().unwrap().open_id(),
+        event
+            .leave_user
+            .as_ref()
+            .unwrap()
+            .open_id()
+            .map(|id| id.as_str()),
         Some("ou_left")
     );
 }
@@ -173,7 +198,9 @@ fn vc_participant_and_recording_events_match_go_shape() {
         }))
         .unwrap();
     assert_eq!(
-        participant.subscriber_ids.as_ref().unwrap()[0].open_id(),
+        participant.subscriber_ids.as_ref().unwrap()[0]
+            .open_id()
+            .map(|id| id.as_str()),
         Some("ou_sub")
     );
 
@@ -216,7 +243,8 @@ fn vc_room_events_have_typed_room_payloads() {
             .contact_ids
             .as_ref()
             .unwrap()[0]
-            .open_id(),
+            .open_id()
+            .map(|id| id.as_str()),
         Some("ou_contact")
     );
 
@@ -296,7 +324,8 @@ fn vc_reserve_config_updated_is_typed() {
             .user_id
             .as_ref()
             .unwrap()
-            .open_id(),
+            .open_id()
+            .map(|id| id.as_str()),
         Some("ou_approver")
     );
     assert_eq!(
@@ -341,7 +370,9 @@ fn vc_note_generated_event_is_typed() {
     let data = event.event.as_ref().unwrap();
     assert_eq!(data.note_id.as_deref(), Some("note_1"));
     assert_eq!(
-        data.subscriber_ids.as_ref().unwrap()[0].open_id(),
+        data.subscriber_ids.as_ref().unwrap()[0]
+            .open_id()
+            .map(|id| id.as_str()),
         Some("ou_subscriber")
     );
 
@@ -383,7 +414,9 @@ async fn note_generated_delivers_the_note_and_subscribers_from_the_event_body() 
     let data = rx.try_recv().unwrap().expect("dispatched note data");
     assert_eq!(data.note_id.as_deref(), Some("note-1"));
     assert_eq!(
-        data.subscriber_ids.unwrap()[0].open_id(),
+        data.subscriber_ids.unwrap()[0]
+            .open_id()
+            .map(|id| id.as_str()),
         Some("ou_subscriber")
     );
 }
@@ -509,7 +542,12 @@ async fn device_recordings_preserve_the_session_and_redact_transcript_debug_outp
     let speaker = first.speaker.as_ref().unwrap();
     assert_eq!(speaker.user_name.as_deref(), Some("private-name"));
     assert_eq!(
-        speaker.structured_id.as_ref().unwrap().open_id(),
+        speaker
+            .structured_id
+            .as_ref()
+            .unwrap()
+            .open_id()
+            .map(|id| id.as_str()),
         Some("private-id")
     );
     assert_eq!(first.text.as_deref(), Some("private-text"));

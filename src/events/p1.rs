@@ -5,6 +5,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::id::{AppId, ChatId, MessageId, OpenId, ReceivedId, UnionId};
+
 // ── P1 payload types ──────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -87,8 +89,8 @@ pub struct P1AppOpenV6 {
 pub struct P1MessageReceiveV1 {
     #[serde(rename = "type", default)]
     pub event_type: String,
-    #[serde(default)]
-    pub app_id: String,
+    #[serde(default, skip_serializing_if = "ReceivedId::is_missing")]
+    pub app_id: ReceivedId<AppId>,
     #[serde(default)]
     pub tenant_key: String,
     #[serde(default)]
@@ -99,18 +101,18 @@ pub struct P1MessageReceiveV1 {
     pub root_id: String,
     #[serde(default)]
     pub parent_id: String,
-    #[serde(default)]
-    pub open_chat_id: String,
+    #[serde(default, skip_serializing_if = "ReceivedId::is_missing")]
+    pub open_chat_id: ReceivedId<ChatId>,
     #[serde(default)]
     pub chat_type: String,
-    #[serde(default)]
-    pub open_id: String,
+    #[serde(default, skip_serializing_if = "ReceivedId::is_missing")]
+    pub open_id: ReceivedId<OpenId>,
     #[serde(default)]
     pub employee_id: String,
-    #[serde(default)]
-    pub union_id: String,
-    #[serde(default)]
-    pub open_message_id: String,
+    #[serde(default, skip_serializing_if = "ReceivedId::is_missing")]
+    pub union_id: ReceivedId<UnionId>,
+    #[serde(default, skip_serializing_if = "ReceivedId::is_missing")]
+    pub open_message_id: ReceivedId<MessageId>,
     #[serde(default)]
     pub text: String,
     #[serde(default)]
@@ -122,14 +124,14 @@ pub struct P1MessageReceiveV1 {
 pub struct P1MessageReadV1 {
     #[serde(rename = "type", default)]
     pub event_type: String,
-    #[serde(default)]
-    pub app_id: String,
+    #[serde(default, skip_serializing_if = "ReceivedId::is_missing")]
+    pub app_id: ReceivedId<AppId>,
     #[serde(default)]
     pub tenant_key: String,
+    #[serde(default, skip_serializing_if = "ReceivedId::is_missing")]
+    pub open_id: ReceivedId<OpenId>,
     #[serde(default)]
-    pub open_id: String,
-    #[serde(default)]
-    pub open_message_ids: Vec<String>,
+    pub open_message_ids: Vec<ReceivedId<MessageId>>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -137,8 +139,8 @@ pub struct P1MessageReadV1 {
 pub struct P1AddBotV1 {
     #[serde(rename = "type", default)]
     pub event_type: String,
-    #[serde(default)]
-    pub app_id: String,
+    #[serde(default, skip_serializing_if = "ReceivedId::is_missing")]
+    pub app_id: ReceivedId<AppId>,
     #[serde(default)]
     pub tenant_key: String,
     #[serde(default)]
@@ -147,12 +149,12 @@ pub struct P1AddBotV1 {
     pub chat_name: String,
     #[serde(default)]
     pub chat_owner_id: String,
-    #[serde(default)]
-    pub chat_owner_open_id: String,
+    #[serde(default, skip_serializing_if = "ReceivedId::is_missing")]
+    pub chat_owner_open_id: ReceivedId<OpenId>,
     #[serde(default)]
     pub operator_id: String,
-    #[serde(default)]
-    pub operator_open_id: String,
+    #[serde(default, skip_serializing_if = "ReceivedId::is_missing")]
+    pub operator_open_id: ReceivedId<OpenId>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -160,16 +162,16 @@ pub struct P1AddBotV1 {
 pub struct P1RemoveBotV1 {
     #[serde(rename = "type", default)]
     pub event_type: String,
-    #[serde(default)]
-    pub app_id: String,
+    #[serde(default, skip_serializing_if = "ReceivedId::is_missing")]
+    pub app_id: ReceivedId<AppId>,
     #[serde(default)]
     pub tenant_key: String,
     #[serde(default)]
     pub chat_id: String,
     #[serde(default)]
     pub operator_id: String,
-    #[serde(default)]
-    pub operator_open_id: String,
+    #[serde(default, skip_serializing_if = "ReceivedId::is_missing")]
+    pub operator_open_id: ReceivedId<OpenId>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -177,8 +179,8 @@ pub struct P1RemoveBotV1 {
 pub struct P1P2PChatCreatedV1 {
     #[serde(rename = "type", default)]
     pub event_type: String,
-    #[serde(default)]
-    pub app_id: String,
+    #[serde(default, skip_serializing_if = "ReceivedId::is_missing")]
+    pub app_id: ReceivedId<AppId>,
     #[serde(default)]
     pub tenant_key: String,
     #[serde(default)]
@@ -194,8 +196,8 @@ pub struct P1P2PChatCreatedV1 {
 pub struct P1ChatDisbandV1 {
     #[serde(rename = "type", default)]
     pub event_type: String,
-    #[serde(default)]
-    pub app_id: String,
+    #[serde(default, skip_serializing_if = "ReceivedId::is_missing")]
+    pub app_id: ReceivedId<AppId>,
     #[serde(default)]
     pub tenant_key: String,
     #[serde(default)]
@@ -209,8 +211,8 @@ pub struct P1ChatDisbandV1 {
 pub struct P1GroupSettingUpdatedV1 {
     #[serde(rename = "type", default)]
     pub event_type: String,
-    #[serde(default)]
-    pub app_id: String,
+    #[serde(default, skip_serializing_if = "ReceivedId::is_missing")]
+    pub app_id: ReceivedId<AppId>,
     #[serde(default)]
     pub tenant_key: String,
     #[serde(default)]
@@ -228,8 +230,8 @@ pub struct P1GroupSettingUpdatedV1 {
 pub struct P1UserInOutChatV1 {
     #[serde(rename = "type", default)]
     pub event_type: String,
-    #[serde(default)]
-    pub app_id: String,
+    #[serde(default, skip_serializing_if = "ReceivedId::is_missing")]
+    pub app_id: ReceivedId<AppId>,
     #[serde(default)]
     pub tenant_key: String,
     #[serde(default)]

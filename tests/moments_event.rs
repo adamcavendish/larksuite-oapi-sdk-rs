@@ -17,7 +17,15 @@ fn moments_post_events_match_go_shape() {
     .unwrap();
 
     assert_eq!(created.id.as_deref(), Some("post_1"));
-    assert_eq!(created.user_id.as_ref().unwrap().open_id(), Some("ou_user"));
+    assert_eq!(
+        created
+            .user_id
+            .as_ref()
+            .unwrap()
+            .open_id()
+            .map(|id| id.as_str()),
+        Some("ou_user")
+    );
     assert_eq!(created.create_time.as_deref(), Some("1710000000"));
     assert_eq!(created.category_ids, vec!["category_1", "category_2"]);
     assert_eq!(created.link.as_deref(), Some("https://example.com/post_1"));
@@ -44,7 +52,15 @@ fn moments_reaction_events_match_go_shape() {
     .unwrap();
 
     assert_eq!(created.type_.as_deref(), Some("LIKE"));
-    assert_eq!(created.user_id.as_ref().unwrap().user_id(), Some("user_1"));
+    assert_eq!(
+        created
+            .user_id
+            .as_ref()
+            .unwrap()
+            .user_id()
+            .map(|id| id.as_str()),
+        Some("user_1")
+    );
     assert_eq!(created.entity_id.as_deref(), Some("post_1"));
     assert_eq!(created.id.as_deref(), Some("reaction_1"));
     assert_eq!(created.entity_type, Some(1));
@@ -63,7 +79,12 @@ fn moments_reaction_events_match_go_shape() {
 
     assert_eq!(deleted.type_.as_deref(), Some("LIKE"));
     assert_eq!(
-        deleted.user_id.as_ref().unwrap().union_id(),
+        deleted
+            .user_id
+            .as_ref()
+            .unwrap()
+            .union_id()
+            .map(|id| id.as_str()),
         Some("on_user")
     );
     assert_eq!(deleted.entity_id.as_deref(), Some("comment_1"));
@@ -86,7 +107,12 @@ fn moments_comment_events_match_go_shape() {
     .unwrap();
 
     assert_eq!(
-        created.user_id.as_ref().unwrap().open_id(),
+        created
+            .user_id
+            .as_ref()
+            .unwrap()
+            .open_id()
+            .map(|id| id.as_str()),
         Some("ou_commenter")
     );
     assert_eq!(created.id.as_deref(), Some("comment_1"));

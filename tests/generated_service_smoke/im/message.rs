@@ -1,3 +1,6 @@
+use larksuite_oapi_sdk_rs::id::MessageId;
+use larksuite_oapi_sdk_rs::service::im::UserIdType;
+
 use super::prelude::*;
 
 // ── IM ──
@@ -12,7 +15,7 @@ async fn im_get_message_by_query_smoke() {
         .im()
         .message
         .get_by_query(
-            &GetImMessageQuery::new("om_1").user_id_type("open_id"),
+            &GetImMessageQuery::new(&"om_1".parse().unwrap()).user_id_type(UserIdType::OpenId),
             &crate::common::tenant_option(),
         )
         .await
@@ -43,7 +46,7 @@ async fn im_list_message_by_query_smoke() {
         .im()
         .message
         .list_by_query(
-            &ListImMessageQuery::new("chat", "oc_1")
+            &ListImMessageQuery::chat(&"oc_1".parse().unwrap())
                 .start_time("1782910000")
                 .end_time("1782913600")
                 .sort_type("ByCreateTimeAsc")
@@ -80,7 +83,7 @@ async fn im_read_users_by_query_smoke() {
         .im()
         .message
         .read_users_by_query(
-            &ReadUsersMessageQuery::new("om_1", "open_id")
+            &ReadUsersMessageQuery::new(&"om_1".parse().unwrap(), UserIdType::OpenId)
                 .page_size(20)
                 .page_token("next-page"),
             &option,
@@ -111,7 +114,9 @@ async fn im_read_status_contract_smoke() {
         tenant_access_token: Some("tenant-token".to_string()),
         ..RequestOption::default()
     };
-    let request_body = ReadStatusMessageReqBody::new([" om_1 ", "om_missing"]).unwrap();
+    let request_body =
+        ReadStatusMessageReqBody::new(["om_1", "om_missing"].map(|id| id.parse().unwrap()))
+            .unwrap();
 
     let response = client
         .im()
@@ -119,7 +124,14 @@ async fn im_read_status_contract_smoke() {
         .read_status(&request_body, &user_option)
         .await
         .unwrap();
-    assert_eq!(request_body.message_ids(), ["om_1", "om_missing"]);
+    assert_eq!(
+        request_body
+            .message_ids()
+            .iter()
+            .map(MessageId::as_str)
+            .collect::<Vec<_>>(),
+        ["om_1", "om_missing"]
+    );
     assert_eq!(
         response
             .data
@@ -149,7 +161,10 @@ async fn im_read_status_contract_smoke() {
 
 #[test]
 fn im_read_status_request_rejects_invalid_message_id_sets() {
-    assert!(ReadStatusMessageReqBody::new(Vec::<String>::new()).is_err());
-    assert!(ReadStatusMessageReqBody::new(["om_1", " "]).is_err());
-    assert!(ReadStatusMessageReqBody::new((0..51).map(|index| format!("om_{index}"))).is_err());
+    assert!(ReadStatusMessageReqBody::new(Vec::<MessageId>::new()).is_err());
+    assert!(" ".parse::<MessageId>().is_err());
+    assert!(
+        ReadStatusMessageReqBody::new((0..51).map(|index| format!("om_{index}").parse().unwrap()))
+            .is_err()
+    );
 }

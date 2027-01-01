@@ -1,11 +1,12 @@
 use serde_json::{Map, Value};
 
-use super::types::ChannelResource;
+use crate::id::{FileKey, ImageKey};
+use crate::service::im::Attachment;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct NormalizedContent {
     pub text: Option<String>,
-    pub resources: Vec<ChannelResource>,
+    pub resources: Vec<Attachment>,
 }
 
 pub(super) fn parse_content(message_type: &str, content: &str) -> NormalizedContent {
@@ -66,10 +67,10 @@ fn text(map: &Map<String, Value>) -> NormalizedContent {
 }
 
 fn image(map: &Map<String, Value>) -> NormalizedContent {
-    if let Some(image_key) = string_field(map, "image_key") {
+    if let Some(image_key) = image_key(map) {
         NormalizedContent {
-            text: Some(format!("![image]({image_key})")),
-            resources: vec![ChannelResource::new("image", image_key)],
+            text: Some(format!("![image]({})", image_key.as_str())),
+            resources: vec![Attachment::Image(image_key)],
         }
     } else {
         NormalizedContent {
@@ -89,79 +90,83 @@ fn keyed_tag(
     tag: &str,
     include_resource: bool,
 ) -> NormalizedContent {
-    let Some(file_key) = string_field(map, "file_key") else {
+    let Some(file_key) = file_key(map) else {
         return NormalizedContent {
             text: Some(format!("[{fallback}]")),
             resources: Vec::new(),
         };
     };
-    let file_name = string_field(map, "file_name").unwrap_or_default();
-    let name_attr = if file_name.is_empty() {
-        String::new()
-    } else {
-        format!(r#" name="{}""#, escape_attr(&file_name))
-    };
-    let mut resources = Vec::new();
-    if include_resource {
-        resources.push(ChannelResource {
-            resource_type: tag.into(),
-            file_key: file_key.clone(),
+    let file_name = string_field(map, "file_name");
+    let name_attr = file_name
+        .as_deref()
+        .filter(|name| !name.is_empty())
+        .map(|name| format!(r#" name="{}""#, escape_attr(name)))
+        .unwrap_or_default();
+    let text = format!(
+        r#"<{tag} key="{}"{name_attr}/>"#,
+        escape_attr(file_key.as_str())
+    );
+    let resources = if include_resource {
+        vec![Attachment::File {
+            file_key,
             file_name,
-            duration_ms: None,
-            cover_image_key: String::new(),
-        });
-    }
+        }]
+    } else {
+        Vec::new()
+    };
     NormalizedContent {
-        text: Some(format!(r#"<{tag} key="{file_key}"{name_attr}/>"#)),
+        text: Some(text),
         resources,
     }
 }
 
 fn audio(map: &Map<String, Value>) -> NormalizedContent {
-    let Some(file_key) = string_field(map, "file_key") else {
+    let Some(file_key) = file_key(map) else {
         return NormalizedContent {
             text: Some("[audio]".into()),
             resources: Vec::new(),
         };
     };
-    let duration_ms = int_field(map, "duration").map(|v| v as i32);
+    let duration_ms = int_field(map, "duration");
     let duration_attr = duration_ms
         .and_then(format_duration)
         .map(|duration| format!(r#" duration="{duration}""#))
         .unwrap_or_default();
     NormalizedContent {
-        text: Some(format!(r#"<audio key="{file_key}"{duration_attr}/>"#)),
-        resources: vec![ChannelResource {
-            resource_type: "audio".into(),
+        text: Some(format!(
+            r#"<audio key="{}"{duration_attr}/>"#,
+            escape_attr(file_key.as_str())
+        )),
+        resources: vec![Attachment::Audio {
             file_key,
-            file_name: String::new(),
             duration_ms,
-            cover_image_key: String::new(),
         }],
     }
 }
 
 fn video(map: &Map<String, Value>) -> NormalizedContent {
-    let Some(file_key) = string_field(map, "file_key") else {
+    let Some(file_key) = file_key(map) else {
         return NormalizedContent {
             text: Some("[video]".into()),
             resources: Vec::new(),
         };
     };
-    let file_name = string_field(map, "file_name").unwrap_or_default();
-    let cover_image_key = string_field(map, "image_key").unwrap_or_default();
-    let duration_ms = int_field(map, "duration").map(|v| v as i32);
+    let file_name = string_field(map, "file_name");
+    let cover_image_key = image_key(map);
+    let duration_ms = int_field(map, "duration");
     let mut attrs = String::new();
-    if !file_name.is_empty() {
-        attrs.push_str(&format!(r#" name="{}""#, escape_attr(&file_name)));
+    if let Some(name) = file_name.as_deref().filter(|name| !name.is_empty()) {
+        attrs.push_str(&format!(r#" name="{}""#, escape_attr(name)));
     }
     if let Some(duration) = duration_ms.and_then(format_duration) {
         attrs.push_str(&format!(r#" duration="{duration}""#));
     }
     NormalizedContent {
-        text: Some(format!(r#"<video key="{file_key}"{attrs}/>"#)),
-        resources: vec![ChannelResource {
-            resource_type: "video".into(),
+        text: Some(format!(
+            r#"<video key="{}"{attrs}/>"#,
+            escape_attr(file_key.as_str())
+        )),
+        resources: vec![Attachment::Video {
             file_key,
             file_name,
             duration_ms,
@@ -171,10 +176,13 @@ fn video(map: &Map<String, Value>) -> NormalizedContent {
 }
 
 fn sticker(map: &Map<String, Value>) -> NormalizedContent {
-    if let Some(file_key) = string_field(map, "file_key") {
+    if let Some(file_key) = file_key(map) {
         NormalizedContent {
-            text: Some(format!(r#"<sticker key="{file_key}"/>"#)),
-            resources: vec![ChannelResource::new("sticker", file_key)],
+            text: Some(format!(
+                r#"<sticker key="{}"/>"#,
+                escape_attr(file_key.as_str())
+            )),
+            resources: vec![Attachment::Sticker(file_key)],
         }
     } else {
         NormalizedContent {
@@ -436,9 +444,9 @@ fn render_content_v2(blocks: &[Value]) -> NormalizedContent {
                 Some("text") => line.push_str(&string_field(el, "text").unwrap_or_default()),
                 Some("at") => line.push_str(&render_at_text(el)),
                 Some("img") => {
-                    if let Some(image_key) = string_field(el, "image_key") {
-                        line.push_str(&format!("![image]({image_key})"));
-                        resources.push(ChannelResource::new("image", image_key));
+                    if let Some(image_key) = image_key(el) {
+                        line.push_str(&format!("![image]({})", image_key.as_str()));
+                        resources.push(Attachment::Image(image_key));
                     }
                 }
                 _ => {}
@@ -454,7 +462,7 @@ fn render_content_v2(blocks: &[Value]) -> NormalizedContent {
     }
 }
 
-fn render_rich_text_blocks(content: &Value) -> (String, Vec<ChannelResource>) {
+fn render_rich_text_blocks(content: &Value) -> (String, Vec<Attachment>) {
     let Some(blocks) = content.as_array() else {
         return (String::new(), Vec::new());
     };
@@ -484,9 +492,9 @@ fn render_rich_text_blocks(content: &Value) -> (String, Vec<ChannelResource>) {
                     line.push_str(&render_at_text(el));
                 }
                 Some("img") => {
-                    if let Some(image_key) = string_field(el, "image_key") {
-                        line.push_str(&format!("![image]({image_key})"));
-                        resources.push(ChannelResource::new("image", image_key));
+                    if let Some(image_key) = image_key(el) {
+                        line.push_str(&format!("![image]({})", image_key.as_str()));
+                        resources.push(Attachment::Image(image_key));
                     }
                 }
                 Some("md") => {
@@ -519,7 +527,7 @@ fn render_at_text(el: &Map<String, Value>) -> String {
     }
 }
 
-fn process_md_text(text: &str) -> (String, Vec<ChannelResource>) {
+fn process_md_text(text: &str) -> (String, Vec<Attachment>) {
     let mut out = String::new();
     let mut resources = Vec::new();
     let mut in_code = false;
@@ -545,7 +553,7 @@ fn process_md_text(text: &str) -> (String, Vec<ChannelResource>) {
     (out, resources)
 }
 
-fn replace_at_mentions(text: &str) -> (String, Vec<ChannelResource>) {
+fn replace_at_mentions(text: &str) -> (String, Vec<Attachment>) {
     let mut out = String::new();
     let mut rest = text;
     while let Some(start) = rest.find("<at ") {
@@ -574,7 +582,7 @@ fn replace_at_mentions(text: &str) -> (String, Vec<ChannelResource>) {
     (out, Vec::new())
 }
 
-fn extract_markdown_images(text: &str) -> (String, Vec<ChannelResource>) {
+fn extract_markdown_images(text: &str) -> (String, Vec<Attachment>) {
     let mut resources = Vec::new();
     let mut rest = text;
     while let Some(start) = rest.find("![") {
@@ -588,12 +596,20 @@ fn extract_markdown_images(text: &str) -> (String, Vec<ChannelResource>) {
             break;
         };
         let key = &rest[open_paren + 2..close_paren];
-        if !key.is_empty() {
-            resources.push(ChannelResource::new("image", key.to_string()));
+        if let Ok(key) = key.parse::<ImageKey>() {
+            resources.push(Attachment::Image(key));
         }
         rest = &rest[close_paren + 1..];
     }
     (text.to_string(), resources)
+}
+
+fn image_key(map: &Map<String, Value>) -> Option<ImageKey> {
+    map.get("image_key")?.as_str()?.parse().ok()
+}
+
+fn file_key(map: &Map<String, Value>) -> Option<FileKey> {
+    map.get("file_key")?.as_str()?.parse().ok()
 }
 
 fn string_field(map: &Map<String, Value>, key: &str) -> Option<String> {
@@ -630,7 +646,7 @@ fn escape_attr(value: &str) -> String {
         .replace('>', "&gt;")
 }
 
-fn format_duration(ms: i32) -> Option<String> {
+fn format_duration(ms: i64) -> Option<String> {
     if ms <= 0 {
         return None;
     }

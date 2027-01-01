@@ -3,6 +3,8 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use crate::id::{ChatId, PersonId};
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DmMode {
     #[default]
@@ -18,12 +20,12 @@ pub struct ChannelPolicy {
     pub max_event_age: Option<Duration>,
     pub reject_duplicates: bool,
     pub dedup_capacity: usize,
-    pub group_allowlist: Option<HashSet<String>>,
+    pub group_allowlist: Option<HashSet<ChatId>>,
     pub require_mention: bool,
     pub respond_to_mention_all: bool,
     pub dm_mode: DmMode,
-    pub dm_allowlist: Option<HashSet<String>>,
-    pub sender_allowlist: Option<HashSet<String>>,
+    pub dm_allowlist: Option<HashSet<PersonId>>,
+    pub sender_allowlist: Option<HashSet<PersonId>>,
 }
 
 impl Default for ChannelPolicy {
@@ -77,10 +79,10 @@ impl ChannelPolicy {
         self
     }
 
-    pub fn allow_group(mut self, chat_id: impl Into<String>) -> Self {
+    pub fn allow_group(mut self, chat_id: ChatId) -> Self {
         self.group_allowlist
             .get_or_insert_with(HashSet::new)
-            .insert(chat_id.into());
+            .insert(chat_id);
         self
     }
 
@@ -99,17 +101,17 @@ impl ChannelPolicy {
         self
     }
 
-    pub fn allow_dm_sender(mut self, sender_id: impl Into<String>) -> Self {
+    pub fn allow_dm_sender(mut self, sender_id: PersonId) -> Self {
         self.dm_allowlist
             .get_or_insert_with(HashSet::new)
-            .insert(sender_id.into());
+            .insert(sender_id);
         self
     }
 
-    pub fn allow_sender(mut self, sender_id: impl Into<String>) -> Self {
+    pub fn allow_sender(mut self, sender_id: PersonId) -> Self {
         self.sender_allowlist
             .get_or_insert_with(HashSet::new)
-            .insert(sender_id.into());
+            .insert(sender_id);
         self
     }
 }

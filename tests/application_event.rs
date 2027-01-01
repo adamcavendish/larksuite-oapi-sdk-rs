@@ -22,11 +22,21 @@ fn application_created_and_bot_menu_events_are_typed() {
     .unwrap();
     assert_eq!(created.app_id.as_deref(), Some("cli_app"));
     assert_eq!(
-        created.operator_id.as_ref().unwrap().open_id(),
+        created
+            .operator_id
+            .as_ref()
+            .unwrap()
+            .open_id()
+            .map(|id| id.as_str()),
         Some("ou_operator")
     );
     assert_eq!(
-        created.operator_id.as_ref().unwrap().user_id(),
+        created
+            .operator_id
+            .as_ref()
+            .unwrap()
+            .user_id()
+            .map(|id| id.as_str()),
         Some("user_1")
     );
 
@@ -40,7 +50,11 @@ fn application_created_and_bot_menu_events_are_typed() {
     }))
     .unwrap();
     assert_eq!(
-        menu.operator.as_ref().unwrap().union_id(),
+        menu.operator
+            .as_ref()
+            .unwrap()
+            .union_id()
+            .map(|id| id.as_str()),
         Some("on_operator")
     );
     assert_eq!(menu.event_key.as_deref(), Some("menu_key"));
@@ -60,11 +74,21 @@ fn application_app_version_events_are_typed() {
     }))
     .unwrap();
     assert_eq!(
-        audit.operator_id.as_ref().unwrap().open_id(),
+        audit
+            .operator_id
+            .as_ref()
+            .unwrap()
+            .open_id()
+            .map(|id| id.as_str()),
         Some("ou_auditor")
     );
     assert_eq!(
-        audit.creator_id.as_ref().unwrap().user_id(),
+        audit
+            .creator_id
+            .as_ref()
+            .unwrap()
+            .user_id()
+            .map(|id| id.as_str()),
         Some("creator_1")
     );
 
@@ -163,7 +187,8 @@ fn application_app_version_events_are_typed() {
             .as_ref()
             .unwrap()
             .open_ids[0]
-            .open_id(),
+            .open_id()
+            .map(|id| id.as_str()),
         Some("ou_visible")
     );
 }
@@ -186,7 +211,15 @@ fn application_feedback_events_are_typed() {
         "feedback_path": "/home"
     }))
     .unwrap();
-    assert_eq!(created.user_id.as_ref().unwrap().open_id(), Some("ou_user"));
+    assert_eq!(
+        created
+            .user_id
+            .as_ref()
+            .unwrap()
+            .open_id()
+            .map(|id| id.as_str()),
+        Some("ou_user")
+    );
     assert_eq!(created.fault_type, vec![1, 3]);
     assert_eq!(created.images, vec!["https://example.test/1.png"]);
 
@@ -200,7 +233,12 @@ fn application_feedback_events_are_typed() {
     .unwrap();
     assert_eq!(updated.feedback_ids, vec!["fb_1", "fb_2"]);
     assert_eq!(
-        updated.operator_id.as_ref().unwrap().union_id(),
+        updated
+            .operator_id
+            .as_ref()
+            .unwrap()
+            .union_id()
+            .map(|id| id.as_str()),
         Some("on_operator")
     );
 }
@@ -216,11 +254,21 @@ fn application_visibility_added_uses_typed_users() {
     }))
     .unwrap();
     assert_eq!(
-        visibility.users[0].user_id.as_ref().unwrap().open_id(),
+        visibility.users[0]
+            .user_id
+            .as_ref()
+            .unwrap()
+            .open_id()
+            .map(|id| id.as_str()),
         Some("ou_1")
     );
     assert_eq!(
-        visibility.users[1].user_id.as_ref().unwrap().user_id(),
+        visibility.users[1]
+            .user_id
+            .as_ref()
+            .unwrap()
+            .user_id()
+            .map(|id| id.as_str()),
         Some("user_2")
     );
     assert_eq!(visibility.source, Some(3));
@@ -250,7 +298,12 @@ async fn bot_menu_clicks_accept_decimal_strings_without_changing_numeric_timesta
         async move {
             assert_eq!(event.event_key.as_deref(), Some("start_eval"));
             assert_eq!(
-                event.operator.as_ref().unwrap().open_id(),
+                event
+                    .operator
+                    .as_ref()
+                    .unwrap()
+                    .open_id()
+                    .map(|id| id.as_str()),
                 Some("ou_operator")
             );
             captured.lock().unwrap().push(event.timestamp);

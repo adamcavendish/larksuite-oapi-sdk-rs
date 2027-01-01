@@ -57,7 +57,12 @@ fn approval_status_changed_events_match_go_payloads() {
     let instance_data = instance.event.as_ref().unwrap();
     assert_eq!(instance_data.instance_code.as_deref(), Some("instance_1"));
     assert_eq!(
-        instance_data.start_user.as_ref().unwrap().open_id(),
+        instance_data
+            .start_user
+            .as_ref()
+            .unwrap()
+            .open_id()
+            .map(|id| id.as_str()),
         Some("ou_starter")
     );
 
@@ -76,7 +81,12 @@ fn approval_status_changed_events_match_go_payloads() {
     let task_data = task.event.as_ref().unwrap();
     assert_eq!(task_data.task_id.as_deref(), Some("task_1"));
     assert_eq!(
-        task_data.assigned_user.as_ref().unwrap().user_id(),
+        task_data
+            .assigned_user
+            .as_ref()
+            .unwrap()
+            .user_id()
+            .map(|id| id.as_str()),
         Some("user_assignee")
     );
 }

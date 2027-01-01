@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 // ── Event payload types ──
 
-pub use crate::events::common::UserId;
+pub use crate::events::common::UserIdentity;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -76,7 +76,7 @@ pub struct TicketUser {
 #[non_exhaustive]
 pub struct TicketUserEvent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub id: Option<UserId>,
+    pub id: Option<UserIdentity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avatar_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -266,7 +266,7 @@ pub struct P2HelpdeskTicketMessageCreatedV1 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub position: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sender_id: Option<UserId>,
+    pub sender_id: Option<UserIdentity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sender_type: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

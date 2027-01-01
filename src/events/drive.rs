@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 // ── Shared sub-types ──
 
-pub use crate::events::common::UserId;
+pub use crate::events::common::UserIdentity;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -127,7 +127,7 @@ pub struct BitableTableRecordActionFieldIdentity {
 #[non_exhaustive]
 pub struct BitableTableRecordActionFieldIdentityUser {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub user_id: Option<UserId>,
+    pub user_id: Option<UserIdentity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -144,9 +144,9 @@ pub struct Notice {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_token: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub from_user_id: Option<UserId>,
+    pub from_user_id: Option<UserIdentity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub to_user_id: Option<UserId>,
+    pub to_user_id: Option<UserIdentity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notice_type: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -167,13 +167,13 @@ pub struct P2DriveFileBitableFieldChangedV1 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub table_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub operator_id: Option<UserId>,
+    pub operator_id: Option<UserIdentity>,
     #[serde(default)]
     pub action_list: Vec<BitableTableFieldAction>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revision: Option<i32>,
     #[serde(default)]
-    pub subscriber_id_list: Vec<UserId>,
+    pub subscriber_id_list: Vec<UserIdentity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update_time: Option<i64>,
 }
@@ -190,11 +190,11 @@ pub struct P2DriveFileBitableRecordChangedV1 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revision: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub operator_id: Option<UserId>,
+    pub operator_id: Option<UserIdentity>,
     #[serde(default)]
     pub action_list: Vec<BitableTableRecordAction>,
     #[serde(default)]
-    pub subscriber_id_list: Vec<UserId>,
+    pub subscriber_id_list: Vec<UserIdentity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update_time: Option<i64>,
 }
@@ -209,9 +209,9 @@ pub struct P2DriveFileCreatedInFolderV1 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder_token: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub operator_id: Option<UserId>,
+    pub operator_id: Option<UserIdentity>,
     #[serde(default)]
-    pub subscriber_ids: Vec<UserId>,
+    pub subscriber_ids: Vec<UserIdentity>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -222,9 +222,9 @@ pub struct P2DriveFileDeletedV1 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_token: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub operator_id: Option<UserId>,
+    pub operator_id: Option<UserIdentity>,
     #[serde(default)]
-    pub subscriber_id_list: Vec<UserId>,
+    pub subscriber_id_list: Vec<UserIdentity>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -235,9 +235,9 @@ pub struct P2DriveFileEditedV1 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_token: Option<String>,
     #[serde(default)]
-    pub operator_id_list: Vec<UserId>,
+    pub operator_id_list: Vec<UserIdentity>,
     #[serde(default)]
-    pub subscriber_id_list: Vec<UserId>,
+    pub subscriber_id_list: Vec<UserIdentity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sheet_id: Option<String>,
 }
@@ -250,15 +250,15 @@ pub struct P2DriveFilePermissionMemberAddedV1 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_token: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub operator_id: Option<UserId>,
+    pub operator_id: Option<UserIdentity>,
     #[serde(default)]
-    pub user_list: Vec<UserId>,
+    pub user_list: Vec<UserIdentity>,
     #[serde(default)]
     pub chat_list: Vec<String>,
     #[serde(default)]
     pub open_department_id_list: Vec<String>,
     #[serde(default)]
-    pub subscriber_id_list: Vec<UserId>,
+    pub subscriber_id_list: Vec<UserIdentity>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -269,11 +269,11 @@ pub struct P2DriveFilePermissionMemberAppliedV1 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_token: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub operator_id: Option<UserId>,
+    pub operator_id: Option<UserIdentity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub approver_id: Option<UserId>,
+    pub approver_id: Option<UserIdentity>,
     #[serde(default)]
-    pub application_user_list: Vec<UserId>,
+    pub application_user_list: Vec<UserIdentity>,
     #[serde(default)]
     pub application_chat_list: Vec<String>,
     #[serde(default)]
@@ -283,7 +283,7 @@ pub struct P2DriveFilePermissionMemberAppliedV1 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission: Option<String>,
     #[serde(default)]
-    pub subscriber_ids: Vec<UserId>,
+    pub subscriber_ids: Vec<UserIdentity>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -294,15 +294,15 @@ pub struct P2DriveFilePermissionMemberRemovedV1 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_token: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub operator_id: Option<UserId>,
+    pub operator_id: Option<UserIdentity>,
     #[serde(default)]
-    pub user_list: Vec<UserId>,
+    pub user_list: Vec<UserIdentity>,
     #[serde(default)]
     pub chat_list: Vec<String>,
     #[serde(default)]
     pub open_department_id_list: Vec<String>,
     #[serde(default)]
-    pub subscriber_id_list: Vec<UserId>,
+    pub subscriber_id_list: Vec<UserIdentity>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -313,9 +313,9 @@ pub struct P2DriveFileReadV1 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_token: Option<String>,
     #[serde(default)]
-    pub operator_id_list: Vec<UserId>,
+    pub operator_id_list: Vec<UserIdentity>,
     #[serde(default)]
-    pub subscriber_id_list: Vec<UserId>,
+    pub subscriber_id_list: Vec<UserIdentity>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -326,9 +326,9 @@ pub struct P2DriveFileTitleUpdatedV1 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_token: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub operator_id: Option<UserId>,
+    pub operator_id: Option<UserIdentity>,
     #[serde(default)]
-    pub subscriber_id_list: Vec<UserId>,
+    pub subscriber_id_list: Vec<UserIdentity>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -339,9 +339,9 @@ pub struct P2DriveFileTrashedV1 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_token: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub operator_id: Option<UserId>,
+    pub operator_id: Option<UserIdentity>,
     #[serde(default)]
-    pub subscriber_id_list: Vec<UserId>,
+    pub subscriber_id_list: Vec<UserIdentity>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

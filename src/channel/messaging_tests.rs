@@ -5,7 +5,8 @@ use std::time::Duration;
 use crate::LarkClient;
 use crate::card::v1::{Card, CardDocument, Config, Header};
 
-use super::{SendInput, SendTarget, StreamUpdate};
+use super::{SendInput, StreamUpdate};
+use crate::service::im::{MessageResourceKey, Recipient};
 
 #[derive(Clone)]
 struct MockResponse {
@@ -109,7 +110,7 @@ async fn public_send_and_reply_operations_preserve_their_routes() {
     let client = client_for(addr);
     let messaging = client.channel_messaging();
     let option = super::tests::tenant_option();
-    let target = SendTarget::new("chat_id", "oc_chat");
+    let target = Recipient::Chat("oc_chat".parse().unwrap());
 
     messaging
         .send_text(&target, "plain", &option)
@@ -118,7 +119,7 @@ async fn public_send_and_reply_operations_preserve_their_routes() {
     messaging
         .send(
             &SendInput {
-                chat_id: Some("oc_chat".into()),
+                recipient: Some(Recipient::Chat("oc_chat".parse().unwrap())),
                 text: Some("high level".into()),
                 ..Default::default()
             },
@@ -128,7 +129,7 @@ async fn public_send_and_reply_operations_preserve_their_routes() {
         .unwrap();
     messaging
         .reply(
-            "om_parent",
+            &"om_parent".parse().unwrap(),
             &SendInput {
                 text: Some("strict reply".into()),
                 ..Default::default()
@@ -139,7 +140,7 @@ async fn public_send_and_reply_operations_preserve_their_routes() {
         .unwrap();
     messaging
         .reply_in_thread(
-            "om_topic",
+            &"om_topic".parse().unwrap(),
             &SendInput {
                 text: Some("topic reply".into()),
                 ..Default::default()
@@ -151,8 +152,8 @@ async fn public_send_and_reply_operations_preserve_their_routes() {
     messaging
         .send_text_with_fallback(
             &[
-                SendTarget::new("chat_id", "oc_first"),
-                SendTarget::new("chat_id", "oc_second"),
+                Recipient::Chat("oc_first".parse().unwrap()),
+                Recipient::Chat("oc_second".parse().unwrap()),
             ],
             "fallback",
             &option,
@@ -160,7 +161,7 @@ async fn public_send_and_reply_operations_preserve_their_routes() {
         .await
         .unwrap();
     messaging
-        .reply_text("om_text", "text reply", false, &option)
+        .reply_text(&"om_text".parse().unwrap(), "text reply", false, &option)
         .await
         .unwrap();
 
@@ -194,12 +195,12 @@ async fn public_update_chunk_and_stream_operations_preserve_their_contracts() {
     let option = super::tests::tenant_option();
 
     messaging
-        .edit_text("om_text", "updated", &option)
+        .edit_text(&"om_text".parse().unwrap(), "updated", &option)
         .await
         .unwrap();
     messaging
         .edit_card(
-            "om_card",
+            &"om_card".parse().unwrap(),
             &CardDocument::new(
                 Card::new()
                     .config(Config::new().update_multi(true))
@@ -211,12 +212,17 @@ async fn public_update_chunk_and_stream_operations_preserve_their_contracts() {
         .await
         .unwrap();
     let chunks = messaging
-        .send_markdown_chunks(&SendTarget::new("chat_id", "oc_chat"), markdown, 7, &option)
+        .send_markdown_chunks(
+            &Recipient::Chat("oc_chat".parse().unwrap()),
+            markdown,
+            7,
+            &option,
+        )
         .await
         .unwrap();
     assert_eq!(chunks.len(), chunk_count);
 
-    let mut stream = StreamUpdate::new("om_stream", Duration::ZERO);
+    let mut stream = StreamUpdate::new("om_stream".parse().unwrap(), Duration::ZERO);
     stream.push("streamed");
     assert!(
         messaging
@@ -254,20 +260,39 @@ async fn public_upload_and_download_operations_remain_separate() {
         .upload_image("message", b"image".to_vec(), &option)
         .await
         .unwrap();
-    assert_eq!(image.data.unwrap().image_key.as_deref(), Some("img_key"));
+    assert_eq!(
+        image
+            .data
+            .unwrap()
+            .image_key
+            .valid()
+            .map(|key| key.as_str()),
+        Some("img_key")
+    );
     let file = messaging
         .upload_file("stream", "report.txt", None, b"file".to_vec(), &option)
         .await
         .unwrap();
-    assert_eq!(file.data.unwrap().file_key.as_deref(), Some("file_key"));
+    assert_eq!(
+        file.data.unwrap().file_key.valid().map(|key| key.as_str()),
+        Some("file_key")
+    );
     let resource = messaging
-        .download_message_resource("om_message", "file_key", "image", &option)
+        .download_message_resource(
+            &"om_message".parse().unwrap(),
+            MessageResourceKey::Image(&"file_key".parse().unwrap()),
+            &option,
+        )
         .await
         .unwrap();
     assert_eq!(resource.data, b"resource-bytes");
     assert_eq!(resource.file_name.as_deref(), Some("resource.bin"));
     let file = messaging
-        .download_file("om_message", "file_key", "file", &option)
+        .download_file(
+            &"om_message".parse().unwrap(),
+            &"file_key".parse().unwrap(),
+            &option,
+        )
         .await
         .unwrap();
     assert_eq!(file.data, b"file-bytes");

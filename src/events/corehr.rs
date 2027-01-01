@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 // ── Shared sub-types ──
 
-pub use crate::events::common::UserId;
+pub use crate::events::common::UserIdentity;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -29,7 +29,7 @@ pub struct P2CommonDataIdUserMappingChangedV1 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub people_admin_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub feishu_id: Option<UserId>,
+    pub feishu_id: Option<UserIdentity>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -83,7 +83,7 @@ pub struct P2EmploymentCreatedV1 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub employment_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub target_user_id: Option<UserId>,
+    pub target_user_id: Option<UserIdentity>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -92,7 +92,7 @@ pub struct P2EmploymentUpdatedV1 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub employment_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub target_user_id: Option<UserId>,
+    pub target_user_id: Option<UserIdentity>,
     #[serde(default)]
     pub field_changes: Vec<String>,
 }
@@ -110,7 +110,7 @@ pub struct P2EmploymentDeletedV1 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub employment_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub target_user_id: Option<UserId>,
+    pub target_user_id: Option<UserIdentity>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -133,7 +133,7 @@ pub struct P2JobChangeUpdatedV1 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub employment_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub target_user_id: Option<UserId>,
+    pub target_user_id: Option<UserIdentity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job_change_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -160,7 +160,7 @@ pub struct P2JobDataChangedV1 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub employment_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub target_user_id: Option<UserId>,
+    pub target_user_id: Option<UserIdentity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job_change_id: Option<String>,
 }
@@ -180,7 +180,7 @@ pub struct P2JobDataEmployedV1 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub employment_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub target_user_id: Option<UserId>,
+    pub target_user_id: Option<UserIdentity>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -189,7 +189,7 @@ pub struct P2OffboardingUpdatedV1 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub employment_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub target_user_id: Option<UserId>,
+    pub target_user_id: Option<UserIdentity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offboarding_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

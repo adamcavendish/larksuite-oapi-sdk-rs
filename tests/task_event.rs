@@ -18,9 +18,9 @@ fn task_update_tenant_event_is_typed() {
     }))
     .unwrap();
     let user_ids = &event.user_id_list.as_ref().unwrap().user_id_list;
-    assert_eq!(user_ids[0].open_id(), Some("ou_1"));
-    assert_eq!(user_ids[1].user_id(), Some("user_2"));
-    assert_eq!(user_ids[2].union_id(), Some("on_3"));
+    assert_eq!(user_ids[0].open_id().map(|id| id.as_str()), Some("ou_1"));
+    assert_eq!(user_ids[1].user_id().map(|id| id.as_str()), Some("user_2"));
+    assert_eq!(user_ids[2].union_id().map(|id| id.as_str()), Some("on_3"));
     assert_eq!(event.task_id.as_deref(), Some("task_1"));
     assert_eq!(event.object_type.as_deref(), Some("task"));
     assert_eq!(event.event_type.as_deref(), Some("update"));

@@ -2,6 +2,12 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::LarkError;
+use crate::id::{
+    AppId, ChatId, MessageId, MessageIds, OpenId, ReceivedId, ThreadId, UnionId, UserId,
+};
+pub use crate::id::{SyncToChatInfo, UserIdentity};
+
 // ── Event payload types ──
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -13,13 +19,11 @@ pub struct P2MessageReceiveV1 {
     pub message: Message,
 }
 
-pub use crate::events::common::UserId;
-
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MessageSender {
     #[serde(default)]
-    pub sender_id: Option<UserId>,
+    pub sender_id: Option<UserIdentity>,
     #[serde(default)]
     pub sender_type: String,
     #[serde(default)]
@@ -30,16 +34,16 @@ pub struct MessageSender {
 }
 
 impl MessageSender {
-    pub fn open_id(&self) -> Option<&str> {
-        self.sender_id.as_ref().and_then(UserId::open_id)
+    pub fn open_id(&self) -> Option<&OpenId> {
+        self.sender_id.as_ref().and_then(UserIdentity::open_id)
     }
 
-    pub fn user_id(&self) -> Option<&str> {
-        self.sender_id.as_ref().and_then(UserId::user_id)
+    pub fn user_id(&self) -> Option<&UserId> {
+        self.sender_id.as_ref().and_then(UserIdentity::user_id)
     }
 
-    pub fn union_id(&self) -> Option<&str> {
-        self.sender_id.as_ref().and_then(UserId::union_id)
+    pub fn union_id(&self) -> Option<&UnionId> {
+        self.sender_id.as_ref().and_then(UserIdentity::union_id)
     }
 }
 
@@ -49,7 +53,7 @@ pub struct Mention {
     #[serde(default)]
     pub key: String,
     #[serde(default)]
-    pub id: Option<UserId>,
+    pub id: Option<UserIdentity>,
     #[serde(default)]
     pub mentioned_type: String,
     #[serde(default)]
@@ -62,16 +66,16 @@ pub struct Mention {
 }
 
 impl Mention {
-    pub fn open_id(&self) -> Option<&str> {
-        self.id.as_ref().and_then(UserId::open_id)
+    pub fn open_id(&self) -> Option<&OpenId> {
+        self.id.as_ref().and_then(UserIdentity::open_id)
     }
 
-    pub fn user_id(&self) -> Option<&str> {
-        self.id.as_ref().and_then(UserId::user_id)
+    pub fn user_id(&self) -> Option<&UserId> {
+        self.id.as_ref().and_then(UserIdentity::user_id)
     }
 
-    pub fn union_id(&self) -> Option<&str> {
-        self.id.as_ref().and_then(UserId::union_id)
+    pub fn union_id(&self) -> Option<&UnionId> {
+        self.id.as_ref().and_then(UserIdentity::union_id)
     }
 }
 
@@ -79,7 +83,7 @@ impl Mention {
 #[non_exhaustive]
 pub struct EventMessageReader {
     #[serde(default)]
-    pub reader_id: Option<UserId>,
+    pub reader_id: Option<UserIdentity>,
     #[serde(default)]
     pub read_time: String,
     #[serde(default)]
@@ -87,16 +91,16 @@ pub struct EventMessageReader {
 }
 
 impl EventMessageReader {
-    pub fn open_id(&self) -> Option<&str> {
-        self.reader_id.as_ref().and_then(UserId::open_id)
+    pub fn open_id(&self) -> Option<&OpenId> {
+        self.reader_id.as_ref().and_then(UserIdentity::open_id)
     }
 
-    pub fn user_id(&self) -> Option<&str> {
-        self.reader_id.as_ref().and_then(UserId::user_id)
+    pub fn user_id(&self) -> Option<&UserId> {
+        self.reader_id.as_ref().and_then(UserIdentity::user_id)
     }
 
-    pub fn union_id(&self) -> Option<&str> {
-        self.reader_id.as_ref().and_then(UserId::union_id)
+    pub fn union_id(&self) -> Option<&UnionId> {
+        self.reader_id.as_ref().and_then(UserIdentity::union_id)
     }
 }
 
@@ -126,20 +130,20 @@ pub struct ChatMemberUser {
     #[serde(default)]
     pub tenant_key: String,
     #[serde(default)]
-    pub user_id: Option<UserId>,
+    pub user_id: Option<UserIdentity>,
 }
 
 impl ChatMemberUser {
-    pub fn open_id(&self) -> Option<&str> {
-        self.user_id.as_ref().and_then(UserId::open_id)
+    pub fn open_id(&self) -> Option<&OpenId> {
+        self.user_id.as_ref().and_then(UserIdentity::open_id)
     }
 
-    pub fn user_id(&self) -> Option<&str> {
-        self.user_id.as_ref().and_then(UserId::user_id)
+    pub fn user_id(&self) -> Option<&UserId> {
+        self.user_id.as_ref().and_then(UserIdentity::user_id)
     }
 
-    pub fn union_id(&self) -> Option<&str> {
-        self.user_id.as_ref().and_then(UserId::union_id)
+    pub fn union_id(&self) -> Option<&UnionId> {
+        self.user_id.as_ref().and_then(UserIdentity::union_id)
     }
 }
 
@@ -149,20 +153,20 @@ pub struct ListEventModerator {
     #[serde(default)]
     pub tenant_key: String,
     #[serde(default)]
-    pub user_id: Option<UserId>,
+    pub user_id: Option<UserIdentity>,
 }
 
 impl ListEventModerator {
-    pub fn open_id(&self) -> Option<&str> {
-        self.user_id.as_ref().and_then(UserId::open_id)
+    pub fn open_id(&self) -> Option<&OpenId> {
+        self.user_id.as_ref().and_then(UserIdentity::open_id)
     }
 
-    pub fn user_id(&self) -> Option<&str> {
-        self.user_id.as_ref().and_then(UserId::user_id)
+    pub fn user_id(&self) -> Option<&UserId> {
+        self.user_id.as_ref().and_then(UserIdentity::user_id)
     }
 
-    pub fn union_id(&self) -> Option<&str> {
-        self.user_id.as_ref().and_then(UserId::union_id)
+    pub fn union_id(&self) -> Option<&UnionId> {
+        self.user_id.as_ref().and_then(UserIdentity::union_id)
     }
 }
 
@@ -216,7 +220,7 @@ pub struct ChatChange {
     #[serde(default)]
     pub moderation_permission: String,
     #[serde(default)]
-    pub owner_id: Option<UserId>,
+    pub owner_id: Option<UserIdentity>,
     #[serde(default)]
     pub labels: Vec<String>,
     #[serde(default)]
@@ -225,38 +229,26 @@ pub struct ChatChange {
     pub group_message_type: String,
 }
 
-/// Link between a topic reply and its synchronized copy in the chat.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[non_exhaustive]
-pub struct SyncToChatInfo {
-    /// Platform type distinguishing the reply from the chat copy.
-    #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
-    pub type_: Option<i64>,
-    /// Root thread of the topic reply.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub thread_id: Option<String>,
-    /// ID of the corresponding message on the other side of the link.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub related_message_id: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct Message {
-    #[serde(default)]
-    pub message_id: String,
-    #[serde(default)]
-    pub root_id: String,
-    #[serde(default)]
-    pub parent_id: String,
-    #[serde(default)]
-    pub thread_id: String,
+    #[serde(default, skip_serializing_if = "ReceivedId::is_missing")]
+    pub message_id: ReceivedId<MessageId>,
+    #[serde(default, skip_serializing_if = "ReceivedId::is_missing")]
+    pub root_id: ReceivedId<MessageId>,
+    /// Enclosing message when this is a child in a merged forward.
+    #[serde(default, skip_serializing_if = "ReceivedId::is_missing")]
+    pub upper_message_id: ReceivedId<MessageId>,
+    #[serde(default, skip_serializing_if = "ReceivedId::is_missing")]
+    pub parent_id: ReceivedId<MessageId>,
+    #[serde(default, skip_serializing_if = "ReceivedId::is_missing")]
+    pub thread_id: ReceivedId<ThreadId>,
     #[serde(default)]
     pub create_time: String,
     #[serde(default)]
     pub update_time: String,
-    #[serde(default)]
-    pub chat_id: String,
+    #[serde(default, skip_serializing_if = "ReceivedId::is_missing")]
+    pub chat_id: ReceivedId<ChatId>,
     #[serde(default)]
     pub chat_type: String,
     #[serde(default)]
@@ -270,22 +262,39 @@ pub struct Message {
     pub sync_to_chat_info: Option<SyncToChatInfo>,
 }
 
+redacted_debug!(Message);
+
+impl Message {
+    /// Check the message ID and all supplied relationships before using them.
+    pub fn identifiers(&self) -> Result<MessageIds<'_>, LarkError> {
+        MessageIds::from_fields(
+            &self.message_id,
+            &self.chat_id,
+            &self.parent_id,
+            &self.root_id,
+            &self.thread_id,
+            &self.upper_message_id,
+            self.sync_to_chat_info.as_ref(),
+        )
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct P2MessageReadV1 {
     #[serde(default)]
     pub reader: EventMessageReader,
     #[serde(default)]
-    pub message_id_list: Vec<String>,
+    pub message_id_list: Vec<ReceivedId<MessageId>>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct P2MessageRecalledV1 {
-    #[serde(default)]
-    pub message_id: String,
-    #[serde(default)]
-    pub chat_id: String,
+    #[serde(default, skip_serializing_if = "ReceivedId::is_missing")]
+    pub message_id: ReceivedId<MessageId>,
+    #[serde(default, skip_serializing_if = "ReceivedId::is_missing")]
+    pub chat_id: ReceivedId<ChatId>,
     #[serde(default)]
     pub recall_time: String,
     #[serde(default)]
@@ -295,10 +304,10 @@ pub struct P2MessageRecalledV1 {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct P2ChatMemberUserAddedV1 {
+    #[serde(default, skip_serializing_if = "ReceivedId::is_missing")]
+    pub chat_id: ReceivedId<ChatId>,
     #[serde(default)]
-    pub chat_id: String,
-    #[serde(default)]
-    pub operator_id: Option<UserId>,
+    pub operator_id: Option<UserIdentity>,
     #[serde(default)]
     pub external: bool,
     #[serde(default)]
@@ -314,10 +323,10 @@ pub struct P2ChatMemberUserAddedV1 {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct P2ChatMemberUserDeletedV1 {
+    #[serde(default, skip_serializing_if = "ReceivedId::is_missing")]
+    pub chat_id: ReceivedId<ChatId>,
     #[serde(default)]
-    pub chat_id: String,
-    #[serde(default)]
-    pub operator_id: Option<UserId>,
+    pub operator_id: Option<UserIdentity>,
     #[serde(default)]
     pub external: bool,
     #[serde(default)]
@@ -333,10 +342,10 @@ pub struct P2ChatMemberUserDeletedV1 {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct P2ChatMemberUserWithdrawnV1 {
+    #[serde(default, skip_serializing_if = "ReceivedId::is_missing")]
+    pub chat_id: ReceivedId<ChatId>,
     #[serde(default)]
-    pub chat_id: String,
-    #[serde(default)]
-    pub operator_id: Option<UserId>,
+    pub operator_id: Option<UserIdentity>,
     #[serde(default)]
     pub external: bool,
     #[serde(default)]
@@ -352,10 +361,10 @@ pub struct P2ChatMemberUserWithdrawnV1 {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct P2ChatDisbandedV1 {
+    #[serde(default, skip_serializing_if = "ReceivedId::is_missing")]
+    pub chat_id: ReceivedId<ChatId>,
     #[serde(default)]
-    pub chat_id: String,
-    #[serde(default)]
-    pub operator_id: Option<UserId>,
+    pub operator_id: Option<UserIdentity>,
     #[serde(default)]
     pub external: bool,
     #[serde(default)]
@@ -369,10 +378,10 @@ pub struct P2ChatDisbandedV1 {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct P2ChatUpdatedV1 {
+    #[serde(default, skip_serializing_if = "ReceivedId::is_missing")]
+    pub chat_id: ReceivedId<ChatId>,
     #[serde(default)]
-    pub chat_id: String,
-    #[serde(default)]
-    pub operator_id: Option<UserId>,
+    pub operator_id: Option<UserIdentity>,
     #[serde(default)]
     pub external: bool,
     #[serde(default)]
@@ -388,16 +397,16 @@ pub struct P2ChatUpdatedV1 {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct P2MessageReactionCreatedV1 {
-    #[serde(default)]
-    pub message_id: String,
+    #[serde(default, skip_serializing_if = "ReceivedId::is_missing")]
+    pub message_id: ReceivedId<MessageId>,
     #[serde(default)]
     pub reaction_type: Emoji,
     #[serde(default)]
     pub operator_type: String,
     #[serde(default)]
-    pub user_id: Option<UserId>,
-    #[serde(default)]
-    pub app_id: String,
+    pub user_id: Option<UserIdentity>,
+    #[serde(default, skip_serializing_if = "ReceivedId::is_missing")]
+    pub app_id: ReceivedId<AppId>,
     #[serde(default)]
     pub action_time: String,
 }
@@ -405,16 +414,16 @@ pub struct P2MessageReactionCreatedV1 {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct P2MessageReactionDeletedV1 {
-    #[serde(default)]
-    pub message_id: String,
+    #[serde(default, skip_serializing_if = "ReceivedId::is_missing")]
+    pub message_id: ReceivedId<MessageId>,
     #[serde(default)]
     pub reaction_type: Emoji,
     #[serde(default)]
     pub operator_type: String,
     #[serde(default)]
-    pub user_id: Option<UserId>,
-    #[serde(default)]
-    pub app_id: String,
+    pub user_id: Option<UserIdentity>,
+    #[serde(default, skip_serializing_if = "ReceivedId::is_missing")]
+    pub app_id: ReceivedId<AppId>,
     #[serde(default)]
     pub action_time: String,
 }
@@ -422,12 +431,12 @@ pub struct P2MessageReactionDeletedV1 {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct P2ChatAccessEventBotP2pChatEnteredV1 {
+    #[serde(default, skip_serializing_if = "ReceivedId::is_missing")]
+    pub chat_id: ReceivedId<ChatId>,
     #[serde(default)]
-    pub chat_id: String,
-    #[serde(default)]
-    pub operator_id: Option<UserId>,
-    #[serde(default)]
-    pub last_message_id: String,
+    pub operator_id: Option<UserIdentity>,
+    #[serde(default, skip_serializing_if = "ReceivedId::is_missing")]
+    pub last_message_id: ReceivedId<MessageId>,
     #[serde(default)]
     pub last_message_create_time: String,
 }
@@ -435,10 +444,10 @@ pub struct P2ChatAccessEventBotP2pChatEnteredV1 {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct P2ChatMemberBotAddedV1 {
+    #[serde(default, skip_serializing_if = "ReceivedId::is_missing")]
+    pub chat_id: ReceivedId<ChatId>,
     #[serde(default)]
-    pub chat_id: String,
-    #[serde(default)]
-    pub operator_id: Option<UserId>,
+    pub operator_id: Option<UserIdentity>,
     #[serde(default)]
     pub external: bool,
     #[serde(default)]
@@ -452,10 +461,10 @@ pub struct P2ChatMemberBotAddedV1 {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct P2ChatMemberBotDeletedV1 {
+    #[serde(default, skip_serializing_if = "ReceivedId::is_missing")]
+    pub chat_id: ReceivedId<ChatId>,
     #[serde(default)]
-    pub chat_id: String,
-    #[serde(default)]
-    pub operator_id: Option<UserId>,
+    pub operator_id: Option<UserIdentity>,
     #[serde(default)]
     pub external: bool,
     #[serde(default)]

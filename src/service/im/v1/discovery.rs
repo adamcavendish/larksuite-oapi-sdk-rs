@@ -3,10 +3,9 @@ use serde::Deserialize;
 use super::{ChatMembersResource, FileResource, ListMember};
 use crate::constants::AccessTokenType;
 use crate::error::LarkError;
+use crate::id::{AppId, ChatId, FileKey, MessageId, OpenBotId, ReceivedId};
 use crate::req::RequestOption;
-use crate::service::common::{
-    PageQuery, RestRequest, validate_path_id, validate_user_or_tenant_json,
-};
+use crate::service::common::{PageQuery, RestRequest, validate_user_or_tenant_json};
 
 /// A kind of chat member to include in a member list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,7 +21,7 @@ pub enum ChatMemberType {
 #[derive(Debug, Clone, Copy)]
 #[must_use]
 pub struct ListChatMembersQuery<'a> {
-    chat_id: &'a str,
+    chat_id: &'a ChatId,
     member_id_type: &'a str,
     member_types: Option<&'static str>,
     page: PageQuery<'a>,
@@ -30,7 +29,7 @@ pub struct ListChatMembersQuery<'a> {
 
 impl<'a> ListChatMembersQuery<'a> {
     /// List all member types using open IDs and a page size of 20.
-    pub fn new(chat_id: &'a str) -> Self {
+    pub fn new(chat_id: &'a ChatId) -> Self {
         Self {
             chat_id,
             member_id_type: "open_id",
@@ -71,16 +70,19 @@ impl<'a> ListChatMembersQuery<'a> {
 }
 
 /// A bot returned alongside users by [`ChatMembersResource::list`].
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[non_exhaustive]
 pub struct ChatBotMember {
     /// Member ID in the requested format.
     pub member_id: Option<String>,
     /// Application that owns the bot.
-    pub app_id: Option<String>,
+    #[serde(default)]
+    pub app_id: ReceivedId<AppId>,
     /// Bot display name.
     pub name: Option<String>,
 }
+
+redacted_debug!(ChatBotMember);
 
 /// A server-side limit that prevented a complete member listing.
 #[derive(Debug, Clone, Deserialize)]
@@ -121,13 +123,14 @@ impl ListChatMembersRespData {
     }
 }
 
-impl_resp!(ListChatMembersResp, ListChatMembersRespData);
+impl_resp!(ListChatMembersResp, ListChatMembersRespData, redacted);
 
 #[derive(Debug, Clone, Deserialize)]
 #[non_exhaustive]
 pub struct ChatBot {
     /// The bot's open ID.
-    pub bot_id: Option<String>,
+    #[serde(default)]
+    pub bot_id: ReceivedId<OpenBotId>,
     pub bot_name: Option<String>,
 }
 
@@ -137,14 +140,14 @@ pub struct ListChatBotsRespData {
     pub items: Option<Vec<ChatBot>>,
 }
 
-impl_resp!(ListChatBotsResp, ListChatBotsRespData);
+impl_resp!(ListChatBotsResp, ListChatBotsRespData, redacted);
 
 /// Identifies the message or message link that supplied a folder's file key.
 #[derive(Debug, Clone, Copy)]
 #[non_exhaustive]
 pub enum MessageFolderSource<'a> {
     /// Message ID.
-    Message(&'a str),
+    Message(&'a MessageId),
     /// Message link token.
     MessageLink(&'a str),
 }
@@ -152,12 +155,14 @@ pub enum MessageFolderSource<'a> {
 #[derive(Debug, Clone, Deserialize)]
 #[non_exhaustive]
 pub struct MessageFolderItem {
-    pub file_key: Option<String>,
+    #[serde(default)]
+    pub file_key: ReceivedId<FileKey>,
     pub name: Option<String>,
     pub is_folder: Option<bool>,
     pub size: Option<String>,
     pub mimetype: Option<String>,
-    pub parent_folder_key: Option<String>,
+    #[serde(default)]
+    pub parent_folder_key: ReceivedId<FileKey>,
     pub children_count: Option<String>,
     pub children: Option<Vec<MessageFolderItem>>,
 }
@@ -170,7 +175,7 @@ pub struct GetMessageFolderRespData {
     pub all_count: Option<String>,
 }
 
-impl_resp!(GetMessageFolderResp, GetMessageFolderRespData);
+impl_resp!(GetMessageFolderResp, GetMessageFolderRespData, redacted);
 
 impl ChatMembersResource<'_> {
     /// List one page of users and bots with a user or tenant token and
@@ -184,7 +189,6 @@ impl ChatMembersResource<'_> {
         option: &RequestOption,
     ) -> Result<ListChatMembersResp, LarkError> {
         validate_user_or_tenant_json(self.config, option)?;
-        validate_path_id("chat_id", query.chat_id)?;
         if !matches!(query.member_id_type, "open_id" | "union_id" | "user_id") {
             return Err(LarkError::invalid_parameter("member_id_type"));
         }
@@ -202,7 +206,7 @@ impl ChatMembersResource<'_> {
             vec![AccessTokenType::User, AccessTokenType::Tenant],
             option,
         )
-        .path_param("chat_id", query.chat_id)
+        .path_param("chat_id", query.chat_id.as_str())
         .query("member_id_type", query.member_id_type)
         .query("member_types", query.member_types)
         .query("page_size", page_size)
@@ -218,11 +222,10 @@ impl ChatMembersResource<'_> {
     /// A suitable scope is `im:chat.members:read`.
     pub async fn bots(
         &self,
-        chat_id: &str,
+        chat_id: &ChatId,
         option: &RequestOption,
     ) -> Result<ListChatBotsResp, LarkError> {
         validate_user_or_tenant_json(self.config, option)?;
-        validate_path_id("chat_id", chat_id)?;
         RestRequest::new(
             self.config,
             http::Method::GET,
@@ -230,7 +233,7 @@ impl ChatMembersResource<'_> {
             vec![AccessTokenType::User, AccessTokenType::Tenant],
             option,
         )
-        .path_param("chat_id", chat_id)
+        .path_param("chat_id", chat_id.as_str())
         .send_response::<ListChatBotsRespData, ListChatBotsResp>()
         .await
     }
@@ -241,15 +244,14 @@ impl FileResource<'_> {
     /// as `im:message.history:readonly`. Pass `Some(true)` for a recursive tree.
     pub async fn folder(
         &self,
-        file_key: &str,
+        file_key: &FileKey,
         source: MessageFolderSource<'_>,
         recursive: Option<bool>,
         option: &RequestOption,
     ) -> Result<GetMessageFolderResp, LarkError> {
         validate_user_or_tenant_json(self.config, option)?;
-        validate_path_id("file_key", file_key)?;
         let (source_type, source_id) = match source {
-            MessageFolderSource::Message(id) => ("message", id),
+            MessageFolderSource::Message(id) => ("message", id.as_str()),
             MessageFolderSource::MessageLink(token) => ("messagelink", token),
         };
         if source_id.trim().is_empty() {
@@ -262,7 +264,7 @@ impl FileResource<'_> {
             vec![AccessTokenType::Tenant, AccessTokenType::User],
             option,
         )
-        .path_param("file_key", file_key)
+        .path_param("file_key", file_key.as_str())
         .query("srctype", source_type)
         .query("srcid", source_id)
         .query("recursive", recursive)

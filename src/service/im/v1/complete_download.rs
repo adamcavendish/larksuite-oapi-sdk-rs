@@ -10,12 +10,12 @@ use http::header::{
 use serde::de::IgnoredAny;
 
 use self::MessageResourceDownloadFailure as Failure;
-use super::{GetMessageResourceDownloadQuery, MessageResourceDownload};
+use super::{GetMessageResourceDownloadQuery, MessageResourceDownload, MessageResourceKey};
 use crate::config::Config;
 use crate::error::LarkError;
 use crate::req::RequestOption;
 use crate::resp::ApiResp;
-use crate::service::common::{DownloadStreamResp, validate_path_id, validate_user_or_tenant};
+use crate::service::common::{DownloadStreamResp, validate_user_or_tenant};
 use crate::transport::SensitiveResource;
 
 const PART_SIZE: u64 = 32 * 1024 * 1024;
@@ -164,14 +164,8 @@ impl<'a> MessageResourceDownload<'a> {
         option: &RequestOption,
         options: &CompleteDownloadOptions,
     ) -> Result<CompleteMessageResourceStream<'a>, LarkError> {
-        validate_path_id("message_id", query.message_id)?;
-        validate_path_id("file_key", query.file_key)?;
         validate_user_or_tenant(self.config, option)?;
-        let ranged = match query.resource_type {
-            "file" => true,
-            "image" => false,
-            _ => return Err(LarkError::unsupported("type", "expected file or image")),
-        };
+        let ranged = matches!(query.key, MessageResourceKey::File(_));
         for headers in [Some(self.config.default_headers()), option.headers.as_ref()]
             .into_iter()
             .flatten()

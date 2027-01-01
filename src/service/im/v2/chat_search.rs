@@ -1,11 +1,14 @@
 use serde::{Deserialize, Serialize};
 
 use super::V2;
+use crate::JsonValue;
 use crate::config::Config;
 use crate::constants::AccessTokenType;
 use crate::error::LarkError;
+use crate::id::{ChatId, ReceivedId};
 use crate::req::RequestOption;
 use crate::service::common::{PageQuery, RestRequest, validate_user_or_tenant_json};
+use crate::service::im::v1::{ActorId, UserIdType, UserIds, user_id_type};
 use crate::service::search_cursor::{SearchCursor, continuation};
 
 /// Visibility categories accepted by IM v2 chat search.
@@ -55,7 +58,7 @@ struct ChatSearchFilter<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     chat_modes: Option<&'a [ChatSearchMode]>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    member_ids: Option<&'a [&'a str]>,
+    member_ids: Option<UserIds<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     is_manager: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -75,7 +78,7 @@ pub struct SearchChatV2Query<'a> {
     #[serde(skip)]
     page: PageQuery<'a>,
     #[serde(skip)]
-    user_id_type: Option<&'a str>,
+    user_id_type: Option<UserIdType>,
 }
 
 impl<'a> SearchChatV2Query<'a> {
@@ -103,7 +106,7 @@ impl<'a> SearchChatV2Query<'a> {
     }
 
     /// Filter by 1–50 members. Use open IDs unless selecting another ID type.
-    pub fn member_ids(mut self, values: &'a [&'a str]) -> Self {
+    pub fn member_ids(mut self, values: UserIds<'a>) -> Self {
         self.filter.get_or_insert_default().member_ids = Some(values);
         self
     }
@@ -127,7 +130,7 @@ impl<'a> SearchChatV2Query<'a> {
     }
 
     /// Set the user ID type in the URL.
-    pub fn user_id_type(mut self, value: &'a str) -> Self {
+    pub fn user_id_type(mut self, value: UserIdType) -> Self {
         self.user_id_type = Some(value);
         self
     }
@@ -144,7 +147,7 @@ impl<'a> SearchChatV2Query<'a> {
         self
     }
 
-    fn validate(&self) -> Result<(), LarkError> {
+    fn validate(&self) -> Result<Option<&'static str>, LarkError> {
         let filter = self.filter.unwrap_or_default();
         if self.query.is_none() && filter.member_ids.is_none() {
             return Err(LarkError::missing("query", "expected query or member_ids"));
@@ -158,13 +161,11 @@ impl<'a> SearchChatV2Query<'a> {
                 "expected a nonblank query of up to 50 characters",
             ));
         }
-        if self.user_id_type.is_some_and(|s| s.trim().is_empty()) {
-            return Err(LarkError::missing("user_id_type", "blank user_id_type"));
-        }
+        let user_id_type = user_id_type(self.user_id_type, filter.member_ids)?;
         if let Some(ids) = filter.member_ids {
-            let open_ids = self.user_id_type.unwrap_or("open_id") == "open_id";
+            let open_ids = ids.kind() == UserIdType::OpenId;
             if !(1..=50).contains(&ids.len())
-                || ids.iter().any(|id| {
+                || ids.any(|id| {
                     id.is_empty()
                         || id.contains(char::is_whitespace)
                         || (open_ids && (!id.starts_with("ou_") || id.len() == 3))
@@ -197,12 +198,12 @@ impl<'a> SearchChatV2Query<'a> {
         if self.page.page_token.is_some_and(str::is_empty) {
             return Err(LarkError::missing("page_token", "empty page_token"));
         }
-        Ok(())
+        Ok(user_id_type)
     }
 }
 
 /// One IM v2 chat search result.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[non_exhaustive]
 pub struct ChatSearchItem {
     /// Search result ID.
@@ -213,12 +214,15 @@ pub struct ChatSearchItem {
     pub meta_data: Option<ChatSearchMeta>,
 }
 
+redacted_debug!(ChatSearchItem);
+
 /// Metadata for a visible group chat.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[non_exhaustive]
 pub struct ChatSearchMeta {
     /// Open chat ID for subsequent chat operations.
-    pub chat_id: Option<String>,
+    #[serde(default)]
+    pub chat_id: ReceivedId<ChatId>,
     /// ISO 8601 creation time.
     pub create_time: Option<String>,
     /// ISO 8601 update time.
@@ -234,17 +238,26 @@ pub struct ChatSearchMeta {
     /// Chat name.
     pub name: Option<String>,
     /// Owner identifier.
-    pub owner_id: Option<String>,
+    pub owner_id: Option<JsonValue>,
     /// Kind of owner identifier.
-    pub owner_id_type: Option<String>,
+    pub owner_id_type: Option<JsonValue>,
     /// Tenant key.
     pub tenant_key: Option<String>,
     /// Chat status as reported by the service.
     pub chat_status: Option<String>,
 }
 
+redacted_debug!(ChatSearchMeta);
+
+impl ChatSearchMeta {
+    /// Interpret `owner_id` using the kind supplied by the platform.
+    pub fn owner(&self) -> Result<Option<ActorId>, LarkError> {
+        ActorId::from_wire(self.owner_id_type.as_ref(), self.owner_id.as_ref())
+    }
+}
+
 /// One page of chat matches, including any search notice.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[non_exhaustive]
 pub struct SearchChatV2RespData {
     /// Matches in server order. An empty page can have a continuation.
@@ -261,6 +274,8 @@ pub struct SearchChatV2RespData {
     pub notice: Option<String>,
 }
 
+redacted_debug!(SearchChatV2RespData);
+
 impl SearchChatV2RespData {
     /// Prefer a nonempty `page_token` while more pages exist.
     pub fn next_page_token(&self) -> Option<&str> {
@@ -272,7 +287,7 @@ impl SearchChatV2RespData {
     }
 }
 
-impl_resp_v2!(SearchChatV2Resp, SearchChatV2RespData);
+impl_resp_v2!(SearchChatV2Resp, SearchChatV2RespData, redacted);
 
 /// Visible group chats accessible through IM v2.
 #[derive(Clone, Copy)]
@@ -297,7 +312,7 @@ impl<'a> ChatV2Resource<'a> {
         query: &SearchChatV2Query<'_>,
         option: &RequestOption,
     ) -> Result<SearchChatV2Resp, LarkError> {
-        query.validate()?;
+        let user_id_type = query.validate()?;
         validate_user_or_tenant_json(self.config, option)?;
         RestRequest::new(
             self.config,
@@ -307,7 +322,7 @@ impl<'a> ChatV2Resource<'a> {
             option,
         )
         .page_query(query.page)
-        .query("user_id_type", query.user_id_type)
+        .query("user_id_type", user_id_type)
         .json_body(query)?
         .send_v2_response::<SearchChatV2RespData, SearchChatV2Resp>()
         .await

@@ -10,6 +10,7 @@ use larksuite_oapi_sdk_rs::card::cardkit::{
     UpdateSequence,
 };
 use larksuite_oapi_sdk_rs::card::v2::{Config, Element, Markdown};
+use larksuite_oapi_sdk_rs::id::{ElementId, TemplateId};
 
 fn client_for(addr: std::net::SocketAddr) -> LarkClient {
     LarkClient::builder("test_app_id", "test_secret")
@@ -37,7 +38,10 @@ async fn cardkit_session_orders_settings_element_and_batch_mutations() {
     .await;
     let client = client_for(addr);
     let option = common::tenant_option();
-    let mut session = client.cardkit_cards().update_session("card-1").unwrap();
+    let mut session = client
+        .cardkit_cards()
+        .update_session("card-1".parse().unwrap());
+    let target: ElementId = "stream_content".parse().unwrap();
     let settings = CardSettings::new().config(Config::new().update_multi());
     let element = CardElement::new(Element::Markdown(
         Markdown::new("Preparing").element_id("stream_content"),
@@ -60,7 +64,7 @@ async fn cardkit_session_orders_settings_element_and_batch_mutations() {
         .unwrap();
     session
         .replace_element(
-            "stream_content",
+            &target,
             &element,
             &IdempotencyKey::new("replace").unwrap(),
             &option,
@@ -69,7 +73,7 @@ async fn cardkit_session_orders_settings_element_and_batch_mutations() {
         .unwrap();
     session
         .patch_element(
-            "stream_content",
+            &target,
             &patch,
             &IdempotencyKey::new("patch").unwrap(),
             &option,
@@ -77,11 +81,7 @@ async fn cardkit_session_orders_settings_element_and_batch_mutations() {
         .await
         .unwrap();
     session
-        .delete_element(
-            "stream_content",
-            &IdempotencyKey::new("delete").unwrap(),
-            &option,
-        )
+        .delete_element(&target, &IdempotencyKey::new("delete").unwrap(), &option)
         .await
         .unwrap();
     session
@@ -89,9 +89,9 @@ async fn cardkit_session_orders_settings_element_and_batch_mutations() {
             [
                 CardBatchAction::update_settings(settings.clone()).unwrap(),
                 CardBatchAction::add_elements(insertion).unwrap(),
-                CardBatchAction::delete_elements(["stream_content".to_string()]).unwrap(),
-                CardBatchAction::patch_element("stream_content", patch).unwrap(),
-                CardBatchAction::replace_element("stream_content", element).unwrap(),
+                CardBatchAction::delete_elements([target.clone()]).unwrap(),
+                CardBatchAction::patch_element(target.clone(), patch),
+                CardBatchAction::replace_element(target, element),
             ],
             &IdempotencyKey::new("batch").unwrap(),
             &option,
@@ -172,7 +172,7 @@ async fn cardkit_template_instances_and_message_conversion_are_typed() {
     .await;
     let client = client_for(addr);
     let option = common::tenant_option();
-    let template = CardTemplate::new("tpl-1").unwrap().variables(
+    let template = CardTemplate::new("tpl-1".parse().unwrap()).variables(
         TemplateVariables::new(serde_json::json!({"title": "Deployment"}).into()).unwrap(),
     );
 
@@ -181,14 +181,12 @@ async fn cardkit_template_instances_and_message_conversion_are_typed() {
         .create_instance(&template, &option)
         .await
         .unwrap();
-    assert_eq!(
-        created.data.unwrap().instance_id.as_deref(),
-        Some("instance-1")
-    );
+    let instance = created.instance_id().unwrap();
+    assert_eq!(instance.as_str(), "instance-1");
     client
         .cardkit_cards()
         .update_instance(
-            "instance-1",
+            instance,
             TemplateVariables::new(JsonValue::from(serde_json::json!({"title": "Complete"})))
                 .unwrap(),
             &option,
@@ -222,7 +220,7 @@ fn cardkit_mutation_inputs_reject_invalid_shapes_before_a_request() {
     assert!(ElementInsertion::new(ElementInsertionPosition::Append, []).is_err());
     assert!(CardBatchAction::delete_elements(Vec::new()).is_err());
     assert!(CardBatchAction::update_settings(CardSettings::new()).is_err());
-    assert!(CardTemplate::new("").is_err());
+    assert!("".parse::<TemplateId>().is_err());
     assert!(TemplateVariables::new(serde_json::json!(["not", "an", "object"]).into()).is_err());
 
     let insertion = ElementInsertion::new(
@@ -234,57 +232,42 @@ fn cardkit_mutation_inputs_reject_invalid_shapes_before_a_request() {
     assert!(CardBatchAction::add_elements(insertion).is_err());
 
     for invalid_id in ["1bad", "bad-id", "x/y", "too_long_element_id_1"] {
-        assert!(CardBatchAction::delete_elements([invalid_id.to_string()]).is_err());
+        assert!(invalid_id.parse::<ElementId>().is_err());
     }
-    assert!(
-        ElementInsertion::new(
-            ElementInsertionPosition::Append,
-            [CardElement::new(Element::Markdown(Markdown::new("text")))]
-        )
-        .unwrap()
-        .target_element_id("bad-id")
-        .is_err()
-    );
-    assert!(
-        CardBatchAction::patch_element(
-            "x/y",
-            PartialCardElement::new(serde_json::json!({"content": "text"}).into()).unwrap()
-        )
-        .is_err()
-    );
-    assert!(
-        CardBatchAction::replace_element(
-            "1bad",
-            CardElement::new(Element::Markdown(Markdown::new("text")))
-        )
-        .is_err()
-    );
 }
 
 #[tokio::test]
-async fn cardkit_direct_mutations_reject_invalid_element_ids_before_dispatch() {
+async fn cardkit_rejects_invalid_element_ids_before_dispatch() {
     let (addr, _handle, requests) = mock_server_with_requests(Vec::new()).await;
     let client = client_for(addr);
-    let option = common::tenant_option();
-    let key = IdempotencyKey::new("key").unwrap();
-    let element = CardElement::new(Element::Markdown(Markdown::new("text")));
-    let patch = PartialCardElement::new(serde_json::json!({"content": "text"}).into()).unwrap();
-    let mut session = client.cardkit_cards().update_session("card-1").unwrap();
-
-    assert!(
-        session
-            .replace_element("x/y", &element, &key, &option)
-            .await
-            .is_err()
-    );
-    assert!(
-        session
-            .patch_element("bad-id", &patch, &key, &option)
-            .await
-            .is_err()
-    );
-    assert!(session.delete_element("1bad", &key, &option).await.is_err());
-    assert!(session.content_stream("too_long_element_id_1").is_err());
+    let mut session = client
+        .cardkit_cards()
+        .update_session("card-1".parse().unwrap());
+    let before = ElementInsertion::new(
+        ElementInsertionPosition::InsertBefore,
+        [CardElement::new(Element::Markdown(Markdown::new("text")))],
+    )
+    .unwrap();
+    let target = "valid_id".parse::<ElementId>().unwrap();
+    assert!(before.target_element_id(target).validate().is_ok());
+    for invalid in ["x/y", "bad-id", "1bad", "too_long_element_id_1"] {
+        assert!(serde_json::from_value::<ElementId>(serde_json::json!(invalid)).is_err());
+        let error = async {
+            let target = invalid.parse::<ElementId>()?;
+            session
+                .delete_element(
+                    &target,
+                    &IdempotencyKey::new("delete")?,
+                    &common::tenant_option(),
+                )
+                .await
+        }
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(error, larksuite_oapi_sdk_rs::LarkError::IllegalParam(field) if field.field == "element_id")
+        );
+    }
     assert_eq!(session.next_sequence(), Some(UpdateSequence::FIRST));
     assert!(requests.lock().unwrap().is_empty());
 }

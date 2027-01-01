@@ -3439,11 +3439,7 @@ impl<'a> ValidationState<'a> {
 
     fn check_id(&mut self, id: Option<&'a str>) -> Result<(), ValidationError> {
         if let Some(id) = id {
-            if id.is_empty()
-                || id.len() > 20
-                || !id.starts_with(char::is_alphabetic)
-                || !id.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
-            {
+            if !crate::id::ElementId::is_valid(id) {
                 return Err(ValidationError::InvalidElementId(id.to_owned()));
             }
             if !self.ids.insert(id) {

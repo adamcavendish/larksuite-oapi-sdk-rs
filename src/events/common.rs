@@ -12,38 +12,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::LarkError;
 
-/// User identity carried by most events, matching the Go SDK `UserId` shape.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[non_exhaustive]
-pub struct UserId {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub user_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub open_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub union_id: Option<String>,
-}
-
-impl UserId {
-    pub fn user_id(&self) -> Option<&str> {
-        self.user_id.as_deref()
-    }
-
-    pub fn open_id(&self) -> Option<&str> {
-        self.open_id.as_deref()
-    }
-
-    pub fn union_id(&self) -> Option<&str> {
-        self.union_id.as_deref()
-    }
-}
+pub use crate::id::UserIdentity;
 
 /// A list of user identities, used by events that target multiple users.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
-pub struct UserIdList {
+pub struct UserIdentityList {
     #[serde(default)]
-    pub user_id_list: Vec<UserId>,
+    pub user_id_list: Vec<UserIdentity>,
 }
 
 pub(crate) fn decode_payload<T>(val: crate::JsonValue) -> Result<T, LarkError>

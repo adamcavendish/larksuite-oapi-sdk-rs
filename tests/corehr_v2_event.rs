@@ -68,7 +68,12 @@ fn corehr_v2_employee_domain_and_job_change_events_are_typed() {
     }))
     .unwrap();
     assert_eq!(
-        status.target_user_id.as_ref().unwrap().open_id(),
+        status
+            .target_user_id
+            .as_ref()
+            .unwrap()
+            .open_id()
+            .map(|id| id.as_str()),
         Some("ou_target")
     );
     assert_eq!(status.original_status, Some(2));
@@ -99,7 +104,12 @@ fn corehr_v2_offboarding_and_pre_hire_events_are_typed() {
     }))
     .unwrap();
     assert_eq!(
-        checklist.target_user_id.as_ref().unwrap().user_id(),
+        checklist
+            .target_user_id
+            .as_ref()
+            .unwrap()
+            .user_id()
+            .map(|id| id.as_str()),
         Some("user_1")
     );
     assert_eq!(checklist.checklist_status, Some(4));
@@ -119,7 +129,12 @@ fn corehr_v2_offboarding_and_pre_hire_events_are_typed() {
     }))
     .unwrap();
     assert_eq!(
-        offboarding.target_user_id.as_ref().unwrap().union_id(),
+        offboarding
+            .target_user_id
+            .as_ref()
+            .unwrap()
+            .union_id()
+            .map(|id| id.as_str()),
         Some("on_user")
     );
     assert_eq!(offboarding.updated_fields, vec!["status"]);

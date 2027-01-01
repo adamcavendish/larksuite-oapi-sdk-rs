@@ -20,9 +20,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .map_err(|_| WebhookCredentialsError::default())
         }))
         .on_p2_im_message_receive_v1(|event: P2MessageReceiveV1| async move {
+            let ids = event.message.identifiers()?;
             println!(
-                "received message: id={} content={}",
-                event.message.message_id, event.message.content
+                "received {} message in a thread = {}",
+                event.message.message_type,
+                ids.thread_id().is_some()
             );
             Ok(())
         });

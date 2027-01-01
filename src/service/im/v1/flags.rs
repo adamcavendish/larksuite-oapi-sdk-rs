@@ -7,6 +7,7 @@ use crate::JsonValue;
 use crate::config::Config;
 use crate::constants::AccessTokenType;
 use crate::error::LarkError;
+use crate::id::{MessageId, ReceivedId};
 use crate::req::RequestOption;
 use crate::service::common::{PageQuery, RestRequest, validate_user_json};
 
@@ -16,11 +17,11 @@ use crate::service::common::{PageQuery, RestRequest, validate_user_json};
 #[non_exhaustive]
 pub enum FlagTarget<'a> {
     /// Flag the message itself.
-    Message(&'a str),
+    Message(&'a MessageId),
     /// Flag a thread in a topic-style chat in the user's feed.
-    TopicThread(&'a str),
+    TopicThread(&'a MessageId),
     /// Flag a thread in a regular chat in the user's feed.
-    MessageThread(&'a str),
+    MessageThread(&'a MessageId),
 }
 
 #[derive(Serialize)]
@@ -43,7 +44,7 @@ impl<'a> FlagTarget<'a> {
             Self::TopicThread(id) => (id, "4", "1"),
             Self::MessageThread(id) => (id, "11", "1"),
         };
-        let item_id = id.trim();
+        let item_id = id.as_str();
         if !item_id.starts_with("om_") || item_id.len() == 3 {
             return Err(LarkError::invalid(
                 "message_id",
@@ -81,7 +82,8 @@ pub struct FlagItem {
 #[non_exhaustive]
 pub struct FlagMessage {
     /// Identifier used to associate the message with a flag.
-    pub message_id: Option<String>,
+    #[serde(default)]
+    pub message_id: ReceivedId<MessageId>,
     /// Inline message content, when supplied.
     pub content: Option<JsonValue>,
     /// Additional message fields, including any nested body.
@@ -114,8 +116,8 @@ impl ListFlagsRespData {
     }
 }
 
-impl_resp!(ListFlagsResp, ListFlagsRespData);
-impl_resp!(ChangeFlagResp, JsonValue);
+impl_resp!(ListFlagsResp, ListFlagsRespData, redacted);
+impl_resp!(ChangeFlagResp, JsonValue, redacted);
 
 /// Personal message and thread flags. All operations require a user token.
 pub struct FlagsResource<'a> {

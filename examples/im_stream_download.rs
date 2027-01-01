@@ -1,6 +1,7 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use larksuite_oapi_sdk_rs::id::{FileKey, ImageKey, MessageId};
 use larksuite_oapi_sdk_rs::service::im::v1::GetMessageResourceDownloadQuery;
 use larksuite_oapi_sdk_rs::{LarkClient, RequestOption};
 use sha2::{Digest, Sha256};
@@ -9,15 +10,25 @@ use sha2::{Digest, Sha256};
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let app_id = std::env::var("APP_ID").expect("APP_ID env var required");
     let app_secret = std::env::var("APP_SECRET").expect("APP_SECRET env var required");
-    let message_id = std::env::var("MESSAGE_ID").expect("MESSAGE_ID env var required");
+    let message_id = MessageId::try_from(std::env::var("MESSAGE_ID")?)?;
     let file_key = std::env::var("FILE_KEY").expect("FILE_KEY env var required");
     let resource_type = std::env::var("RESOURCE_TYPE").unwrap_or_else(|_| "file".to_string());
     let max_bytes = parse_optional_u64("MAX_BYTES")?;
 
     let client = LarkClient::builder(app_id, app_secret).build()?;
     let option = RequestOption::default();
-    let query =
-        GetMessageResourceDownloadQuery::new(&message_id, &file_key, resource_type.as_str());
+    let (image, file);
+    let query = match resource_type.as_str() {
+        "file" => {
+            file = FileKey::try_from(file_key)?;
+            GetMessageResourceDownloadQuery::file(&message_id, &file)
+        }
+        "image" => {
+            image = ImageKey::try_from(file_key)?;
+            GetMessageResourceDownloadQuery::image(&message_id, &image)
+        }
+        _ => return Err("RESOURCE_TYPE must be file or image".into()),
+    };
 
     let mut resp = client
         .im()
