@@ -3171,6 +3171,608 @@ mod media {
     }
 }
 
+#[cfg(feature = "messaging")]
+mod long_messages {
+    use std::time::Duration;
+
+    use larksuite_oapi_sdk_rs::id::{ChatId, MessageId, PersonId};
+    use larksuite_oapi_sdk_rs::messaging::{LongMessage, StreamUpdate};
+    use larksuite_oapi_sdk_rs::service::im::{Destination, MentionTarget, MessageSendMode};
+    use larksuite_oapi_sdk_rs::{LarkClient, LarkError, SubmissionState};
+    use serde_json::{Value, json};
+
+    use super::{batch_tenant, batch_user, chat_recipient, client_for};
+    use crate::common::{
+        check, http_response, mock_server_with_gated_body, mock_server_with_requests, success,
+    };
+
+    fn message(id: &str) -> String {
+        success(json!({"message_id":id,"chat_id":"oc_chat"}))
+    }
+
+    fn chat() -> Destination {
+        Destination::Create(chat_recipient("oc_chat"))
+    }
+
+    #[test]
+    fn planning_validates_every_key_and_both_body_limits_before_io() {
+        let raw = "🙂".repeat(10);
+        let base = "k".repeat(48);
+        let nine = LongMessage::text(&raw[4..])
+            .uuid(&base)
+            .max_bytes(4)
+            .prepare(chat())
+            .unwrap();
+        assert_eq!(nine.parts().len(), 9);
+        assert_eq!(nine.parts()[8].key(), format!("{base}-9"));
+        assert!(
+            LongMessage::text(&raw)
+                .uuid(base)
+                .max_bytes(4)
+                .prepare(chat())
+                .is_err()
+        );
+        for input in [
+            LongMessage::text(""),
+            LongMessage::text("data").uuid("  "),
+            LongMessage::text("data").max_bytes(0),
+            LongMessage::text("data").max_request_bytes(0),
+            LongMessage::text("data").max_parts(0),
+            LongMessage::text("data").max_parts(1).max_bytes(2),
+            LongMessage::markdown("x").max_request_bytes(50),
+            LongMessage::markdown_post("", "title", "x"),
+            LongMessage::markdown("private").mention(MentionTarget::Person(PersonId::UserId(
+                "all".parse().unwrap(),
+            ))),
+        ] {
+            let error = input.prepare(chat()).unwrap_err();
+            assert!(matches!(error, LarkError::IllegalParam(_)));
+            assert_eq!(error.submission_state(), SubmissionState::NotSubmitted);
+            assert!(!format!("{error:?} {error}").contains("private"));
+        }
+        assert!(
+            LongMessage::text(&"x".repeat(4 * 1024 * 1024 + 1))
+                .prepare(chat())
+                .is_err()
+        );
+        let limit = LongMessage::markdown_post("en_us", "title", "🦀")
+            .uuid("x")
+            .prepare(chat())
+            .unwrap()
+            .parts()[0]
+            .encoded_len();
+        assert!(
+            LongMessage::markdown_post("en_us", "title", "🦀")
+                .uuid("x")
+                .max_request_bytes(limit - 1)
+                .prepare(chat())
+                .is_err()
+        );
+        let exact = LongMessage::markdown_post("en_us", "title", "🦀")
+            .uuid("x")
+            .max_request_bytes(limit)
+            .prepare(chat())
+            .unwrap();
+        assert_eq!(exact.parts()[0].encoded_len(), limit);
+    }
+
+    #[test]
+    fn large_inputs_bound_each_request_and_reconstruct_every_byte() {
+        let raw = format!("````text\n{}\n````\n", "a\\\"中🦀\n".repeat(60_000));
+        for (builder, limit) in [
+            (LongMessage::markdown(&raw), 30 * 1024),
+            (LongMessage::text(&raw), 150 * 1024),
+        ] {
+            let plan = builder.prepare(chat()).unwrap();
+            assert!(plan.parts().len() > 3);
+            assert_eq!(plan.parts()[0].key().len(), 36);
+            let mut cursor = 0;
+            let mut keys = std::collections::HashSet::new();
+            for part in plan.parts() {
+                assert!(part.encoded_len() <= limit);
+                assert!(keys.insert(part.key()));
+                let range = part.source_range();
+                assert_eq!(range.start, cursor);
+                let text = part
+                    .text()
+                    .strip_prefix(part.inserted_prefix())
+                    .unwrap()
+                    .strip_suffix(part.inserted_suffix())
+                    .unwrap();
+                assert_eq!(text, &raw[range.clone()]);
+                cursor = range.end;
+            }
+            assert_eq!(cursor, raw.len());
+        }
+    }
+
+    #[tokio::test]
+    async fn each_part_matches_the_planned_encoded_budget_and_original_destination() {
+        let input = "🐢<at user_id=\"all\">x</at> \\\n\n一二\t\"🦀\" \r\n".repeat(18);
+        let id: MessageId = "om/a%".parse().unwrap();
+        let plan = || {
+            LongMessage::markdown_post("en_us", "Week \"21\"", &input)
+                .escape_tags()
+                .mention(MentionTarget::Person(PersonId::OpenId(
+                    "ou_owner".parse().unwrap(),
+                )))
+                .uuid("delivery")
+                .max_request_bytes(360)
+                .send_mode(MessageSendMode::Delegated)
+                .prepare(Destination::reply_normally(&id))
+                .unwrap()
+        };
+        let mut delivery = plan();
+        let count = delivery.parts().len();
+        assert!(count > 3);
+        let (addr, server, requests) =
+            mock_server_with_requests((0..count).map(|i| message(&format!("om_{i}"))).collect())
+                .await;
+        let client = client_for(addr);
+        delivery.send_all(&client, &batch_user()).await.unwrap();
+        assert_eq!(delivery.confirmed().len(), count);
+        assert!(delivery.stopped().is_none());
+        assert!(delivery.next_part().is_none());
+        delivery.send_all(&client, &batch_user()).await.unwrap();
+        let sent = requests.lock().unwrap();
+        assert_eq!(sent.len(), count);
+        let other = plan();
+        for (i, (part, request)) in delivery.parts().iter().zip(sent.iter()).enumerate() {
+            assert_eq!(part.key(), other.parts()[i].key());
+            assert_eq!(part.text(), other.parts()[i].text());
+            assert!(part.encoded_len() <= 360);
+            let body = request.split_once("\r\n\r\n").unwrap().1;
+            assert_eq!(body.len(), part.encoded_len());
+            let md = json!([{"tag":"md","text":part.text()}]);
+            let (title, rows) = if i == 0 {
+                (
+                    "Week \"21\"",
+                    json!([[{"tag":"at","user_id":"ou_owner"}], md]),
+                )
+            } else {
+                ("", json!([md]))
+            };
+            let payload: Value = serde_json::from_str(body).unwrap();
+            let content = payload["content"].as_str().unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(content).unwrap(),
+                json!({"en_us":{"title":title,"content":rows}})
+            );
+            check(
+                request,
+                "POST /open-apis/im/v1/messages/om%2Fa%25/reply",
+                "batch-user",
+                Some(json!({
+                    "reply_in_thread":false, "send_mode":"delegated", "msg_type":"post", "uuid":part.key(),"content":content
+                })),
+            );
+        }
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_rejection_preserves_confirmed_parts_and_reuses_the_same_key_and_body() {
+        let (addr, server, requests) = mock_server_with_requests(vec![
+            message("om_first"),
+            http_response(200, r#"{"code":230001,"msg":"private"}"#),
+            message("om_second"),
+            message("om_third"),
+        ])
+        .await;
+        let client = client_for(addr);
+        let mut delivery = LongMessage::text("中文好")
+            .mention(MentionTarget::Everyone)
+            .max_bytes(3)
+            .uuid("batch")
+            .prepare(chat())
+            .unwrap();
+        let opt = batch_tenant();
+        let error = delivery.send_all(&client, &opt).await.unwrap_err();
+        assert_eq!(error.api_code(), Some(230001));
+        assert_eq!(delivery.stopped(), Some(SubmissionState::Rejected));
+        assert!(!delivery.needs_reconciliation());
+        assert_eq!(delivery.next_index(), 1);
+        assert_eq!(
+            delivery.confirmed()[0]
+                .receipt()
+                .unwrap()
+                .message_id()
+                .as_str(),
+            "om_first"
+        );
+        assert_eq!(delivery.next_part().unwrap().text(), "文");
+        assert_eq!(delivery.unattempted()[0].text(), "好");
+        assert!(delivery.send_next(&client, &batch_user()).await.is_err());
+        let mut changed = opt.clone();
+        changed.tenant_key = Some("different".into());
+        assert!(delivery.send_next(&client, &changed).await.is_err());
+        let other = LarkClient::builder("other", "secret")
+            .base_url(format!("http://{addr}"))
+            .build()
+            .unwrap();
+        assert!(delivery.send_next(&other, &opt).await.is_err());
+        assert_eq!(requests.lock().unwrap().len(), 2);
+        delivery.send_all(&client, &opt).await.unwrap();
+        assert_eq!(delivery.confirmed().len(), 3);
+        assert!(delivery.unattempted().is_empty());
+        let sent = requests.lock().unwrap();
+        assert_eq!(sent.len(), 4);
+        for (request, (key, text)) in sent.iter().zip([
+            ("batch", "<at user_id=\"all\"></at> 中"),
+            ("batch-2", "文"),
+            ("batch-2", "文"),
+            ("batch-3", "好"),
+        ]) {
+            check(
+                request,
+                "POST /open-apis/im/v1/messages?receive_id_type=chat_id",
+                "batch-tenant",
+                Some(json!({
+                    "msg_type":"text","content":json!({"text":text}).to_string(),"receive_id":"oc_chat","uuid":key
+                })),
+            );
+        }
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_lost_third_response_stops_topic_delivery_until_explicit_reconciliation() {
+        let topic = |id| {
+            success(json!({
+                "message_id":id,"chat_id":"oc_chat","root_id":"om_first","thread_id":"omt_unknown"
+            }))
+        };
+        let (addr,server,requests) = mock_server_with_requests(vec![
+            message("om_first"), topic("om_second"),
+            "HTTP/1.1 200 OK\r\nContent-Length: 60\r\nContent-Type: application/json\r\n\r\n{\"code\":0".into(),
+            topic("om_fourth"),
+        ]).await;
+        let client = LarkClient::builder("app", "secret")
+            .max_attempts(1)
+            .base_url(format!("http://{addr}"))
+            .build()
+            .unwrap();
+        let chat: ChatId = "oc_chat".parse().unwrap();
+        let mut delivery = LongMessage::markdown("abcd")
+            .max_bytes(1)
+            .uuid("topic")
+            .start_thread(&chat)
+            .unwrap();
+        assert!(delivery.starts_thread());
+        let error = delivery
+            .send_all(&client, &batch_tenant())
+            .await
+            .unwrap_err();
+        assert_eq!(error.submission_state(), SubmissionState::Unconfirmed);
+        assert!(delivery.needs_reconciliation());
+        assert_eq!(delivery.next_index(), 2);
+        assert_eq!(delivery.unattempted().len(), 1);
+        assert_eq!(delivery.next_part().unwrap().key(), "topic-3");
+        assert!(delivery.send_next(&client, &batch_tenant()).await.is_err());
+        assert!(delivery.confirm_not_sent("topic-2").is_err());
+        assert!(
+            delivery
+                .confirm_sent("topic-4", "om_wrong".parse().unwrap())
+                .is_err()
+        );
+        assert_eq!(requests.lock().unwrap().len(), 3);
+        delivery
+            .confirm_sent("topic-3", "om_third".parse().unwrap())
+            .unwrap();
+        assert!(delivery.confirmed()[2].receipt().is_none());
+        delivery.send_all(&client, &batch_tenant()).await.unwrap();
+        assert_eq!(delivery.confirmed().len(), 4);
+        let sent = requests.lock().unwrap();
+        assert_eq!(sent.len(), 4);
+        for (i, (request, part)) in sent.iter().zip(delivery.parts()).enumerate() {
+            let body = request.split_once("\r\n\r\n").unwrap().1;
+            assert_eq!(part.encoded_len(), body.len());
+            let payload: Value = serde_json::from_str(body).unwrap();
+            assert_eq!(payload["uuid"], part.key());
+            if i == 0 {
+                assert!(
+                    request.starts_with("POST /open-apis/im/v1/messages?receive_id_type=chat_id ")
+                );
+            } else {
+                assert!(request.starts_with("POST /open-apis/im/v1/messages/om_first/reply "));
+                assert_eq!(payload["reply_in_thread"], true);
+                assert!(payload.get("receive_id").is_none());
+            }
+        }
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_thread_root_needs_evidence_of_the_selected_chat_before_any_reply() {
+        for root in [
+            json!({"message_id":"om_root"}),
+            json!({"message_id":"om_root","chat_id":"oc_other"}),
+        ] {
+            let (addr, server, requests) = mock_server_with_requests(vec![success(root)]).await;
+            let mut delivery = LongMessage::text("xy")
+                .max_bytes(1)
+                .start_thread(&"oc_chat".parse().unwrap())
+                .unwrap();
+            let error = delivery
+                .send_all(&client_for(addr), &batch_tenant())
+                .await
+                .unwrap_err();
+            assert_eq!(error.submission_state(), SubmissionState::InvalidReceipt);
+            assert!(delivery.needs_reconciliation());
+            assert!(delivery.confirmed().is_empty());
+            assert_eq!(requests.lock().unwrap().len(), 1);
+            server.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn missing_first_receipt_never_creates_a_second_root_or_replies_to_a_thread_id() {
+        let (addr, server, requests) = mock_server_with_requests(vec![
+            success(json!({"thread_id":"omt_topic"})),
+            success(json!({"message_id":"om_sent","chat_id":"oc_chat","root_id":"om_elsewhere"})),
+        ])
+        .await;
+        let client = client_for(addr);
+        let mut delivery = LongMessage::markdown("xy")
+            .max_bytes(1)
+            .uuid("root")
+            .start_thread(&"oc_chat".parse().unwrap())
+            .unwrap();
+        assert!(delivery.send_all(&client, &batch_tenant()).await.is_err());
+        assert_eq!(delivery.stopped(), Some(SubmissionState::InvalidReceipt));
+        assert!(delivery.send_all(&client, &batch_tenant()).await.is_err());
+        assert_eq!(requests.lock().unwrap().len(), 1);
+        delivery
+            .confirm_sent("root", "om_verified".parse().unwrap())
+            .unwrap();
+        let error = delivery
+            .send_all(&client, &batch_tenant())
+            .await
+            .unwrap_err();
+        assert_eq!(error.submission_state(), SubmissionState::InvalidReceipt);
+        assert_eq!(delivery.confirmed().len(), 1);
+        assert_eq!(requests.lock().unwrap().len(), 2);
+        assert!(requests.lock().unwrap()[1].contains("/messages/om_verified/reply"));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn dropping_an_in_flight_send_keeps_the_part_blocked() {
+        let (addr, server, requests, _gate) = mock_server_with_gated_body(
+            200,
+            "Content-Type: application/json\r\n",
+            r#"{"code":0,"#,
+            vec![r#""data":{"message_id":"om_ok"}}"#],
+        )
+        .await;
+        let mut delivery = LongMessage::text("x")
+            .uuid("stable")
+            .prepare(chat())
+            .unwrap();
+        let option = batch_tenant();
+        let client = client_for(addr);
+        tokio::select! {
+            result = delivery.send_next(&client,&option) => panic!("send returned early {result:?}"),
+            () = async {
+                while requests.lock().unwrap().is_empty() { tokio::task::yield_now().await; }
+            } => {}
+        }
+        assert!(delivery.needs_reconciliation());
+        assert!(delivery.send_next(&client, &option).await.is_err());
+        delivery.confirm_not_sent("stable").unwrap();
+        assert_eq!(delivery.next_part().unwrap().key(), "stable");
+        assert!(!delivery.needs_reconciliation());
+        assert_eq!(requests.lock().unwrap().len(), 1);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_pending_edit_keeps_the_sender_even_after_a_later_rejection() {
+        let (addr, server, requests, _gate) = mock_server_with_gated_body(
+            200,
+            "Content-Type: application/json\r\n",
+            r#"{"code":0,"#,
+            vec![r#""data":{}}"#],
+        )
+        .await;
+        let client = client_for(addr);
+        let owner = batch_tenant();
+        let mut edit = StreamUpdate::new("om_edit".parse().unwrap(), Duration::from_secs(60));
+        edit.push("before").unwrap();
+        tokio::select! {
+            result = edit.finish(&client, &owner) => panic!("edit returned early {result:?}"),
+            () = async {
+                while requests.lock().unwrap().is_empty() { tokio::task::yield_now().await; }
+            } => {}
+        }
+        assert!(edit.pending() && !edit.is_finished());
+        assert_eq!(requests.lock().unwrap().len(), 1);
+        server.abort();
+
+        let (addr, server, requests) = mock_server_with_requests(vec![
+            http_response(200, r#"{"code":10002}"#),
+            http_response(204, ""),
+        ])
+        .await;
+        let client = client_for(addr);
+        for attempt in 0..2 {
+            let error = edit.finish(&client, &batch_user()).await.unwrap_err();
+            assert!(matches!(error, LarkError::IllegalParam(field) if field.field == "sender"));
+            assert!(edit.pending() && !edit.is_finished());
+            assert_eq!(requests.lock().unwrap().len(), attempt);
+            if attempt == 0 {
+                let error = edit.flush(&client, &owner).await.unwrap_err();
+                assert_eq!(error.submission_state(), SubmissionState::Rejected);
+            }
+        }
+        edit.push(" and after").unwrap();
+        assert!(edit.finish(&client, &owner).await.unwrap().is_some());
+        assert!(edit.is_finished() && !edit.pending());
+        let sent = requests.lock().unwrap();
+        assert_eq!(sent.len(), 2);
+        for (request, text) in sent.iter().zip(["before", "before and after"]) {
+            check(
+                request,
+                "PUT /open-apis/im/v1/messages/om_edit",
+                "batch-tenant",
+                Some(json!({"msg_type":"text","content":json!({"text":text}).to_string()})),
+            );
+        }
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn oversized_edits_leave_the_last_sendable_snapshot_intact() {
+        let (addr, server, requests) =
+            mock_server_with_requests(vec![http_response(204, "")]).await;
+        let mut edit = StreamUpdate::new("om_edit".parse().unwrap(), Duration::ZERO);
+        let overhead = json!({"msg_type":"text","content":json!({"text":""}).to_string()})
+            .to_string()
+            .len();
+        let budget = 150 * 1024 - overhead;
+        let prefix = "a".repeat(budget - 14);
+        edit.push(&prefix).unwrap();
+        edit.push("\n\"").unwrap();
+        assert!(edit.push("\0x").is_err());
+        assert_eq!(edit.content().len(), prefix.len() + 2);
+        edit.push("\0").unwrap();
+        assert!(edit.push("x").is_err());
+        assert!(edit.pending());
+        assert!(requests.lock().unwrap().is_empty());
+        edit.finish(&client_for(addr), &batch_tenant())
+            .await
+            .unwrap();
+        assert!(!edit.pending());
+        let sent = requests.lock().unwrap();
+        assert_eq!(sent.len(), 1);
+        let body = sent[0].split_once("\r\n\r\n").unwrap().1;
+        assert_eq!(body.len(), 150 * 1024);
+        let payload: Value = serde_json::from_str(body).unwrap();
+        let content: Value = serde_json::from_str(payload["content"].as_str().unwrap()).unwrap();
+        assert_eq!(content["text"], format!("{prefix}\n\"\0"));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn an_edit_keeps_its_sender_after_a_confirmed_or_uncertain_write() {
+        for status in [204, 504] {
+            let (addr, server, requests) = mock_server_with_requests(vec![
+                http_response(200, r#"{"code":10002}"#),
+                http_response(status, ""),
+                http_response(204, ""),
+            ])
+            .await;
+            let client = client_for(addr);
+            let mut edit = StreamUpdate::new("om_edit".parse().unwrap(), Duration::ZERO);
+            edit.push("A").unwrap();
+            let mut invalid = batch_tenant();
+            invalid.file_download = true;
+            let error = edit.flush(&client, &invalid).await.unwrap_err();
+            assert_eq!(error.submission_state(), SubmissionState::NotSubmitted);
+            assert!(requests.lock().unwrap().is_empty());
+            // A first, definite rejection has not established the owner.
+            let error = edit.flush(&client, &batch_user()).await.unwrap_err();
+            assert_eq!(error.submission_state(), SubmissionState::Rejected);
+            let mut owner = batch_tenant();
+            owner.tenant_key = Some("north".into());
+            let result = edit.flush(&client, &owner).await;
+            if status == 504 {
+                assert_eq!(
+                    result.unwrap_err().submission_state(),
+                    SubmissionState::Unconfirmed
+                );
+            } else {
+                assert!(result.unwrap().is_some());
+            }
+            edit.push("B").unwrap();
+            let mut other = batch_tenant();
+            other.tenant_key = Some("south".into());
+            let mut user = batch_user();
+            user.tenant_key = owner.tenant_key.clone();
+            let other_client = LarkClient::builder("other", "secret")
+                .base_url(format!("http://{addr}"))
+                .build()
+                .unwrap();
+            for (app, token) in [(&client, &other), (&client, &user), (&other_client, &owner)] {
+                let error = edit.finish(app, token).await.unwrap_err();
+                assert!(matches!(error, LarkError::IllegalParam(field) if field.field == "sender"));
+                assert!(edit.pending() && !edit.is_finished());
+            }
+            assert_eq!(requests.lock().unwrap().len(), 2);
+            owner.tenant_access_token = Some("rotated".into());
+            assert!(edit.finish(&client, &owner).await.unwrap().is_some());
+            let sent = requests.lock().unwrap();
+            assert_eq!(sent.len(), 3);
+            check(
+                &sent[2],
+                "PUT /open-apis/im/v1/messages/om_edit",
+                "rotated",
+                Some(json!({"msg_type":"text","content":json!({"text":"AB"}).to_string()})),
+            );
+            server.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn text_edits_coalesce_and_only_success_advances_the_throttle() {
+        let (addr, server, requests) = mock_server_with_requests(vec![
+            success(json!({})),
+            http_response(200, r#"{"code":10002}"#),
+            http_response(204, ""),
+            http_response(200, r#"{"code":10003}"#),
+            http_response(204, ""),
+        ])
+        .await;
+        let client = client_for(addr);
+        let option = batch_tenant();
+        let mut edit = StreamUpdate::new("om_edit".parse().unwrap(), Duration::from_secs(60));
+        assert!(edit.flush(&client, &option).await.unwrap().is_none());
+        edit.push("A").unwrap();
+        assert!(edit.flush(&client, &option).await.unwrap().is_some());
+        edit.push("B").unwrap();
+        edit.push("C").unwrap();
+        assert!(edit.pending());
+        assert!(edit.flush(&client, &option).await.unwrap().is_none());
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(60)).await;
+        tokio::time::resume();
+        assert_eq!(
+            edit.flush(&client, &option).await.unwrap_err().api_code(),
+            Some(10002)
+        );
+        assert!(edit.pending());
+        assert!(edit.flush(&client, &option).await.unwrap().is_some());
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(60)).await;
+        tokio::time::resume();
+        assert!(edit.flush(&client, &option).await.unwrap().is_none());
+        edit.push("D").unwrap();
+        assert_eq!(
+            edit.finish(&client, &option).await.unwrap_err().api_code(),
+            Some(10003)
+        );
+        assert!(edit.pending() && !edit.is_finished());
+        assert!(edit.finish(&client, &option).await.unwrap().is_some());
+        assert!(edit.is_finished() && !edit.pending());
+        assert!(edit.finish(&client, &option).await.unwrap().is_none());
+        assert!(edit.push("E").is_err());
+        assert_eq!(edit.content(), "ABCD");
+        let sent = requests.lock().unwrap();
+        assert_eq!(sent.len(), 5);
+        for (request, text) in sent.iter().zip(["A", "ABC", "ABC", "ABCD", "ABCD"]) {
+            check(
+                request,
+                "PUT /open-apis/im/v1/messages/om_edit",
+                "batch-tenant",
+                Some(json!({
+                    "msg_type":"text","content":json!({"text":text}).to_string()
+                })),
+            );
+        }
+        server.abort();
+    }
+}
+
 #[tokio::test]
 async fn a_success_without_a_usable_receipt_is_not_resubmitted() {
     let expected_chat = "oc_chat".parse().unwrap();

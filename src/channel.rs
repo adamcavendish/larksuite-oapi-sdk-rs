@@ -11,13 +11,11 @@ mod policy;
 mod runtime;
 #[cfg(feature = "channel")]
 mod state;
-mod stream;
 mod types;
 #[cfg(feature = "channel")]
 mod util;
 
 pub use messaging::ChannelMessaging;
-pub use stream::{StreamUpdate, split_markdown, split_text};
 pub use types::ChannelMention;
 
 #[cfg(feature = "channel")]

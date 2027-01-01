@@ -7,8 +7,6 @@ use crate::service::im::{
 };
 use crate::{LarkClient, LarkError, RequestOption};
 
-use super::stream::StreamUpdate;
-
 /// High-level channel message and message-resource operations.
 pub struct ChannelMessaging<'a> {
     client: &'a LarkClient,
@@ -111,19 +109,5 @@ impl<'a> ChannelMessaging<'a> {
     ) -> Result<DownloadResp, LarkError> {
         self.download_message_resource(message_id, MessageResourceKey::File(file_key), option)
             .await
-    }
-
-    pub async fn flush_stream_text(
-        &self,
-        stream: &mut StreamUpdate,
-        option: &RequestOption,
-    ) -> Result<Option<EmptyResp>, LarkError> {
-        if !stream.should_flush() {
-            return Ok(None);
-        }
-        let content = stream.pending_content();
-        let resp = self.edit_text(&stream.message_id, &content, option).await?;
-        stream.mark_flushed();
-        Ok(Some(resp))
     }
 }

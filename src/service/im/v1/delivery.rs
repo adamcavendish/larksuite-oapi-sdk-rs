@@ -175,6 +175,22 @@ impl SendMessage {
         body_len(&self.payload(mode)?)
     }
 
+    // The first receipt chooses the reply URL. Its message ID never
+    // appears in the reply body, so the full body can be sized up front.
+    #[cfg(feature = "messaging")]
+    pub(crate) fn planned_len(
+        &self,
+        mode: Option<MessageSendMode>,
+        reply_to_first: bool,
+    ) -> Result<(usize, usize), LarkError> {
+        let mut payload = self.payload(mode)?;
+        if reply_to_first {
+            payload.receive_id = None;
+            payload.reply_in_thread = Some(true);
+        }
+        Ok((body_len(&payload)?, request_limit(payload.msg_type)))
+    }
+
     pub(super) fn payload(
         &self,
         send_mode: Option<MessageSendMode>,
@@ -233,6 +249,16 @@ pub(super) struct Edit {
     content: String,
 }
 
+#[cfg(feature = "messaging")]
+impl EditableContent {
+    /// Remaining bytes for the escaped text after accounting for the PUT envelope.
+    pub(crate) fn text_edit_budget() -> Result<usize, LarkError> {
+        // A single ASCII letter contributes one byte through both JSON layers.
+        let sample = Edit::new(&Self::Text("x".to_owned()))?;
+        Ok(request_limit(MessageType::TEXT) - (body_len(&sample)? - 1))
+    }
+}
+
 impl Edit {
     pub(super) fn new(content: &EditableContent) -> Result<Self, LarkError> {
         let (msg_type, content) = content.encode()?;
@@ -277,13 +303,17 @@ fn body_len(value: &impl Serialize) -> Result<usize, LarkError> {
     Ok(count.0)
 }
 
-fn check_size(kind: &str, value: &impl Serialize) -> Result<(), LarkError> {
-    let limit = match kind {
+fn request_limit(kind: &str) -> usize {
+    match kind {
         MessageType::TEXT => 150 * 1024,
         MessageType::POST | MessageType::INTERACTIVE => 30 * 1024,
-        _ => return Ok(()),
-    };
-    if body_len(value)? > limit {
+        _ => usize::MAX,
+    }
+}
+
+fn check_size(kind: &str, value: &impl Serialize) -> Result<(), LarkError> {
+    let limit = request_limit(kind);
+    if limit != usize::MAX && body_len(value)? > limit {
         return Err(LarkError::out_of_range(
             "content",
             format!("encoded request exceeds {limit} bytes"),

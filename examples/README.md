@@ -40,7 +40,7 @@ Most examples use this shape:
 | `event_handler` | Event dispatcher | Handle encrypted HTTP callback events | none for compilation | `cargo run --example event_handler` |
 | `card_action_handler` | Card callbacks | Verify a synthetic click, queue it once and acknowledge the duplicate | none (offline) | `cargo run --example card_action_handler` |
 | `ws_client` | WebSocket bot | Queue received text events, reply with an idempotency UUID, and optionally attach a trusted user channel | `APP_ID`, `APP_SECRET`, optional `WS_CHANNEL_TAG`, `USER_ACCESS_TOKEN` | `cargo run --features ws --example ws_client` |
-| `channel_send` | Channel messaging | Send markdown through channel messaging with an optional idempotency UUID | `APP_ID`, `APP_SECRET`, `CHAT_ID`, optional `MESSAGE_UUID` | `cargo run --features messaging --example channel_send` |
+| `channel_send` | Messaging | Plan Markdown delivery and inspect progress after each part | `APP_ID`, `APP_SECRET`, `CHAT_ID`, optional `MESSAGE_UUID` | `cargo run --features messaging --example channel_send` |
 | `channel_normalize` | Channel helpers | Normalize incoming channel messages | `APP_ID`, `APP_SECRET` | `cargo run --features channel --example channel_normalize` |
 
 ## Generated service examples

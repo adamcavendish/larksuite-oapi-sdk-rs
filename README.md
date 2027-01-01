@@ -190,7 +190,7 @@ requests connect directly. WebSocket connections use their separate connector.
 | Run a WebSocket event client | [`examples/ws_client.rs`](examples/ws_client.rs) with `ws` enabled |
 | Upload an IM attachment | [`examples/im_upload_download.rs`](examples/im_upload_download.rs) with `messaging` for local files. Byte uploads work with default features. |
 | Save a complete IM attachment | [`examples/im_stream_download.rs`](examples/im_stream_download.rs) and the [IM guide](docs/im-chat-and-feed-groups.md#downloading-message-attachments) |
-| Send channel messages | [`examples/channel_send.rs`](examples/channel_send.rs) with `messaging` enabled |
+| Split text or Markdown and resume a [long message](docs/long-messages.md) | [`examples/channel_send.rs`](examples/channel_send.rs) with `messaging` enabled |
 | Normalize channel messages | [`examples/channel_normalize.rs`](examples/channel_normalize.rs) with `channel` enabled |
 | Search bots or work with OKRs | [`examples/bot_search.rs`](examples/bot_search.rs) and [`examples/okr_v2.rs`](examples/okr_v2.rs) |
 | Read OKR drafts | [OKR draft reads](docs/okr-drafts.md) |

@@ -4,8 +4,7 @@ use std::time::Duration;
 
 use crate::LarkClient;
 use crate::card::v1::{Card, CardDocument, Config, Header};
-
-use super::StreamUpdate;
+use crate::messaging::{LongMessage, StreamUpdate};
 use crate::service::im::{
     Destination, MessageResourceKey, OutboundContent, Recipient, SendMessage,
 };
@@ -153,7 +152,12 @@ async fn public_send_and_reply_operations_preserve_their_routes() {
 #[tokio::test]
 async fn public_update_chunk_and_stream_operations_preserve_their_contracts() {
     let markdown = "first\n\nsecond";
-    let chunk_count = super::split_markdown(markdown, 7).len();
+    let destination = Destination::Create(Recipient::Chat("oc_chat".parse().unwrap()));
+    let mut delivery = LongMessage::markdown(markdown)
+        .max_bytes(7)
+        .prepare(destination)
+        .unwrap();
+    let chunk_count = delivery.parts().len();
     assert!(chunk_count > 1);
     let mut responses = vec![
         MockResponse::json(r#"{"code":0,"msg":"ok","data":{"message_id":"om_text"}}"#),
@@ -185,23 +189,12 @@ async fn public_update_chunk_and_stream_operations_preserve_their_contracts() {
         )
         .await
         .unwrap();
-    let destination = Destination::Create(Recipient::Chat("oc_chat".parse().unwrap()));
-    let mut receipts = Vec::new();
-    for chunk in super::split_markdown(markdown, 7) {
-        let message = SendMessage::new(destination.clone(), OutboundContent::markdown(chunk));
-        receipts.push(messaging.send(&message, &option).await.unwrap());
-    }
-    assert_eq!(receipts.len(), chunk_count);
+    delivery.send_all(&client, &option).await.unwrap();
+    assert_eq!(delivery.confirmed().len(), chunk_count);
 
     let mut stream = StreamUpdate::new("om_stream".parse().unwrap(), Duration::ZERO);
-    stream.push("streamed");
-    assert!(
-        messaging
-            .flush_stream_text(&mut stream, &option)
-            .await
-            .unwrap()
-            .is_some()
-    );
+    stream.push("streamed").unwrap();
+    assert!(stream.flush(&client, &option).await.unwrap().is_some());
     let requests = requests.lock().unwrap();
     assert!(requests[0].contains("PUT /open-apis/im/v1/messages/om_text"));
     assert!(requests[1].contains("PATCH /open-apis/im/v1/messages/om_card"));
