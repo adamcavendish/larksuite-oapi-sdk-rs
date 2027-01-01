@@ -5,9 +5,6 @@ mod feed_groups;
 use std::net::SocketAddr;
 use std::sync::Mutex;
 
-use common::{
-    check, http_response, http_response_with_headers, mock_server_with_requests, success,
-};
 use larksuite_oapi_sdk_rs::id::{ChatId, FileKey};
 use larksuite_oapi_sdk_rs::service::common::PageQuery;
 use larksuite_oapi_sdk_rs::service::im::v2::FeedShortcutPosition;
@@ -17,7 +14,11 @@ use larksuite_oapi_sdk_rs::service::im::{
 };
 use larksuite_oapi_sdk_rs::{AccessTokenType, ApiReq, LarkClient, LarkError, RequestOption};
 use serde_json::json;
-use tracing_subscriber::fmt::MakeWriter;
+
+use common::{
+    capture_debug_logs, check, http_response, http_response_with_headers,
+    mock_server_with_requests, success,
+};
 
 fn client_for(addr: SocketAddr) -> LarkClient {
     LarkClient::builder("app", "secret")
@@ -209,13 +210,7 @@ async fn member_list_rejects_invalid_requests_before_token_lookup() {
 #[tokio::test]
 async fn member_list_redacts_typed_and_raw_diagnostics_and_keeps_error_ids() {
     static LOGS: Mutex<Vec<u8>> = Mutex::new(Vec::new());
-    let _guard = tracing::subscriber::set_default(
-        tracing_subscriber::fmt()
-            .with_ansi(false)
-            .with_max_level(tracing::Level::DEBUG)
-            .with_writer(|| LOGS.make_writer())
-            .finish(),
-    );
+    let _guard = capture_debug_logs(&LOGS);
     let (addr, server, requests) = mock_server_with_requests(vec![
         success(json!({"users":[{"name":"private-name"}]})),
         http_response_with_headers(
@@ -272,6 +267,7 @@ async fn member_list_redacts_typed_and_raw_diagnostics_and_keeps_error_ids() {
     let captured = LOGS.lock().unwrap();
     let logs = String::from_utf8_lossy(&captured);
     assert_eq!(logs.matches("lark.request method=GET").count(), 7);
+    assert_eq!(logs.matches("lark.response status=").count(), 7);
     assert!(logs.contains("/open-apis/im/v1/chats/:chat_id/members/list"));
     assert!(logs.contains("/oc_neighbor/members/bots"));
     assert!(!logs.contains("private-"));
@@ -1099,13 +1095,7 @@ async fn personal_feed_validation_rejects_bad_ids_limits_and_default_authorizati
 #[tokio::test]
 async fn personal_feed_diagnostics_hide_message_content_and_shortcut_ids() {
     static LOGS: Mutex<Vec<u8>> = Mutex::new(Vec::new());
-    let _guard = tracing::subscriber::set_default(
-        tracing_subscriber::fmt()
-            .with_ansi(false)
-            .with_max_level(tracing::Level::DEBUG)
-            .with_writer(|| LOGS.make_writer())
-            .finish(),
-    );
+    let _guard = capture_debug_logs(&LOGS);
     let rejected = http_response_with_headers(
         200,
         "Content-Type: application/json\r\nX-Request-Id: safe-id\r\n",
@@ -1174,6 +1164,7 @@ async fn personal_feed_diagnostics_hide_message_content_and_shortcut_ids() {
     let captured = LOGS.lock().unwrap();
     let logs = String::from_utf8_lossy(&captured);
     assert_eq!(logs.matches("lark.request method=").count(), 8);
+    assert_eq!(logs.matches("lark.response status=").count(), 8);
     assert!(logs.contains("/open-apis/im/v1/flags/cancel"));
     assert!(logs.contains("/open-apis/im/v2/feed_shortcuts/remove"));
     assert!(!logs.contains("private-"));

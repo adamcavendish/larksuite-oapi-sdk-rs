@@ -1,11 +1,9 @@
 mod common;
 
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
-use common::{
-    check, http_response, http_response_with_headers, mock_server_with_requests, success,
-};
-
+use http::Method;
 use larksuite_oapi_sdk_rs::card::v1::{Card, CardDocument, Config, Div, Element, Header, Text};
 use larksuite_oapi_sdk_rs::card::v2::{
     Body as V2Body, Card as V2Card, CardDocument as V2CardDocument, Config as V2Config,
@@ -32,7 +30,11 @@ use larksuite_oapi_sdk_rs::{
     AccessTokenType, ApiReq, LarkClient, LarkError, ResponseFieldFailure, SubmissionState,
 };
 use serde_json::json;
-use tracing_subscriber::fmt::MakeWriter;
+
+use common::{
+    capture_debug_logs, check, http_response, http_response_with_headers,
+    mock_server_with_requests, success,
+};
 
 fn chat_recipient(id: &str) -> Recipient {
     Recipient::Chat(id.parse().unwrap())
@@ -1241,13 +1243,7 @@ async fn message_list_options_are_opt_in() {
 #[tokio::test]
 async fn batch_diagnostics_hide_ids_and_bodies_for_typed_and_raw_reads() {
     static LOGS: Mutex<Vec<u8>> = Mutex::new(Vec::new());
-    let _guard = tracing::subscriber::set_default(
-        tracing_subscriber::fmt()
-            .with_ansi(false)
-            .with_max_level(tracing::Level::DEBUG)
-            .with_writer(|| LOGS.make_writer())
-            .finish(),
-    );
+    let _guard = capture_debug_logs(&LOGS);
     let private =
         success(json!({"items":[{"message_id":"om_private-message","name":"private-chat"}]}));
     let rejection = http_response_with_headers(
@@ -1415,6 +1411,9 @@ async fn batch_diagnostics_hide_ids_and_bodies_for_typed_and_raw_reads() {
     let captured = LOGS.lock().unwrap();
     let logs = String::from_utf8_lossy(&captured);
     assert_eq!(logs.matches("lark.request method=").count(), 17);
+    // The 429 returns before the usual response event.
+    assert_eq!(logs.matches("lark.response status=").count(), 16);
+    assert_eq!(logs.matches("rate limited (429)").count(), 1);
     assert!(logs.contains("/open-apis/im/v2/chats/search"));
     assert!(logs.contains("/open-apis/im/v1/messages/search"));
     assert!(logs.contains("/open-apis/im/v1/messages/reactions/batch_query"));
@@ -1898,13 +1897,7 @@ async fn chat_search_retries_failed_page_and_stops_on_missing_or_cyclic_continua
 #[tokio::test]
 async fn attachment_diagnostics_redact_paths_validators_and_error_bodies() {
     static LOGS: Mutex<Vec<u8>> = Mutex::new(Vec::new());
-    let _guard = tracing::subscriber::set_default(
-        tracing_subscriber::fmt()
-            .with_ansi(false)
-            .with_max_level(tracing::Level::DEBUG)
-            .with_writer(|| LOGS.make_writer())
-            .finish(),
-    );
+    let _guard = capture_debug_logs(&LOGS);
     let rejected = http_response_with_headers(
         403,
         "Content-Type: application/json\r\nX-Request-Id: safe-id\r\n",
@@ -1958,6 +1951,7 @@ async fn attachment_diagnostics_redact_paths_validators_and_error_bodies() {
     let captured = LOGS.lock().unwrap();
     let logs = String::from_utf8_lossy(&captured);
     assert_eq!(logs.matches("lark.request method=").count(), 3);
+    assert_eq!(logs.matches("lark.response status=").count(), 3);
     assert!(logs.contains("/messages/:message_id/resources/:file_key"));
     assert!(!logs.contains("private-"));
     server.abort();
@@ -2111,7 +2105,6 @@ async fn raw_delivery_only_replays_an_unambiguous_key_in_the_protocol_field() {
 
 #[tokio::test]
 async fn raw_mutations_do_not_resubmit_even_with_a_message_key() {
-    use http::Method;
     for (method, path) in [
         (Method::POST, "/open-apis/im/v1/images"),
         (Method::POST, "/gateway/open-apis/im/v1/files"),
@@ -2156,9 +2149,6 @@ async fn raw_mutations_do_not_resubmit_even_with_a_message_key() {
 
 #[tokio::test]
 async fn delivery_reuses_the_resolved_target_and_refuses_a_lost_forwarding_key() {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
     let (addr, server, requests) = mock_server_with_requests(vec![
         http_response(504, "{}"),
         success(json!({"message_id":"sent"})),
@@ -2272,13 +2262,7 @@ async fn message_options_and_idempotency_keys_fail_before_fetching_a_token() {
 #[tokio::test]
 async fn private_message_and_card_diagnostics_survive_a_gateway_rewrite() {
     static LOGS: Mutex<Vec<u8>> = Mutex::new(Vec::new());
-    let _guard = tracing::subscriber::set_default(
-        tracing_subscriber::fmt()
-            .with_ansi(false)
-            .with_max_level(tracing::Level::DEBUG)
-            .with_writer(|| LOGS.make_writer())
-            .finish(),
-    );
+    let _guard = capture_debug_logs(&LOGS);
     let rejection = http_response_with_headers(
         200,
         "Content-Type: application/json\r\nX-Tt-Logid: safe-log\r\n",
@@ -2336,8 +2320,10 @@ async fn private_message_and_card_diagnostics_survive_a_gateway_rewrite() {
     assert_eq!(requests.lock().unwrap().len(), 5);
     let logs = LOGS.lock().unwrap();
     let logs = String::from_utf8_lossy(&logs);
-    assert!(logs.contains("/messages/:message_id/reply"));
-    assert!(logs.contains("/cards/:card_id/settings"));
+    assert_eq!(logs.matches("lark.request method=").count(), 5);
+    assert_eq!(logs.matches("lark.response status=").count(), 5);
+    assert!(logs.contains("path=/open-apis/im/v1/messages/:message_id/reply"));
+    assert!(logs.contains("path=/open-apis/cardkit/v1/cards/:card_id/settings"));
     assert!(!logs.contains("private-"));
 }
 
@@ -2705,6 +2691,10 @@ mod media {
     #[cfg(feature = "messaging")]
     use std::io::{Seek, SeekFrom};
 
+    use larksuite_oapi_sdk_rs::service::im::{
+        Attachment, Destination, MediaDuration, MediaUpload, OutboundContent, Recipient,
+        SendMessage, UploadFileType, UploadSource,
+    };
     use larksuite_oapi_sdk_rs::{LarkError, ParameterKind, RequestOption, SubmissionState};
     use serde_json::json;
     use tokio::io::{AsyncWriteExt, BufReader};
@@ -2713,10 +2703,6 @@ mod media {
     use super::{batch_tenant, batch_user, client_for};
     use crate::common::{
         http_response_with_headers, mock_server_with_requests, read_request_parts, success,
-    };
-    use larksuite_oapi_sdk_rs::service::im::{
-        Attachment, Destination, MediaDuration, MediaUpload, OutboundContent, Recipient,
-        SendMessage, UploadFileType, UploadSource,
     };
 
     fn part(boundary: &str, key: &str, value: &str) -> String {
