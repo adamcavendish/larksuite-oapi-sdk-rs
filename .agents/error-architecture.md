@@ -34,6 +34,7 @@ contract (`Clone + Debug + PartialEq + Eq + thiserror::Error`,
 | `OAuthRejection` | Recognized OAuth reason or an unspecified rejection | `oauth_rejection()` | Always compiled |
 | `DPoPError` | RFC 9449 DPoP proof signing, URL binding, clock, and key-store failures | `dpop()` on `LarkError` (also SPI return on `DPoPClock` / `DPoPKeyStore`) | Always compiled |
 | `TransportError` | HTTP status, timeout phase, dial/DNS/TLS, redirect, body/stream, and sensitive-response decode failures extracted from `aioduct` | `transport()` on `LarkError` | Always compiled |
+| `MessageContentError` | Local decoding of received IM bodies, nested JSON and content limits | `message_content_error()` | Always compiled |
 | `EventError` | Webhook authentication, signature/decryption, callback parsing, and `ws`-gated WebSocket handshake/frame/reconnect failures | `event()` on `LarkError` | Always compiled (`ws` variants gated with `#[cfg(feature = "ws")]`) |
 | `card::v1::ValidationError` / `card::v2::ValidationError` | Offline Card JSON 1.0 and 2.0 schema validation + `ValidationDiagnostic` / `CardValidationError` | Direct return from offline `Card::validate` / `CardDocument::new` | Always compiled |
 | `WebhookCredentialsError` | Payload-free security boundary preventing credential leakage from `WebhookCredentialsProvider::credentials` | Direct return on `WebhookCredentialsProvider` trait (mapped into `LarkError` at dispatch) | Always compiled |

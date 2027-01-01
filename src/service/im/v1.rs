@@ -27,6 +27,7 @@ mod attachment;
 mod batch;
 mod chat_preferences;
 mod complete_download;
+mod content;
 mod delivery;
 mod discovery;
 mod feed_groups;
@@ -42,6 +43,11 @@ pub use chat_preferences::*;
 pub use complete_download::{
     CompleteDownloadOptions, CompleteMessageResourceStream, DownloadedAttachment,
     MessageResourceDownloadFailure,
+};
+pub use content::{
+    CardFormat, ContentKind, ContentLimit, ContentMention, ContentPart, DecodeOptions,
+    DecodedContent, DecodedMessage, MessageBody, MessageContentError, MessageField, RenderStyle,
+    RenderedText,
 };
 pub use delivery::{
     Destination, EditableContent, ForwardTarget, MentionTarget, MessageReceipt, OutboundContent,
@@ -180,15 +186,6 @@ impl Sender {
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
-pub struct MessageBody {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub content: Option<String>,
-}
-
-redacted_debug!(MessageBody);
-
-#[derive(Clone, Default, Serialize, Deserialize)]
-#[non_exhaustive]
 pub struct Mention {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
@@ -223,8 +220,9 @@ pub struct Message {
     pub parent_id: ReceivedId<MessageId>,
     #[serde(default, skip_serializing_if = "ReceivedId::is_missing")]
     pub thread_id: ReceivedId<ThreadId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub msg_type: Option<String>,
+    /// Original message type, retained even if the field has an unexpected shape.
+    #[serde(default, skip_serializing_if = "MessageField::is_missing")]
+    pub msg_type: MessageField,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub create_time: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

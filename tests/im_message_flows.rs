@@ -955,10 +955,7 @@ async fn mget_repeats_ids_and_keeps_partial_results_and_sender_metadata() {
         items[0].message_id.valid().map(|id| id.as_str()),
         Some("om_z")
     );
-    assert_eq!(
-        items[0].body.as_ref().unwrap().content.as_deref(),
-        Some("raw card")
-    );
+    assert_eq!(items[0].body.as_ref().unwrap().content(), Some("raw card"));
     let bot = items[0].sender.as_ref().unwrap();
     assert_eq!(bot.id.as_ref().and_then(|id| id.as_str()), Some("cli_bot"));
     assert_eq!(
@@ -2457,12 +2454,8 @@ async fn event_ids_flow_directly_into_lookup_reply_attachment_and_reactions() {
     assert_eq!(reply.parent_id(), Some(ids.message_id()));
     assert!(reply.thread_id().is_none());
 
-    #[derive(serde::Deserialize)]
-    struct ImageContent {
-        image_key: larksuite_oapi_sdk_rs::id::ImageKey,
-    }
-    let content: ImageContent = serde_json::from_str(&event.message.content).unwrap();
-    let image = Attachment::Image(content.image_key);
+    let decoded = event.message.decode().unwrap();
+    let image = decoded.content().attachments().next().unwrap();
     let query = image.download(ids.message_id()).unwrap();
     let resource = im
         .message_resource

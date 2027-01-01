@@ -1,0 +1,111 @@
+{
+  "schema_version": 1,
+  "protocol": "received-interactive-message",
+  "sources": {
+    "official_docs": {
+      "role": "normative",
+      "accessed_on": "2027-01-01",
+      "urls": [
+        "https://open.feishu.cn/document/server-docs/im-v1/message-content-description/message_content.md",
+        "https://open.feishu.cn/document/uAjLw4CM/ukzMukzMukzM/feishu-cards/card-json-structure.md",
+        "https://open.feishu.cn/document/uAjLw4CM/ukzMukzMukzM/feishu-cards/card-json-v2-structure.md"
+      ]
+    },
+    "go_sdk": {
+      "role": "implementation_cross_check",
+      "repository": "https://github.com/larksuite/oapi-sdk-go.git",
+      "revision": "99927aa13e271ea9fe03591204aad7bc6a2d869c",
+      "artifacts": [
+        {
+          "path": "service/im/v1/model.go",
+          "required_snippets": [
+            "type EventMessage struct",
+            "type Message struct",
+            "Body *MessageBody",
+            "type MessageBody struct",
+            "Content *string `json:\"content,omitempty\"`"
+          ]
+        }
+      ]
+    },
+    "lark_cli": {
+      "role": "implementation_cross_check",
+      "repository": "https://github.com/larksuite/cli.git",
+      "revision": "7beffb086d7fa3c5b843d8affa7c089f49cfc65e",
+      "artifacts": [
+        {
+          "path": "shortcuts/im/convert_lib/card.go",
+          "required_snippets": [
+            "parsed[\"json_card\"]",
+            "parsed[\"json_attachment\"]",
+            "parsed[\"card_schema\"]",
+            "elem[\"property\"]",
+            "imageInfo[\"origin_key\"]",
+            "userInfo[\"mention_key\"]"
+          ]
+        },
+        {
+          "path": "shortcuts/im/convert_lib/card_test.go",
+          "required_snippets": [
+            "{\"json_card\":\"{\\\"body\\\":{\\\"elements\\\":[{\\\"tag\\\":\\\"text\\\",\\\"property\\\":{\\\"content\\\":\\\"inside\\\"}}]}}\"}",
+            "convertCollapsiblePanel(concise,collapsed)"
+          ]
+        }
+      ]
+    }
+  },
+  "transport_notes": [
+    "The receive documentation specifies a title and rows of elements by default. It refers to the endpoint-specific card_msg_content_type parameter for original card content.",
+    "The Go event and REST models transport content as a string. They do not define the decoded card wrapper. The pinned CLI handles json_card with numeric card_schema and object or string json_attachment. The CLI fixture establishes one compatible shape. Tenant behavior can vary.",
+    "Direct 1.0 and 2.0 documents use the existing per-version inventories. The reader also accepts encoded property objects. It extracts visible fields only and never upgrades an inbound shape into a validated outbound document."
+  ],
+  "fixtures": [
+    {
+      "id": "simplified",
+      "raw": "{\"title\":\"Heading\",\"elements\":[[{\"tag\":\"text\",\"text\":\"Read \"},{\"tag\":\"a\",\"href\":\"https://example.test\",\"text\":\"here\"}],[{\"tag\":\"button\",\"text\":\"Save\",\"value\":{\"text\":\"private\"}}]]}",
+      "format": "simplified",
+      "wrapped": false,
+      "text": "Heading\nRead here\nSave"
+    },
+    {
+      "id": "direct-v1",
+      "raw": "{\"header\":{\"title\":{\"tag\":\"plain_text\",\"content\":\"Header\"}},\"elements\":[{\"tag\":\"div\",\"text\":{\"tag\":\"plain_text\",\"content\":\"Body\"}}]}",
+      "format": "v1",
+      "wrapped": false,
+      "text": "Header\nBody"
+    },
+    {
+      "id": "direct-v2",
+      "raw": "{\"schema\":\"2.0\",\"body\":{\"elements\":[{\"tag\":\"markdown\",\"content\":\"Body\"}]}}",
+      "format": "v2",
+      "wrapped": false,
+      "text": "Body"
+    },
+    {
+      "id": "cli-wrapped",
+      "raw": "{\"json_card\":\"{\\\"body\\\":{\\\"elements\\\":[{\\\"tag\\\":\\\"text\\\",\\\"property\\\":{\\\"content\\\":\\\"inside\\\"}}]}}\"}",
+      "format": "v2",
+      "wrapped": true,
+      "text": "inside"
+    },
+    {
+      "id": "attachment",
+      "raw": "{\"card_schema\":2,\"json_card\":\"{\\\"body\\\":{\\\"elements\\\":[{\\\"tag\\\":\\\"at\\\",\\\"property\\\":\\\"{\\\\\\\"userID\\\\\\\":\\\\\\\"p\\\\\\\"}\\\"}]}}\",\"json_attachment\":\"{\\\"at_users\\\":{\\\"p\\\":{\\\"mention_key\\\":\\\"@_user_1\\\",\\\"content\\\":\\\"Ada\\\"}}}\"}",
+      "format": "v2",
+      "wrapped": true,
+      "text": "@Ada"
+    },
+    {
+      "id": "future",
+      "raw": "{\"schema\":\"9.0\",\"body\":{\"elements\":[{\"tag\":\"text\",\"content\":\"private\"}]}}",
+      "format": "unknown",
+      "wrapped": false,
+      "text": ""
+    },
+    {
+      "id": "malformed",
+      "raw": "{\"json_card\":\"private-malformed\"}",
+      "invalid_field": "json_card"
+    }
+  ]
+}
