@@ -109,6 +109,87 @@ validated. Buttons and interactive containers also support `open_url`.
 Form buttons use `form_action` instead of `behaviors`. Incoming actions may
 carry legacy strings. Preserve those strings verbatim.
 
+## Decode actions and forms
+
+Keep the button value and submitted form in separate application types.
+The same enum can author a 2.0 button and decode an incoming object. A
+business type decides how to handle unknown variants.
+
+```rust
+use larksuite_oapi_sdk_rs::CallbackAction;
+use larksuite_oapi_sdk_rs::card::v2::{Behavior, Button, Text};
+use serde::{Deserialize, Serialize};
+
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum TicketAction {
+    Assign { ticket: u32 },
+}
+
+#[derive(Deserialize)]
+struct Fields<'a> {
+    assignee: &'a str,
+}
+
+let command = TicketAction::Assign { ticket: 7 };
+let button = Button::new(Text::plain("Assign"))
+    .behavior(Behavior::callback_typed(&command)?);
+let button = serde_json::to_value(&button)?;
+
+let action: CallbackAction = serde_json::from_value(serde_json::json!({
+    "value": button["behaviors"][0]["value"],
+    "form_value": {"assignee":"Ada"},
+    "checked": false
+}))?;
+let TicketAction::Assign { ticket } = action.decode_value()?;
+let fields: Fields<'_> = action.decode_form()?;
+assert_eq!((ticket, fields.assignee), (7, "Ada"));
+assert_eq!(action.checked()?, Some(false));
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+| Previous access | Current access |
+| --- | --- |
+| Required `request.action` | Match `Some(action)` or handle a missing action explicitly. The operator and context can also be absent. |
+| `action.value` map or `action.raw_value` | Borrow `action.value()`, then call `as_object()` or `as_str()` on the supplied JSON. A JSON-looking string stays a string. |
+| `action.form_value` | Borrow `action.form_value()` or use `decode_form::<Fields>()?` independently of the action value. |
+| Public control fields | Call `tag()?`, `name()?`, `option()?`, `options()?`, `input_value()?`, `timezone()?` or `checked()?`. Absence gives `None`, empty values and false remain present. |
+| Channel projection fields | Inspect `request.operator`, `request.context` and `request.action`. `action.raw()` includes unknown extensions. |
+
+Explicit null and invalid types produce [field errors](api-errors.md#card-callback-errors).
+Neither decoder removes the original value. Avoid logging raw controls or
+form fields. The interaction guide gives no separate byte limit for
+`action.value`. The card and chosen delivery operation still have size limits.
+
+## Reply to an interaction
+
+Start with `CardActionTriggerResponse::acknowledge()` for an empty JSON
+object. Add a toast, a replacement, or both. `Toast::new(text)?` requires
+nonblank text and defaults to `ToastLevel::Info`. Use `.level(...)` for
+`Success`, `Warning` or `Error`. `Toast::localized(ToastI18n { ... })?`
+sends translations alone. Use `.i18n(...)?` to keep fallback text too.
+
+```rust
+use larksuite_oapi_sdk_rs::{CallbackCard, CardActionTriggerResponse, Toast, ToastLevel};
+use larksuite_oapi_sdk_rs::card::template::TemplateMessage;
+
+let template = TemplateMessage::with_variables(
+    "tpl_example".parse()?,
+    std::collections::BTreeMap::from([("count", 1)]),
+)?;
+let reply = CardActionTriggerResponse::acknowledge()
+    .replace(CallbackCard::template(template))
+    .toast(Toast::new("Saved")?.level(ToastLevel::Success));
+assert_eq!(serde_json::to_value(reply)?["card"]["data"]["template_variable"]["count"], 1);
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+Use `CallbackCard::raw(&document)` for a validated document of the
+original version. The replacement is a JSON object, including for URL
+previews. A failed template binding returns an error before constructing
+the reply. See [card action callbacks](events-and-channels.md#card-action-callbacks)
+for authentication, legacy HTTP responses and the three-second deadline.
+
 ## Validate dynamic input offline
 
 Select the version explicitly. A 1.0 card has top-level `elements` and may

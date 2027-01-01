@@ -1,0 +1,8 @@
+{
+  "tag": "future_widget",
+  "value": [ "PRIVATE_ACTION" ],
+  "form_value": "PRIVATE_FORM",
+  "checked": "PRIVATE_CHECKBOX",
+  "option": { "PRIVATE_OPTION": 1 },
+  "options": [ "PRIVATE_CHOICE", 42 ]
+}

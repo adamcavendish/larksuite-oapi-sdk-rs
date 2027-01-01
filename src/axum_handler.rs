@@ -117,7 +117,7 @@ mod tests {
     #[tokio::test]
     async fn card_action_handler_returns_json() {
         let handler = Arc::new(
-            CardActionHandler::new("", "", |_action| async {
+            CardActionHandler::new_json("", "", |_action| async {
                 Ok(serde_json::json!({"ok": true}))
             })
             .skip_sign_verify(),

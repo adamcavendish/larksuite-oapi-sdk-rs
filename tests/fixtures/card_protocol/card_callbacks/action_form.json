@@ -1,0 +1,37 @@
+{
+  "operator": {
+    "tenant_key": "tenant_example",
+    "user_id": "user_example",
+    "union_id": "on_example",
+    "open_id": "ou_example"
+  },
+  "token": "callback_example",
+  "action": {
+    "value": {
+      "kind": "assign",
+      "issue": 7
+    },
+    "tag": "button",
+    "name": "send",
+    "form_value": {
+      "assignee": "Ada",
+      "labels": [
+        "urgent",
+        "review"
+      ],
+      "notes": "Check details",
+      "kind": "field"
+    },
+    "checked": false,
+    "option": "",
+    "options": [],
+    "input_value": "",
+    "timezone": "Asia/Shanghai",
+    "future_setting": "enabled"
+  },
+  "host": "im_message",
+  "context": {
+    "open_message_id": "om_example",
+    "open_chat_id": "oc_example"
+  }
+}

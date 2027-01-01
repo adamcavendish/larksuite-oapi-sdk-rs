@@ -342,6 +342,21 @@ contains the sanitized business error and the current host supplied by the
 platform. Treat the host identity as private. The existing `set_host` method
 continues to report business rejections through `LarkError::Api`.
 
+## Card callback errors
+
+Inside a [card callback](events-and-channels.md#card-action-callbacks),
+inspect `error.event()` for `EventError::CallbackField { field, reason }`.
+`CallbackFieldIssue::Missing` and `Null` distinguish omitted inputs from
+explicit nulls. The `Expected…` variants identify a wrong wire type.
+`Decode` means a supported input failed to deserialize into the requested
+application type. The error identifies the protocol field and omits the
+input, form keys and deserializer text.
+
+A business refusal can return a warning or error toast. Returning an
+application error instead produces a sanitized failure response. A local
+`CardCallbackTimeout` is a deadline failure and carries no replay guarantee.
+Check durable application state before repeating a side effect.
+
 ## HTTP webhook panics
 
 If a webhook handler panics and unwinds, the SDK returns HTTP 500 with

@@ -415,6 +415,7 @@ impl LarkError {
         }
         match self.cause() {
             Self::Transport(TransportError::Timeout { .. })
+            | Self::Event(EventError::CardCallbackTimeout)
             | Self::MailAttachmentDownload(MailAttachmentDownloadFailure::Timeout)
             | Self::RegistrationFailed {
                 reason: RegistrationFailure::Expired,
@@ -456,6 +457,7 @@ impl LarkError {
                 phase: TimeoutPhase::Workflow,
                 ..
             })
+            | Self::Event(EventError::CardCallbackTimeout)
             | Self::RegistrationFailed { .. } => false,
             Self::Transport(TransportError::Connection {
                 reason: ConnectionFailure::Io | ConnectionFailure::Send,

@@ -1,0 +1,9 @@
+{
+  "type": "template",
+  "data": {
+    "template_id": "tpl_example",
+    "template_variable": {
+      "count": 1
+    }
+  }
+}

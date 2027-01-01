@@ -1,0 +1,13 @@
+{
+  "open_id": "ou_example",
+  "user_id": "user_example",
+  "tenant_key": "tenant_example",
+  "open_message_id": "om_example",
+  "token": "callback_example",
+  "action": {
+    "value": "{\"kind\":\"assign\"}",
+    "tag": "button",
+    "form_value": {},
+    "checked": false
+  }
+}

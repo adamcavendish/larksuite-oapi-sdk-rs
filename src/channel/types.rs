@@ -10,7 +10,7 @@ use crate::event::CardActionTriggerRequest;
 #[cfg(feature = "channel")]
 use crate::events::im::P2MessageReceiveV1;
 #[cfg(feature = "channel")]
-use crate::id::{AppId, PersonId, ReceivedId, ThreadId, UnionId, UserId};
+use crate::id::{AppId, PersonId, ReceivedId, ThreadId};
 use crate::id::{ChatId, FileKey, ImageKey, MessageId, OpenId, UserIdentity};
 use crate::service::im::Recipient;
 #[cfg(feature = "channel")]
@@ -218,60 +218,9 @@ pub struct BotMembership {
     pub name: String,
 }
 
+/// A channel receives the complete modern callback payload without projecting its fields.
 #[cfg(feature = "channel")]
-#[derive(Clone, PartialEq, Serialize, Deserialize)]
-pub struct NormalizedCardAction {
-    pub operator_open_id: ReceivedId<OpenId>,
-    pub operator_user_id: ReceivedId<UserId>,
-    /// Developer-scoped operator identifier, when supplied.
-    pub operator_union_id: ReceivedId<UnionId>,
-    pub tenant_key: Option<String>,
-    pub open_message_id: ReceivedId<MessageId>,
-    pub open_chat_id: ReceivedId<ChatId>,
-    pub action_tag: Option<String>,
-    pub action_name: Option<String>,
-    pub action_value: std::collections::BTreeMap<String, crate::JsonValue>,
-}
-
-#[cfg(feature = "channel")]
-redacted_debug!(NormalizedCardAction);
-
-#[cfg(feature = "channel")]
-impl NormalizedCardAction {
-    pub fn from_request(req: CardActionTriggerRequest) -> Self {
-        let (action_tag, action_name, action_value) = req
-            .action
-            .map(|action| (Some(action.tag), Some(action.name), action.value))
-            .unwrap_or_else(|| (None, None, std::collections::BTreeMap::new()));
-        let (open_message_id, open_chat_id) = req
-            .context
-            .map(|context| (context.open_message_id, context.open_chat_id))
-            .unwrap_or_default();
-        let (operator_open_id, operator_user_id, operator_union_id, tenant_key) = req
-            .operator
-            .map(|operator| {
-                (
-                    operator.open_id,
-                    operator.user_id,
-                    operator.union_id,
-                    operator.tenant_key,
-                )
-            })
-            .unwrap_or_default();
-
-        Self {
-            operator_open_id,
-            operator_user_id,
-            operator_union_id,
-            tenant_key,
-            open_message_id,
-            open_chat_id,
-            action_tag,
-            action_name,
-            action_value,
-        }
-    }
-}
+pub type NormalizedCardAction = CardActionTriggerRequest;
 
 #[cfg(feature = "channel")]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

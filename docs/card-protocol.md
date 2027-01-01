@@ -82,11 +82,19 @@ Raw request models deliberately expose the wire fields.
 
 ## Callback and update coverage
 
-For callback-bearing Card JSON 1.0 components, the inventory and fixtures must
-also cover the corresponding `card.action.trigger` fields, callback value or
-form-value shape, and the three-second acknowledgement/update response. The
-SDK may expose outbound card construction and inbound event types independently,
-but their protocol relationship must be tested together.
+The [callback inventory](../tests/fixtures/card_protocol/card_callbacks.json)
+covers the modern HTTP and WebSocket payloads and legacy signed HTTP
+actions. Authoring and inbound decoding share a typed action round trip.
+The CLI flattens maps to strings for display, while the Go SDK models
+action values as maps. The official contract permits both strings and
+objects. The SDK retains the original field and decodes the form separately.
+A missing checkbox state remains distinct from an explicit false.
+
+A modern reply embeds the replacement in `card.data` as an object. The
+legacy reply places a 1.0 card or template at the top level. Exact fixtures
+cover the optional toast, the empty acknowledgement and both replacements.
+The [delivery guide](events-and-channels.md#card-action-callbacks) covers
+the three-second response window and limits for delayed updates.
 
 Card JSON 2.0 and CardKit are separate tracks. CardKit's typed Card JSON 2.0
 document transport and ordered text-content streaming have their own manifest

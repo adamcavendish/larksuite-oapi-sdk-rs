@@ -98,6 +98,8 @@ impl<'a> ChannelBuilder<'a> {
         self
     }
 
+    /// Observe the complete card action before the channel acknowledges it.
+    /// An explicit dispatcher callback takes precedence and owns the reply.
     pub fn on_card_action<F, Fut>(mut self, handler: F) -> Self
     where
         F: Fn(NormalizedCardAction) -> Fut + Send + Sync + 'static,

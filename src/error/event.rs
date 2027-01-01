@@ -79,6 +79,17 @@ pub enum EventError {
     /// The callback payload was malformed.
     #[error("failed to deserialize callback payload: {0}")]
     Callback(#[source] JsonError),
+    /// An action field is absent, null or incompatible with its requested type.
+    #[error("invalid callback field {field} ({reason:?})")]
+    CallbackField {
+        /// Fixed protocol field name. User-defined form names are omitted.
+        field: &'static str,
+        /// Reason independent of user input or serializer text.
+        reason: crate::event::CallbackFieldIssue,
+    },
+    /// A card handler missed the platform's three-second response window.
+    #[error("card callback deadline elapsed")]
+    CardCallbackTimeout,
     /// A caller-supplied handler could not process the event.
     #[error("event handler failed")]
     Handler,

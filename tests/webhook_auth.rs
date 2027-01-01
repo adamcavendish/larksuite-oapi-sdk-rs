@@ -123,8 +123,9 @@ async fn v2_callbacks_authenticate_before_invocation() {
 #[tokio::test]
 async fn legacy_card_challenges_reject_missing_tokens() {
     use larksuite_oapi_sdk_rs::CardActionHandler;
-    let cards = CardActionHandler::new("expected", "", |_| async { Ok(serde_json::json!({})) })
-        .skip_sign_verify();
+    let cards =
+        CardActionHandler::new_json("expected", "", |_| async { Ok(serde_json::json!({})) })
+            .skip_sign_verify();
     for token in [
         None,
         Some(serde_json::Value::Null),
