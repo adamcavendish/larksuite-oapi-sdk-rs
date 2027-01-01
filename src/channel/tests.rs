@@ -1,8 +1,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 #[cfg(feature = "channel")]
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::card::v1::{Card, CardDocument, Config, Header};
 #[cfg(feature = "channel")]
@@ -29,6 +28,7 @@ use super::handler::{ChannelHandlers, emit_message_event, register_channel_handl
 use super::identity::BotIdentityCache;
 #[cfg(feature = "channel")]
 use super::state::ChannelState;
+#[cfg(feature = "channel")]
 use super::*;
 
 pub(super) fn tenant_option() -> RequestOption {
@@ -81,8 +81,6 @@ async fn deprecated_channel_messaging_methods_compile(
             option,
         )
         .await;
-    let mut stream = StreamUpdate::new("om_message".parse().unwrap(), Duration::ZERO);
-    let _ = channel.flush_stream_text(&mut stream, option).await;
 }
 
 #[cfg(feature = "channel")]
@@ -635,25 +633,6 @@ fn bot_identity_cache_normalizes_and_tracks_freshness() {
     assert_eq!(cache.fresh(), Some(identity.clone()));
     cache.last_failure_at = Some(Instant::now());
     assert_eq!(cache.throttled_stale(), Some(identity));
-}
-
-#[test]
-fn split_markdown_keeps_char_boundaries() {
-    let chunks = split_markdown("一二三四五", 2);
-    assert_eq!(chunks, vec!["一二", "三四", "五"]);
-}
-
-#[test]
-fn stream_throttle_blocks_immediate_flush() {
-    let mut stream = StreamUpdate::new("om_1".parse().unwrap(), Duration::from_secs(60));
-    stream.push("hello");
-    assert!(stream.should_flush());
-    let _ = stream.pending_content();
-    assert!(stream.should_flush());
-    stream.mark_flushed();
-    assert!(!stream.should_flush());
-    stream.force_due();
-    assert!(stream.should_flush());
 }
 
 #[cfg(feature = "channel")]

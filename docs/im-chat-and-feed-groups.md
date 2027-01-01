@@ -51,7 +51,8 @@ response. Keep both out of logs.
 Successful submission does not prove that a person has seen the message.
 Check [submission state](api-errors.md) on failure. If a write is unconfirmed
 or its receipt is invalid, reconcile the outcome before deciding to send
-again. The SDK never retries a success with missing data, switches formats
+again. To split a long reply, use the optional [long message workflow](long-messages.md).
+The SDK never retries a success with missing data, switches formats
 or reroutes a failed reply. Platform code `230049` means that the platform
 is still sending the message. Treat it as an unconfirmed submission.
 

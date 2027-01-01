@@ -29,6 +29,8 @@ examples, features, and coverage.
   structured diagnostics, and compatibility notes.
 - [Card protocol alignment](card-protocol.md) defines the source hierarchy and
   verification workflow for Card JSON, card callbacks, and CardKit mutations.
+- [Long messages](long-messages.md) covers UTF-8 and wire limits, Markdown
+  fences, partial delivery, reconciliation and throttled text edits.
 - [Events, WebSockets, and channels](events-and-channels.md) covers webhook
   dispatch, long connections, trusted user channels, replies, and updates.
 - [Creating and reading calendar events](events-and-channels.md#creating-and-reading-calendar-events)

@@ -14,7 +14,6 @@ use super::builder::ChannelBuilder;
 use super::identity::BotIdentity;
 use super::policy::ChannelPolicy;
 use super::state::ChannelState;
-use super::stream::StreamUpdate;
 use super::types::{ChannelDecision, NormalizedMessage};
 
 pub struct Channel<'a> {
@@ -129,18 +128,6 @@ impl<'a> Channel<'a> {
         self.client
             .channel_messaging()
             .download_file(message_id, file_key, option)
-            .await
-    }
-
-    #[deprecated(note = "use LarkClient::channel_messaging().flush_stream_text")]
-    pub async fn flush_stream_text(
-        &self,
-        stream: &mut StreamUpdate,
-        option: &RequestOption,
-    ) -> Result<Option<EmptyResp>, LarkError> {
-        self.client
-            .channel_messaging()
-            .flush_stream_text(stream, option)
             .await
     }
 }

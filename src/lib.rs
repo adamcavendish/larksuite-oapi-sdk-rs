@@ -15,6 +15,7 @@
 //! - **Typed events** — 200+ typed event structs under [`events`].
 //! - **Card builder** — interactive Lark card construction via [`card`].
 //! - **Channel messaging** — feature-gated (`messaging`) high-level send, reply, edit, upload, and download operations via [`channel::ChannelMessaging`].
+//! - **Long messages** — use `messaging` to plan byte-bounded posts, resume partial deliveries and throttle text edits.
 //! - **Channel runtime** — feature-gated (`channel`) inbound event normalization and policy handling; enables `messaging` and `ws`.
 //! - **WebSocket client** — feature-gated (`ws`) persistent long-connection event stream via [`ws::WsClient`].
 //! - **Axum adapter** — feature-gated (`axum`) integration for HTTP servers.
@@ -116,6 +117,10 @@ mod guide_doctests {
     #[cfg(all(feature = "ws", feature = "messaging"))]
     #[doc = include_str!("../docs/events-and-channels.md")]
     mod events_and_channels {}
+
+    #[cfg(feature = "messaging")]
+    #[doc = include_str!("../docs/long-messages.md")]
+    mod long_messages {}
 }
 
 #[macro_use]
@@ -135,6 +140,8 @@ pub mod events;
 pub mod http_handler;
 pub mod id;
 pub mod json;
+#[cfg(feature = "messaging")]
+pub mod messaging;
 pub mod registration;
 pub mod req;
 pub mod resp;
