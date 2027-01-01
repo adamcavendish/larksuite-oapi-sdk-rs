@@ -3,11 +3,11 @@ use std::collections::BTreeMap;
 use larksuite_oapi_sdk_rs::card::cardkit::{
     CardDocument as CardKitDocument, CardUpdateMetadata, IdempotencyKey, UpdateSequence,
 };
+use larksuite_oapi_sdk_rs::card::{PatchableCard, SendReadyCard};
 use larksuite_oapi_sdk_rs::card::{TemplateColor, v1, v2};
 use larksuite_oapi_sdk_rs::event::CallbackCard;
-use larksuite_oapi_sdk_rs::service::im::v1::{
-    CreateMessageReqBody, PatchMessageReqBody, Recipient, ReplyMessageReqBody,
-};
+use larksuite_oapi_sdk_rs::service::im::{Destination, OutboundContent, Recipient, SendMessage};
+mod common;
 use larksuite_oapi_sdk_rs::{JsonValue, LarkError};
 use serde_json::{Value, json};
 
@@ -21,33 +21,62 @@ fn markdown(content: &str) -> v2::Element {
     v2::Element::Markdown(v2::Markdown::new(content))
 }
 
-#[test]
-fn one_document_has_distinct_im_callback_and_cardkit_envelopes() {
+#[tokio::test]
+async fn one_document_has_distinct_im_callback_and_cardkit_envelopes() {
     let expected: Value = serde_json::from_str(include_str!(
         "fixtures/card_protocol/card_json_v2/stream_controls.json"
     ))
     .unwrap();
     let document = v2::CardDocument::from_json(expected.clone().into()).unwrap();
-    let create = CreateMessageReqBody::interactive_card(
-        Recipient::Chat("oc_test".parse().unwrap()),
-        &document,
-    )
-    .unwrap();
-    let reply = ReplyMessageReqBody::interactive_card(&document).unwrap();
-    let patch = PatchMessageReqBody::interactive_card(&document).unwrap();
-    let content = create.content.as_deref().unwrap();
-    assert_eq!(serde_json::from_str::<Value>(content).unwrap(), expected);
-    assert_eq!(
-        serde_json::to_value(&create).unwrap(),
-        json!({"receive_id":"oc_test", "msg_type":"interactive", "content": content})
+    let content = document.encoded_content().unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&content).unwrap(), expected);
+    let (addr, server, requests) = common::mock_server_with_requests(vec![
+        common::success(json!({"message_id":"om_sent"})),
+        common::success(json!({"message_id":"om_replied"})),
+        common::success(json!({})),
+    ])
+    .await;
+    let client = larksuite_oapi_sdk_rs::LarkClient::builder("app", "secret")
+        .disable_token_cache()
+        .base_url(format!("http://{addr}"))
+        .build()
+        .unwrap();
+    let im = client.im();
+    let option = common::tenant_option();
+    let create = SendMessage::new(
+        Destination::Create(Recipient::Chat("oc_test".parse().unwrap())),
+        OutboundContent::card(&document).unwrap(),
     );
-    assert_eq!(
-        serde_json::to_value(reply).unwrap(),
-        json!({"msg_type":"interactive", "content": content})
+    let created = im.message.send(&create, &option).await.unwrap();
+    let reply = SendMessage::new(
+        Destination::reply(created.message_id()),
+        OutboundContent::card(&document).unwrap(),
     );
-    assert_eq!(
-        serde_json::to_value(patch).unwrap(),
-        json!({"content": content})
+    let replied = im.message.send(&reply, &option).await.unwrap();
+    im.message
+        .patch(replied.message_id(), &document, &option)
+        .await
+        .unwrap();
+    server.abort();
+    let sent = requests.lock().unwrap();
+    assert_eq!(sent.len(), 3);
+    common::check(
+        &sent[0],
+        "POST /open-apis/im/v1/messages?receive_id_type=chat_id",
+        "tenant-token",
+        Some(json!({"receive_id":"oc_test", "msg_type":"interactive", "content": content})),
+    );
+    common::check(
+        &sent[1],
+        "POST /open-apis/im/v1/messages/om_sent/reply",
+        "tenant-token",
+        Some(json!({"msg_type":"interactive", "content": content})),
+    );
+    common::check(
+        &sent[2],
+        "PATCH /open-apis/im/v1/messages/om_replied",
+        "tenant-token",
+        Some(json!({"content": content})),
     );
     assert_eq!(
         serde_json::to_value(CallbackCard::raw(&document)).unwrap(),
@@ -86,14 +115,10 @@ fn im_patch_requires_a_shared_v1_replacement() {
         let mut draft = v1::Card::new().element(v1::Element::Markdown(v1::Markdown::new("Ready")));
         draft.config = update.map(|enabled| v1::Config::new().update_multi(enabled));
         let document = v1::CardDocument::new(draft).unwrap();
-        let create = CreateMessageReqBody::interactive_card(
-            Recipient::Chat("oc_test".parse().unwrap()),
-            &document,
-        )
-        .unwrap();
-        let patch = PatchMessageReqBody::interactive_card(&document);
+        let create = document.encoded_content().unwrap();
+        let patch = document.patch_content();
         if update == Some(true) {
-            assert_eq!(patch.unwrap().content, create.content);
+            assert_eq!(patch.unwrap(), create);
         } else {
             assert!(matches!(
                 patch,
@@ -429,20 +454,14 @@ fn im_content_limit_is_measured_after_encoding_in_bytes() {
     let overhead = serde_json::to_string(&document("")).unwrap().len();
     let exact = "x".repeat(30 * 1024 - overhead);
     let content = document(&exact);
-    assert!(
-        CreateMessageReqBody::interactive_card(
-            Recipient::Chat("oc_test".parse().unwrap()),
-            &content
-        )
-        .is_ok()
-    );
+    assert!(OutboundContent::card(&content).is_ok());
     let too_large = document(&format!("{exact}é"));
     assert!(matches!(
-        ReplyMessageReqBody::interactive_card(&too_large),
+        OutboundContent::card(&too_large),
         Err(LarkError::IllegalParam(reason)) if reason.field == "content"
     ));
     assert!(matches!(
-        PatchMessageReqBody::interactive_card(&too_large),
+        too_large.patch_content(),
         Err(LarkError::IllegalParam(reason)) if reason.field == "content"
     ));
     assert!(CardKitDocument::from(too_large).create_request().is_ok());

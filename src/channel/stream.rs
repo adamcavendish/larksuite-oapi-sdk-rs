@@ -1,6 +1,5 @@
 use std::time::{Duration, Instant};
 
-use crate::LarkError;
 use crate::id::MessageId;
 
 #[derive(Debug, Clone)]
@@ -43,11 +42,6 @@ impl StreamUpdate {
     pub(super) fn mark_flushed(&mut self) {
         self.last_flush = Some(Instant::now());
     }
-}
-
-/// Encodes text as the JSON content required by the Lark IM API.
-pub fn text_content(text: &str) -> Result<String, LarkError> {
-    serde_json::to_string(&serde_json::json!({ "text": text })).map_err(LarkError::json_encode)
 }
 
 pub fn split_text(text: &str, max_chars: usize) -> Vec<String> {

@@ -9,14 +9,18 @@ use crate::card::v1::{Card, CardDocument, Config, Header};
 use crate::event::{CardActionTriggerResponse, EventDispatcher, EventReq};
 #[cfg(feature = "channel")]
 use crate::events::im::{Mention, Message, MessageSender, P2MessageReceiveV1};
+use crate::id::PersonId;
 #[cfg(feature = "channel")]
-use crate::id::{ChatId, MessageId, OpenId, PersonId};
+use crate::id::{ChatId, MessageId, OpenId};
+#[cfg(feature = "channel")]
 use crate::id::{ReceivedId, UserId, UserIdentity};
-use crate::service::im::Recipient;
+#[cfg(feature = "channel")]
+use crate::service::im::MessageResourceKey;
 #[cfg(feature = "channel")]
 use crate::service::im::v1::MessageType;
-#[cfg(feature = "channel")]
-use crate::service::im::{Attachment, MessageResourceKey};
+use crate::service::im::{
+    Attachment, Destination, MentionTarget, OutboundContent, Recipient, SendMessage,
+};
 use crate::{LarkClient, RequestOption};
 
 #[cfg(feature = "channel")]
@@ -26,13 +30,6 @@ use super::identity::BotIdentityCache;
 #[cfg(feature = "channel")]
 use super::state::ChannelState;
 use super::*;
-
-#[test]
-fn text_content_uses_sdk_error_surface() {
-    let content: Result<_, crate::LarkError> = text_content("hello");
-
-    assert_eq!(content.unwrap(), r#"{"text":"hello"}"#);
-}
 
 pub(super) fn tenant_option() -> RequestOption {
     RequestOption {
@@ -55,25 +52,6 @@ async fn deprecated_channel_messaging_methods_compile(
     channel: &Channel<'_>,
     option: &RequestOption,
 ) {
-    let target = Recipient::Chat("oc_chat".parse().unwrap());
-    let input = SendInput {
-        text: Some("hello".into()),
-        ..Default::default()
-    };
-    let _ = channel.send_text(&target, "hello", option).await;
-    let _ = channel.send(&input, option).await;
-    let _ = channel
-        .reply(&"om_parent".parse().unwrap(), &input, option)
-        .await;
-    let _ = channel
-        .reply_in_thread(&"om_parent".parse().unwrap(), &input, option)
-        .await;
-    let _ = channel
-        .send_text_with_fallback(std::slice::from_ref(&target), "hello", option)
-        .await;
-    let _ = channel
-        .reply_text(&"om_parent".parse().unwrap(), "hello", false, option)
-        .await;
     let _ = channel
         .edit_text(&"om_message".parse().unwrap(), "hello", option)
         .await;
@@ -84,9 +62,6 @@ async fn deprecated_channel_messaging_methods_compile(
                 .expect("shared card"),
             option,
         )
-        .await;
-    let _ = channel
-        .send_markdown_chunks(&target, "hello", 20_000, option)
         .await;
     let _ = channel.upload_image("message", Vec::new(), option).await;
     let _ = channel
@@ -678,18 +653,14 @@ async fn deprecated_channel_methods_delegate_across_wire_families() {
     let channel = Channel::builder(&client, EventDispatcher::new("", "")).build();
     let option = tenant_option();
 
-    channel
-        .send_text(
-            &Recipient::Chat("oc_chat".parse().unwrap()),
-            "send",
-            &option,
-        )
-        .await
-        .unwrap();
-    channel
-        .reply_text(&"om_parent".parse().unwrap(), "reply", false, &option)
-        .await
-        .unwrap();
+    let messaging = client.channel_messaging();
+    for destination in [
+        Destination::Create(Recipient::Chat("oc_chat".parse().unwrap())),
+        Destination::reply_normally(&"om_parent".parse().unwrap()),
+    ] {
+        let message = SendMessage::new(destination, OutboundContent::text("hello"));
+        messaging.send(&message, &option).await.unwrap();
+    }
     channel
         .edit_text(&"om_edit".parse().unwrap(), "updated", &option)
         .await
@@ -728,27 +699,14 @@ async fn channel_send_text_uses_explicit_recipient_and_mentions() {
     let client = client_for(addr);
     let messaging = client.channel_messaging();
 
-    let result = messaging
-        .send(
-            &SendInput {
-                recipient: Some(Recipient::OpenId("ou_user".parse().unwrap())),
-                text: Some("hello".into()),
-                mentions: vec![ChannelMention {
-                    id: Some(UserIdentity {
-                        user_id: ReceivedId::from("user_1".parse::<UserId>().unwrap()),
-                        ..Default::default()
-                    }),
-                    name: "Alice".into(),
-                    ..Default::default()
-                }],
-                ..Default::default()
-            },
-            &tenant_option(),
-        )
-        .await
-        .unwrap();
-
-    assert_eq!(result.message_id.as_str(), "om_sent");
+    let user = MentionTarget::Person(PersonId::UserId("user_1".parse().unwrap()));
+    let content = OutboundContent::text_with_mentions("hello", [(&user, "Alice")]).unwrap();
+    let message = SendMessage::new(
+        Destination::Create(Recipient::OpenId("ou_user".parse().unwrap())),
+        content,
+    );
+    let result = messaging.send(&message, &tenant_option()).await.unwrap();
+    assert_eq!(result.message_id().as_str(), "om_sent");
     let request_dump = requests.lock().unwrap().join("\n---\n");
     assert!(request_dump.contains("POST /open-apis/im/v1/messages?receive_id_type=open_id"));
     assert!(request_dump.contains(r#""receive_id":"ou_user""#));
@@ -759,221 +717,69 @@ async fn channel_send_text_uses_explicit_recipient_and_mentions() {
 }
 
 #[tokio::test]
-async fn channel_send_user_id_uses_user_id_receive_type() {
+async fn channel_sends_each_explicit_content_once_with_its_original_key() {
     let (addr, _handle, requests) = mock_json_server_with_requests(vec![
-        r#"{"code":0,"msg":"ok","data":{"message_id":"om_user","chat_id":"oc_group"}}"#,
+        r#"{"code":0,"data":{"message_id":"om_sent","chat_id":"oc_group"}}"#,
     ])
     .await;
     let client = client_for(addr);
     let messaging = client.channel_messaging();
-
-    let result = messaging
-        .send(
-            &SendInput {
-                recipient: Some(Recipient::UserId("user_123".parse().unwrap())),
-                text: Some("hello".into()),
-                ..Default::default()
-            },
-            &tenant_option(),
-        )
-        .await
-        .unwrap();
-
-    assert_eq!(result.message_id.as_str(), "om_user");
-    let request_dump = requests.lock().unwrap().join("\n---\n");
-    assert!(request_dump.contains("POST /open-apis/im/v1/messages?receive_id_type=user_id"));
-    assert!(request_dump.contains(r#""receive_id":"user_123""#));
+    let destination = Destination::Create(Recipient::UserId("user_123".parse().unwrap()));
+    for (index, (content, kind)) in [
+        (OutboundContent::text("text"), "text"),
+        (OutboundContent::markdown("**rich**"), "post"),
+        (
+            OutboundContent::attachment(&Attachment::Image("img_1".parse().unwrap())),
+            "image",
+        ),
+        (
+            OutboundContent::attachment(&Attachment::File {
+                file_key: "f1".parse().unwrap(),
+                file_name: None,
+            }),
+            "file",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let key = format!("write-{index}");
+        let request = SendMessage::new(destination.clone(), content).uuid(&key);
+        let receipt = messaging.send(&request, &tenant_option()).await.unwrap();
+        assert_eq!(receipt.message_id().as_str(), "om_sent");
+        let sent = requests.lock().unwrap();
+        assert_eq!(sent.len(), index + 1);
+        assert!(sent[index].contains("?receive_id_type=user_id"));
+        assert!(sent[index].contains(r#""receive_id":"user_123""#));
+        assert!(sent[index].contains(&format!(r#""msg_type":"{kind}""#)));
+        assert!(sent[index].contains(&format!(r#""uuid":"{key}""#)));
+    }
 }
 
 #[tokio::test]
-async fn channel_send_markdown_uses_post_content() {
-    let (addr, _handle, requests) = mock_json_server_with_requests(vec![
-        r#"{"code":0,"msg":"ok","data":{"message_id":"om_post","chat_id":"oc_group"}}"#,
-    ])
-    .await;
+async fn invalid_channel_content_and_keys_make_no_requests() {
+    let (addr, _handle, requests) = mock_json_server_with_requests(vec![r#"{"code":0}"#]).await;
     let client = client_for(addr);
     let messaging = client.channel_messaging();
-
-    let result = messaging
-        .send(
-            &SendInput {
-                recipient: Some(Recipient::Chat("oc_group".parse().unwrap())),
-                markdown: Some("**hello**".into()),
-                title: Some("Title".into()),
-                ..Default::default()
-            },
-            &tenant_option(),
-        )
-        .await
-        .unwrap();
-
-    assert_eq!(result.message_id.as_str(), "om_post");
-    let request_dump = requests.lock().unwrap().join("\n---\n");
-    assert!(request_dump.contains("receive_id_type=chat_id"));
-    assert!(request_dump.contains(r#""msg_type":"post""#));
-    assert!(request_dump.contains(r#"\"tag\":\"md\""#));
-    assert!(request_dump.contains("**hello**"));
-}
-
-#[tokio::test]
-async fn channel_send_direct_image_and_file_keys() {
-    let (addr, _handle, requests) = mock_json_server_with_requests(vec![
-        r#"{"code":0,"msg":"ok","data":{"message_id":"om_image","chat_id":"oc_group"}}"#,
-        r#"{"code":0,"msg":"ok","data":{"message_id":"om_file","chat_id":"oc_group"}}"#,
-    ])
-    .await;
-    let client = client_for(addr);
-    let messaging = client.channel_messaging();
-
-    let image = messaging
-        .send(
-            &SendInput {
-                recipient: Some(Recipient::Chat("oc_group".parse().unwrap())),
-                image_key: Some("img_direct".parse().unwrap()),
-                ..Default::default()
-            },
-            &tenant_option(),
-        )
-        .await
-        .unwrap();
-    let file = messaging
-        .send(
-            &SendInput {
-                recipient: Some(Recipient::Chat("oc_group".parse().unwrap())),
-                file_key: Some("file_direct".parse().unwrap()),
-                ..Default::default()
-            },
-            &tenant_option(),
-        )
-        .await
-        .unwrap();
-
-    assert_eq!(image.message_id.as_str(), "om_image");
-    assert_eq!(file.message_id.as_str(), "om_file");
-    let request_dump = requests.lock().unwrap().join("\n---\n");
-    assert!(request_dump.contains(r#""msg_type":"image""#));
-    assert!(request_dump.contains(r#"\"image_key\":\"img_direct\""#));
-    assert!(request_dump.contains(r#""msg_type":"file""#));
-    assert!(request_dump.contains(r#"\"file_key\":\"file_direct\""#));
-}
-
-#[tokio::test]
-async fn channel_send_empty_input_is_rejected_without_request() {
-    let (addr, _handle, requests) = mock_json_server_with_requests(vec![
-        r#"{"code":0,"msg":"ok","data":{"message_id":"unused"}}"#,
-    ])
-    .await;
-    let client = client_for(addr);
-    let messaging = client.channel_messaging();
-
-    let err = messaging
-        .send(
-            &SendInput {
-                recipient: Some(Recipient::Chat("oc_group".parse().unwrap())),
-                ..Default::default()
-            },
-            &tenant_option(),
-        )
-        .await
-        .unwrap_err();
-
-    assert!(err.to_string().contains("no valid channel message content"));
+    let parent = "om_parent".parse().unwrap();
+    let destination = Destination::reply_in_thread(&parent);
+    for request in [
+        SendMessage::new(destination.clone(), OutboundContent::text("")),
+        SendMessage::new(destination.clone(), OutboundContent::markdown("")),
+        SendMessage::new(destination.clone(), OutboundContent::text("x")).uuid(" "),
+        SendMessage::new(destination.clone(), OutboundContent::text("x")).uuid("x".repeat(51)),
+        SendMessage::new(destination, OutboundContent::text("x".repeat(150 * 1024))),
+    ] {
+        let error = messaging
+            .send(&request, &tenant_option())
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.submission_state(),
+            crate::SubmissionState::NotSubmitted
+        );
+    }
     assert!(requests.lock().unwrap().is_empty());
-}
-
-#[tokio::test]
-async fn channel_send_text_chunks_long_messages() {
-    let (addr, _handle, requests) = mock_json_server_with_requests(vec![
-        r#"{"code":0,"msg":"ok","data":{"message_id":"om_chunk_1","chat_id":"oc_group"}}"#,
-        r#"{"code":0,"msg":"ok","data":{"message_id":"om_chunk_2","chat_id":"oc_group"}}"#,
-    ])
-    .await;
-    let client = client_for(addr);
-    let messaging = client.channel_messaging();
-    let text = format!("{}b", "a".repeat(20_000));
-
-    let result = messaging
-        .send(
-            &SendInput {
-                recipient: Some(Recipient::Chat("oc_group".parse().unwrap())),
-                text: Some(text),
-                ..Default::default()
-            },
-            &tenant_option(),
-        )
-        .await
-        .unwrap();
-
-    assert_eq!(result.message_id.as_str(), "om_chunk_1");
-    assert_eq!(
-        result.chunk_ids,
-        vec!["om_chunk_1".parse().unwrap(), "om_chunk_2".parse().unwrap()]
-    );
-    let requests = requests.lock().unwrap();
-    assert_eq!(requests.len(), 2);
-    assert!(requests[0].contains(r#""msg_type":"text""#));
-    assert!(requests[1].contains(r#""text\":\"b\""#));
-}
-
-#[tokio::test]
-async fn channel_send_passes_uuid_and_derives_keys_for_chunks() {
-    let (addr, _handle, requests) = mock_json_server_with_requests(vec![
-        r#"{"code":0,"msg":"ok","data":{"message_id":"om_chunk_1","chat_id":"oc_group"}}"#,
-        r#"{"code":0,"msg":"ok","data":{"message_id":"om_chunk_2","chat_id":"oc_group"}}"#,
-    ])
-    .await;
-    let client = client_for(addr);
-    let messaging = client.channel_messaging();
-    let text = format!("{}b", "a".repeat(20_000));
-
-    messaging
-        .send(
-            &SendInput {
-                recipient: Some(Recipient::Chat("oc_group".parse().unwrap())),
-                text: Some(text),
-                uuid: Some("delivery-42".into()),
-                ..Default::default()
-            },
-            &tenant_option(),
-        )
-        .await
-        .unwrap();
-
-    let requests = requests.lock().unwrap();
-    assert_eq!(requests.len(), 2);
-    assert!(requests[0].contains(r#""uuid":"delivery-42-1""#));
-    assert!(requests[1].contains(r#""uuid":"delivery-42-2""#));
-}
-
-#[tokio::test]
-async fn channel_reply_in_thread_stays_on_reply_endpoint() {
-    let (addr, _handle, requests) = mock_json_server_with_requests(vec![
-        r#"{"code":0,"msg":"ok","data":{"message_id":"om_reply","chat_id":"oc_group"}}"#,
-    ])
-    .await;
-    let client = client_for(addr);
-    let messaging = client.channel_messaging();
-
-    let result = messaging
-        .reply_in_thread(
-            &"om_parent".parse().unwrap(),
-            &SendInput {
-                text: Some("topic reply".into()),
-                uuid: Some("delivery-43".into()),
-                ..Default::default()
-            },
-            &tenant_option(),
-        )
-        .await
-        .unwrap();
-
-    assert_eq!(result.message_id.as_str(), "om_reply");
-    let requests = requests.lock().unwrap();
-    assert_eq!(requests.len(), 1);
-    assert!(requests[0].contains("POST /open-apis/im/v1/messages/om_parent/reply"));
-    assert!(requests[0].contains(r#""reply_in_thread":true"#));
-    assert!(requests[0].contains(r#""uuid":"delivery-43""#));
-    assert!(!requests[0].contains("POST /open-apis/im/v1/messages?"));
 }
 
 #[tokio::test]
@@ -1040,19 +846,15 @@ async fn channel_strict_reply_never_falls_back_to_top_level_send() {
     let client = client_for(addr);
     let messaging = client.channel_messaging();
 
+    let request = SendMessage::new(
+        Destination::reply(&"om_missing".parse().unwrap()),
+        OutboundContent::text("must remain a reply"),
+    );
     let err = messaging
-        .reply(
-            &"om_missing".parse().unwrap(),
-            &SendInput {
-                text: Some("must remain a reply".into()),
-                ..Default::default()
-            },
-            &tenant_option(),
-        )
+        .send(&request, &tenant_option())
         .await
         .unwrap_err();
-
-    assert!(err.to_string().contains("230020"));
+    assert_eq!(err.api_code(), Some(230020));
     let requests = requests.lock().unwrap();
     assert_eq!(requests.len(), 1);
     assert!(requests[0].contains("POST /open-apis/im/v1/messages/om_missing/reply"));
@@ -1060,221 +862,41 @@ async fn channel_strict_reply_never_falls_back_to_top_level_send() {
 }
 
 #[tokio::test]
-async fn channel_send_falls_back_when_its_reply_target_is_gone() {
-    let (addr, _handle, requests) = mock_json_server_with_requests(vec![
-        r#"{"code":230020,"msg":"reply target unavailable"}"#,
-        r#"{"code":0,"msg":"ok","data":{"message_id":"om_sent","chat_id":"oc_group"}}"#,
-    ])
-    .await;
-    let client = client_for(addr);
-    let messaging = client.channel_messaging();
-
-    let result = messaging
-        .send(
-            &SendInput {
-                recipient: Some(Recipient::Chat("oc_group".parse().unwrap())),
-                reply_message_id: Some("om_missing".parse().unwrap()),
-                text: Some("fall back to the chat".into()),
-                uuid: Some("delivery-44".into()),
-                ..Default::default()
-            },
-            &tenant_option(),
-        )
-        .await
-        .unwrap();
-
-    assert_eq!(result.message_id.as_str(), "om_sent");
-    let requests = requests.lock().unwrap();
-    assert_eq!(requests.len(), 2);
-    assert!(requests[0].contains("POST /open-apis/im/v1/messages/om_missing/reply"));
-    assert!(requests[0].contains(r#""uuid":"delivery-44""#));
-    assert!(requests[1].contains("POST /open-apis/im/v1/messages?receive_id_type=chat_id"));
-    assert!(requests[1].contains(r#""receive_id":"oc_group""#));
-    assert!(requests[1].contains(r#""uuid":"delivery-44""#));
-}
-
-#[tokio::test]
-async fn channel_strict_reply_chunks_keep_reply_routing_and_derived_uuids() {
-    let (addr, _handle, requests) = mock_json_server_with_requests(vec![
-        r#"{"code":0,"msg":"ok","data":{"message_id":"om_chunk_1","chat_id":"oc_group"}}"#,
-        r#"{"code":0,"msg":"ok","data":{"message_id":"om_chunk_2","chat_id":"oc_group"}}"#,
-    ])
-    .await;
-    let client = client_for(addr);
-    let messaging = client.channel_messaging();
-
-    let result = messaging
-        .reply(
-            &"om_parent".parse().unwrap(),
-            &SendInput {
-                text: Some(format!("{}b", "a".repeat(20_000))),
-                uuid: Some("delivery-45".into()),
-                ..Default::default()
-            },
-            &tenant_option(),
-        )
-        .await
-        .unwrap();
-
-    assert_eq!(result.message_id.as_str(), "om_chunk_1");
-    assert_eq!(
-        result.chunk_ids,
-        vec!["om_chunk_1".parse().unwrap(), "om_chunk_2".parse().unwrap()]
-    );
-    let requests = requests.lock().unwrap();
-    assert_eq!(requests.len(), 2);
-    assert!(requests[0].contains("POST /open-apis/im/v1/messages/om_parent/reply"));
-    assert!(requests[1].contains("POST /open-apis/im/v1/messages/om_parent/reply"));
-    assert!(requests[0].contains(r#""uuid":"delivery-45-1""#));
-    assert!(requests[1].contains(r#""uuid":"delivery-45-2""#));
-    assert!(
-        !requests
-            .iter()
-            .any(|request| request.contains("POST /open-apis/im/v1/messages?"))
-    );
-}
-
-#[tokio::test]
-async fn channel_strict_reply_rejects_ambiguous_target_without_request() {
-    let (addr, _handle, requests) = mock_json_server_with_requests(vec![
-        r#"{"code":0,"msg":"ok","data":{"message_id":"unused"}}"#,
-    ])
-    .await;
-    let client = client_for(addr);
-    let messaging = client.channel_messaging();
-
-    let err = messaging
-        .reply(
-            &"om_parent".parse().unwrap(),
-            &SendInput {
-                recipient: Some(Recipient::Chat("oc_group".parse().unwrap())),
-                text: Some("ambiguous".into()),
-                ..Default::default()
-            },
-            &tenant_option(),
-        )
-        .await
-        .unwrap_err();
-
-    assert!(matches!(
-        err,
-        crate::LarkError::IllegalParam(ref field)
-            if field.field == "recipient" && field.kind == crate::ParameterKind::Conflict
-    ));
-    assert!(requests.lock().unwrap().is_empty());
-}
-
-#[tokio::test]
-async fn channel_send_rejects_invalid_or_ambiguous_uuids_without_request() {
-    let (addr, _handle, requests) = mock_json_server_with_requests(vec![
-        r#"{"code":0,"msg":"ok","data":{"message_id":"unused"}}"#,
-    ])
-    .await;
-    let client = client_for(addr);
-    let messaging = client.channel_messaging();
-
-    let empty = messaging
-        .send(
-            &SendInput {
-                recipient: Some(Recipient::Chat("oc_group".parse().unwrap())),
-                text: Some("hello".into()),
-                uuid: Some(String::new()),
-                ..Default::default()
-            },
-            &tenant_option(),
-        )
-        .await
-        .unwrap_err();
-    assert!(empty.to_string().contains("must not be empty"));
-
-    let too_long = messaging
-        .send(
-            &SendInput {
-                recipient: Some(Recipient::Chat("oc_group".parse().unwrap())),
-                text: Some("hello".into()),
-                uuid: Some("a".repeat(51)),
-                ..Default::default()
-            },
-            &tenant_option(),
-        )
-        .await
-        .unwrap_err();
-    assert!(too_long.to_string().contains("at most 50"));
-
-    let split = messaging
-        .send(
-            &SendInput {
-                recipient: Some(Recipient::Chat("oc_group".parse().unwrap())),
-                text: Some(format!("{}b", "a".repeat(20_000))),
-                uuid: Some("a".repeat(49)),
-                ..Default::default()
-            },
-            &tenant_option(),
-        )
-        .await
-        .unwrap_err();
-    assert!(
-        split
-            .to_string()
-            .contains("leave room for the derived -1 suffix")
-    );
-    assert!(requests.lock().unwrap().is_empty());
-}
-
-#[tokio::test]
 async fn channel_send_does_not_retry_based_on_server_text() {
-    let (addr, _handle, requests) =
-        mock_json_server_with_requests(vec![r#"{"code":998877,"msg":"format error"}"#]).await;
-    let client = client_for(addr);
-    let error = client
-        .channel_messaging()
-        .send(
-            &SendInput {
-                recipient: Some(Recipient::Chat("oc_group".parse().unwrap())),
-                markdown: Some("do not send twice".into()),
-                ..Default::default()
-            },
-            &tenant_option(),
-        )
-        .await
-        .unwrap_err();
-    assert_eq!(error.api_code(), Some(998877));
-    let sent = requests.lock().unwrap();
-    assert_eq!(sent.len(), 1);
-    assert!(sent[0].starts_with("POST /open-apis/im/v1/messages?"));
-    assert!(sent[0].contains(r#""msg_type":"post""#));
-}
-
-#[tokio::test]
-async fn channel_send_retries_format_error_as_text() {
-    let (addr, _handle, requests) = mock_json_server_with_requests(vec![
-        r#"{"code":230001,"msg":"format error"}"#,
-        r#"{"code":0,"msg":"ok","data":{"message_id":"om_text","chat_id":"oc_group"}}"#,
-    ])
-    .await;
-    let client = client_for(addr);
-    let messaging = client.channel_messaging();
-
-    let result = messaging
-        .send(
-            &SendInput {
-                recipient: Some(Recipient::Chat("oc_group".parse().unwrap())),
-                markdown: Some("fallback **text**".into()),
-                uuid: Some("format-1".into()),
-                ..Default::default()
-            },
-            &tenant_option(),
-        )
-        .await
-        .unwrap();
-
-    assert_eq!(result.message_id.as_str(), "om_text");
-    let request_dump = requests.lock().unwrap().join("\n---\n");
-    assert!(request_dump.contains(r#""msg_type":"post""#));
-    assert!(request_dump.contains(r#""msg_type":"text""#));
-    assert!(request_dump.contains("fallback **text**"));
-    assert!(request_dump.contains(r#""uuid":"format-1""#));
-    assert!(request_dump.contains(r#""uuid":"format-1-fallback""#));
+    for (response, code) in [
+        (r#"{"code":998877,"msg":"format error"}"#, 998877),
+        (r#"{"code":230001,"msg":"format error"}"#, 230001),
+        (
+            r#"{"code":230020,"msg":"reply target unavailable"}"#,
+            230020,
+        ),
+    ] {
+        let (addr, _handle, requests) = mock_json_server_with_requests(vec![response]).await;
+        let client = client_for(addr);
+        let destination = if code == 998877 {
+            Destination::Create(Recipient::Chat("oc_group".parse().unwrap()))
+        } else {
+            Destination::reply_in_thread(&"om_missing".parse().unwrap())
+        };
+        let message = SendMessage::new(destination, OutboundContent::markdown("do not send twice"))
+            .uuid("post-1");
+        let error = client
+            .channel_messaging()
+            .send(&message, &tenant_option())
+            .await
+            .unwrap_err();
+        assert_eq!(error.api_code(), Some(code));
+        let sent = requests.lock().unwrap();
+        assert_eq!(sent.len(), 1);
+        if code == 998877 {
+            assert!(sent[0].starts_with("POST /open-apis/im/v1/messages?"));
+        } else {
+            assert!(sent[0].contains("POST /open-apis/im/v1/messages/om_missing/reply"));
+            assert!(sent[0].contains(r#""reply_in_thread":true"#));
+        }
+        assert!(sent[0].contains(r#""msg_type":"post""#));
+        assert!(sent[0].contains(r#""uuid":"post-1""#));
+    }
 }
 
 #[cfg(feature = "channel")]

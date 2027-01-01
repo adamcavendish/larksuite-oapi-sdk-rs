@@ -49,13 +49,13 @@ cargo add tokio --features macros,rt-multi-thread
 
 Replace `src/main.rs` with the following program. Its generated, typed event
 handler only queues incoming events. A worker receives the queue, filters for
-text messages, and uses the chat ID from the event to send a reply. Keeping the
+text messages, and replies to the message ID in the event. Keeping the
 event handler short lets the WebSocket client acknowledge delivery before an
 outbound API request or slower application work begins.
 
 ```rust,no_run
 use larksuite_oapi_sdk_rs::events::im::P2MessageReceiveV1;
-use larksuite_oapi_sdk_rs::service::im::ReplyMessageReqBody;
+use larksuite_oapi_sdk_rs::service::im::{Destination, OutboundContent, SendMessage};
 use larksuite_oapi_sdk_rs::{EventDispatcher, LarkClient, LarkError, RequestOption};
 
 #[tokio::main]
@@ -76,21 +76,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 eprintln!("invalid message identifiers");
                 continue;
             };
-            let body = ReplyMessageReqBody {
-                reply_in_thread: None,
-                msg_type: Some("text".to_string()),
-                content: Some(r#"{"text":"Hello from Rust!"}"#.to_string()),
-                uuid: Some(format!("reply-{}", ids.message_id().as_str())),
-            };
+            let request = SendMessage::new(
+                Destination::reply(ids.message_id()),
+                OutboundContent::text("Hello from Rust!"),
+            ).uuid(ids.message_id().as_str());
 
-            match worker_client
-                .im()
-                .message
-                .reply(ids.message_id(), &body, &RequestOption::default())
-                .await
-            {
-                Ok(response) if response.success() => println!("reply sent"),
-                Ok(response) => eprintln!("reply rejected: {:?}", response.code_error),
+            match worker_client.im().message.send(&request, &RequestOption::default()).await {
+                Ok(_) => println!("reply sent"),
                 Err(error) => eprintln!("reply failed: {error}"),
             }
         }

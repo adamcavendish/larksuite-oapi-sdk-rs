@@ -1,4 +1,4 @@
-use serde::{Deserialize, Serialize, Serializer};
+use serde::{Deserialize, Serialize};
 
 use crate::id::{AppId, ChatId, OpenBotId, OpenId, UnionId, UserId};
 use crate::{JsonValue, LarkError};
@@ -109,10 +109,6 @@ impl Recipient {
             return Err(LarkError::invalid_parameter("email"));
         }
         Ok(())
-    }
-
-    pub(super) fn serialize_id<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(self.as_str())
     }
 }
 

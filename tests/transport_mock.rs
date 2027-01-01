@@ -9,7 +9,7 @@ use larksuite_oapi_sdk_rs::constants::AccessTokenType;
 use larksuite_oapi_sdk_rs::error::LarkError;
 use larksuite_oapi_sdk_rs::req::{ApiReq, FormDataField, FormDataValue, ReqBody, RequestOption};
 use larksuite_oapi_sdk_rs::service::im::v1::{
-    GetMessageResourceDownloadQuery, ReplyMessageReqBody,
+    Destination, GetMessageResourceDownloadQuery, OutboundContent, Recipient, SendMessage,
 };
 use larksuite_oapi_sdk_rs::token::{ClientAssertionProvider, Token};
 use tokio::io::{AsyncWriteExt, BufReader};
@@ -81,13 +81,14 @@ async fn buffered_reply_times_out_after_the_first_body_byte() {
         tenant_access_token: Some("fixture".into()),
         ..Default::default()
     };
-    let body = ReplyMessageReqBody::default().uuid("01234567-1234-4123-8123-0123456789ab");
+    let body = SendMessage::new(
+        Destination::reply(&"om_demo".parse().unwrap()),
+        OutboundContent::text("hello"),
+    )
+    .uuid("01234567-1234-4123-8123-0123456789ab");
     let result = timeout(
         Duration::from_secs(2),
-        client
-            .im()
-            .message
-            .reply(&"om_demo".parse().unwrap(), &body, &option),
+        client.im().message.send(&body, &option),
     )
     .await
     .expect("buffered reply exceeded the outer deadline");
@@ -1425,12 +1426,12 @@ async fn explicit_tokens_override_automatic_credentials_even_with_a_warm_cache()
 
 #[tokio::test]
 async fn typed_streaming_and_single_send_use_the_selected_identity() {
-    use larksuite_oapi_sdk_rs::service::im::v1::{
-        CreateMessageReqBody, GetMessageResourceDownloadQuery, Recipient,
-    };
     for cache in [true, false] {
-        let (addr, handle, requests) =
-            mock_server_with_requests(vec![http_response(200, r#"{"code":0}"#)]).await;
+        let (addr, handle, requests) = mock_server_with_requests(vec![http_response(
+            200,
+            r#"{"code":0,"data":{"message_id":"om_ok"}}"#,
+        )])
+        .await;
         let builder = LarkClient::builder("app", "secret").base_url(format!("http://{addr}"));
         let client = if cache {
             builder
@@ -1446,8 +1447,11 @@ async fn typed_streaming_and_single_send_use_the_selected_identity() {
         client
             .im()
             .message
-            .create(
-                &CreateMessageReqBody::new(Recipient::Chat("oc_chat".parse().unwrap())),
+            .send(
+                &SendMessage::new(
+                    Destination::Create(Recipient::Chat("oc_chat".parse().unwrap())),
+                    OutboundContent::text("hello"),
+                ),
                 &option,
             )
             .await

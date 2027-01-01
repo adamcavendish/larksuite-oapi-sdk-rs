@@ -1,7 +1,9 @@
 use larksuite_oapi_sdk_rs::card::cardkit::{self, CardEntityMessage, IdempotencyKey};
 use larksuite_oapi_sdk_rs::card::v2::{Body, Card, CardDocument, Config, Element, Markdown};
 use larksuite_oapi_sdk_rs::id::ChatId;
-use larksuite_oapi_sdk_rs::service::im::v1::{CreateMessageReqBody, Recipient};
+use larksuite_oapi_sdk_rs::service::im::v1::{
+    Destination, OutboundContent, Recipient, SendMessage,
+};
 use larksuite_oapi_sdk_rs::{LarkClient, RequestOption};
 
 #[tokio::main]
@@ -26,8 +28,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
     let card_id = created.card_id()?.clone();
     let entity = CardEntityMessage::new(card_id.clone());
-    let message = CreateMessageReqBody::interactive_card(Recipient::Chat(chat_id), &entity)?;
-    client.im().message.create(&message, &option).await?;
+    let message = SendMessage::new(
+        Destination::Create(Recipient::Chat(chat_id)),
+        OutboundContent::card(&entity)?,
+    );
+    client.im().message.send(&message, &option).await?;
 
     let mut updates = client.cardkit_cards().update_session(card_id);
     let mut stream = updates.content_stream("stream_content".parse()?);

@@ -281,7 +281,7 @@
         {
           "source_file": "src/service/im/v1.rs",
           "function": "get",
-          "line": 2768,
+          "line": 2693,
           "method": "GET",
           "path": "/open-apis/im/v1/files/{}",
           "token_types": [
@@ -309,7 +309,7 @@
         {
           "source_file": "src/service/im/v1.rs",
           "function": "get",
-          "line": 2831,
+          "line": 2756,
           "method": "GET",
           "path": "/open-apis/im/v1/images/{}",
           "token_types": [
@@ -337,7 +337,7 @@
         {
           "source_file": "src/service/im/v1.rs",
           "function": "merge_forward",
-          "line": 2105,
+          "line": 2004,
           "method": "POST",
           "path": "/open-apis/im/v1/messages/merge_forward",
           "token_types": [
@@ -365,7 +365,7 @@
         {
           "source_file": "src/service/im/v1.rs",
           "function": "update",
-          "line": 1939,
+          "line": 1839,
           "method": "PUT",
           "path": "/open-apis/im/v1/messages/{}",
           "token_types": [

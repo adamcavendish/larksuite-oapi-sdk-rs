@@ -9,16 +9,92 @@ and file download mode.
 
 ## Sending and forwarding messages
 
+Each `SendMessage` combines one `Destination` and one `OutboundContent`.
+Choose a `Recipient` for a new message. For a reply, choose the parent by
+its `MessageId`. The destination fixes both the route and the reply mode.
+
+| Destination | Request |
+| --- | --- |
+| `Create(recipient)` | Create with the matching `receive_id_type` and address |
+| `reply(&parent)` | Reply with the platform default |
+| `reply_normally(&parent)` | Reply with `reply_in_thread: false` |
+| `reply_in_thread(&parent)` | Reply with `reply_in_thread: true` |
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::id::{ChatId, MessageId};
+use larksuite_oapi_sdk_rs::service::im::{Destination, MessageReceipt, OutboundContent, SendMessage};
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+
+async fn answer(
+    client: &LarkClient, chat: &ChatId, parent: &MessageId,
+    answer: &str, key: &str, option: &RequestOption,
+) -> Result<MessageReceipt, LarkError> {
+    let request = SendMessage::new(
+        Destination::reply_in_thread(parent),
+        OutboundContent::markdown(answer),
+    ).expect_chat(chat).uuid(key);
+    client.im().message.send(&request, option).await
+}
+```
+
+`MessageReceipt::message_id()` is the new, confirmed ID. Use `parent_id()`,
+`root_id()`, `thread_id()`, `upper_message_id()` and `sync_to_chat_info()`
+for the relationships the platform returned. A reply target may itself be
+a reply. In a topic the [reported parent](https://open.feishu.cn/document/server-docs/im-v1/message/reply)
+can be the topic root. The SDK never infers a root or thread from the target. The sender
+rejects a different returned chat for an explicit chat destination.
+`expect_chat` and `expect_root` additionally require those fields to be
+present. Missing fields, invalid IDs and conflicting values retain distinct
+errors and HTTP diagnostics. `data()` and `api_resp()` expose the full private
+response. Keep both out of logs.
+
+Successful submission does not prove that a person has seen the message.
+Check [submission state](api-errors.md) on failure. If a write is unconfirmed
+or its receipt is invalid, reconcile the outcome before deciding to send
+again. The SDK never retries a success with missing data, switches formats
+or reroutes a failed reply. Platform code `230049` means that the platform
+is still sending the message. Treat it as an unconfirmed submission.
+
+### Content and editing
+
+Use `OutboundContent::text` for text and `markdown` for a Markdown post.
+`text_with_mentions` escapes labels and IDs. Choose `MentionTarget::Person`
+with an explicit user namespace or `MentionTarget::Everyone` for the entire
+chat. Text can still contain platform markup. Use `RichPost` and `PostBody`
+for translations and structured `PostElement` paragraphs. Markdown, images
+and videos each need their own paragraph. Use `attachment` to reference an
+existing image, file, recording, video with optional cover or sticker key.
+Bots can send files they uploaded and stickers they received. Sending
+another owner's file can fail with `230017`. Download and re-upload it
+explicitly if your application has permission. `share_user` takes an Open ID and `share_chat` takes
+a Chat ID. Use `card` for a checked [card, template or entity](cards.md).
+
+`SendMessage::encoded_len` counts UTF-8 bytes including the outer JSON,
+escaped content, address, mode and UUID. The sender limits text to 150 KiB
+and posts and cards to 30 KiB per request. Platform styling or template
+expansion can still exceed the server limit. See the
+[message content reference](https://open.feishu.cn/document/server-docs/im-v1/message-content-description/create_json).
+
+Use `message.update` with `EditableContent::Text` or `EditableContent::Post`,
+`message.patch` with a shared card, and `message.delete` to recall a message.
+An empty success is valid for these three operations. A reaction has its own
+receipt. Use `ReactionType::new("THUMBSUP")?` with `message_reaction.create`,
+then pass `receipt.message_id()` and `receipt.reaction_id()` to
+`message_reaction.delete`. For reaction batches retain per-message cursors
+and inspect omissions in each page.
+
+### Identity and forwarding
+
 Use `client.im()` with a user or tenant token to let the platform choose
 the sending mode. To select a mode explicitly, use a user access token and
 call `with_send_mode` on the IM handle. `MessageSendMode::Delegated` sends
 on behalf of the user. `MessageSendMode::Proactive` requests a proactive
-send. The SDK adds `send_mode` to the JSON body of `message.create`,
-`message.reply`, `message.forward`, `message.merge_forward` and
+send. The SDK adds `send_mode` to the JSON body of `message.send` (create and
+reply), `message.forward`, `message.merge_forward` and
 `thread.forward` on that handle. A fresh handle omits the field.
 
 ```rust,no_run
-use larksuite_oapi_sdk_rs::service::im::{ForwardMessageReqBody, MessageSendMode, Recipient};
+use larksuite_oapi_sdk_rs::service::im::{ForwardTarget, MessageSendMode, Recipient};
 use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
 
 async fn forward(client: &LarkClient, token: String, uuid: &str) -> Result<(), LarkError> {
@@ -27,11 +103,20 @@ async fn forward(client: &LarkClient, token: String, uuid: &str) -> Result<(), L
         ..Default::default()
     };
     let im = client.im().with_send_mode(MessageSendMode::Delegated);
-    let body = ForwardMessageReqBody { receive_id: Recipient::Chat("oc_target".parse()?) };
-    im.message.forward(&"om_source".parse()?, Some(uuid), &body, &option).await?;
+    let recipient = Recipient::Chat("oc_target".parse()?);
+    im.message.forward(&"om_source".parse()?, ForwardTarget::Recipient(&recipient), Some(uuid), &option).await?;
     Ok(())
 }
 ```
+
+Use `message.forward` for one message and `thread.forward` for one topic.
+Both return the new message receipt. `message.merge_forward` accepts 1–100
+message IDs from one chat. Inspect `data.message` and
+`data.invalid_message_id_list` separately. A successful response can list
+items the platform could not forward. Each forwarding operation accepts
+`ForwardTarget::Recipient(&recipient)` or `ForwardTarget::Thread(&thread_id)`.
+The latter sets `receive_id_type=thread_id`. A conflicting chat or topic
+in the returned message makes the receipt invalid.
 
 Generate a unique key per logical delivery. Reuse it only with the same
 destination and content within Lark's one-hour deduplication window.
@@ -45,6 +130,17 @@ and [forward a topic](https://open.feishu.cn/document/im-v1/message/forward-2).
 
 Pass unescaped message and thread IDs to reply and forward methods. The
 SDK encodes each ID as a single path segment.
+
+### Upgrading from 0.4
+
+| Old API | Replacement |
+| --- | --- |
+| `CreateMessageReqBody` and `ReplyMessageReqBody` | `SendMessage::new(destination, content)` and `message.send` |
+| Optional `msg_type` and `content` strings | A matching `OutboundContent` constructor. Use raw requests for unsupported wire types. |
+| `UpdateMessageReqBody` and `PatchMessageReqBody` | `EditableContent` for PUT, a `PatchableCard` for PATCH |
+| Forwarding body wrappers | Pass the source, `ForwardTarget`, optional UUID and request options directly |
+| `SendInput`, `SendTarget` and `SendResult` | `SendMessage`, `Destination` and `MessageReceipt`, also available via `channel_messaging().send` |
+| Implicit format fallback, rerouting and splitting | Select one request at a time. Preserve confirmed receipts before starting a new submission. |
 
 ### Request policy
 

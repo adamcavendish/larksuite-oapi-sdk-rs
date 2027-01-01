@@ -8,7 +8,9 @@ use larksuite_oapi_sdk_rs::card::cardkit::{
 use larksuite_oapi_sdk_rs::card::template::TemplateMessage;
 use larksuite_oapi_sdk_rs::card::v2::{Body, Card, Config, Element, Markdown};
 use larksuite_oapi_sdk_rs::id::{CardId, ElementId};
-use larksuite_oapi_sdk_rs::service::im::v1::{CreateMessageReqBody, Recipient};
+use larksuite_oapi_sdk_rs::service::im::v1::{
+    Destination, OutboundContent, Recipient, SendMessage,
+};
 use larksuite_oapi_sdk_rs::{LarkClient, LarkError};
 
 fn client_for(addr: std::net::SocketAddr) -> LarkClient {
@@ -64,16 +66,7 @@ fn cardkit_entity_message_serializes_as_the_documented_im_envelope() {
         serde_json::json!({"type": "card", "data": {"card_id": "card-1"}}),
     );
 
-    let request = CreateMessageReqBody::interactive_card(
-        Recipient::Chat("oc_card".parse().unwrap()),
-        &message,
-    )
-    .unwrap();
-    assert_eq!(request.msg_type.as_deref(), Some("interactive"));
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(request.content.as_deref().unwrap()).unwrap(),
-        serde_json::json!({"type": "card", "data": {"card_id": "card-1"}}),
-    );
+    assert!(OutboundContent::card(&message).is_ok());
     assert!("".parse::<CardId>().is_err());
     assert!("   ".parse::<CardId>().is_err());
 }
@@ -103,12 +96,20 @@ async fn cardkit_helpers_create_update_and_stream_in_sequence() {
         .unwrap();
     let card_id = created.card_id().unwrap().clone();
     let entity = CardEntityMessage::new(card_id.clone());
-    let send = CreateMessageReqBody::interactive_card(
-        Recipient::Chat("oc_card".parse().unwrap()),
-        &entity,
-    )
-    .unwrap();
-    client.im().message.create(&send, &option).await.unwrap();
+    let send = SendMessage::new(
+        Destination::Create(Recipient::Chat("oc_card".parse().unwrap())),
+        OutboundContent::card(&entity).unwrap(),
+    );
+    let receipt = client.im().message.send(&send, &option).await.unwrap();
+    assert_eq!(receipt.message_id().as_str(), "om_card-1");
+    common::check(
+        &requests.lock().unwrap()[1],
+        "POST /open-apis/im/v1/messages?receive_id_type=chat_id",
+        "tenant-token",
+        Some(
+            serde_json::json!({"msg_type":"interactive","receive_id":"oc_card","content":entity.to_content().unwrap()}),
+        ),
+    );
 
     let metadata = CardUpdateMetadata::new(
         IdempotencyKey::new("full-update").unwrap(),

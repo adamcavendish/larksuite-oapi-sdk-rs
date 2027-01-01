@@ -5,8 +5,8 @@ use super::prelude::*;
 use larksuite_oapi_sdk_rs::id::{FileKey, ImageKey, MessageId};
 use larksuite_oapi_sdk_rs::service::common::{DownloadBody, DownloadStreamResp};
 use larksuite_oapi_sdk_rs::service::im::{
-    CompleteDownloadOptions, CompleteMessageResourceStream,
-    MessageResourceDownloadFailure as Failure, ReplyMessageReqBody,
+    CompleteDownloadOptions, CompleteMessageResourceStream, Destination,
+    MessageResourceDownloadFailure as Failure, OutboundContent, SendMessage,
 };
 use larksuite_oapi_sdk_rs::{LarkClient, LarkError};
 
@@ -552,13 +552,13 @@ async fn complete_can_resume_once_without_retrying_other_requests() {
         err.message_resource_download_failure(),
         Some(&Failure::Interrupted)
     );
-    let reply = ReplyMessageReqBody::default().uuid("one-reply");
+    let reply = SendMessage::new(
+        Destination::reply(&"msg".parse().unwrap()),
+        OutboundContent::text("received"),
+    )
+    .uuid("one-reply");
     assert!(matches!(
-        client
-            .im()
-            .message
-            .reply(&"msg".parse().unwrap(), &reply, &user)
-            .await,
+        client.im().message.send(&reply, &user).await,
         Err(LarkError::Transport(
             larksuite_oapi_sdk_rs::TransportError::Status { status: 504, .. }
         ))

@@ -1,5 +1,7 @@
 use larksuite_oapi_sdk_rs::id::ChatId;
-use larksuite_oapi_sdk_rs::service::im::v1::{CreateMessageReqBody, Recipient};
+use larksuite_oapi_sdk_rs::service::im::v1::{
+    Destination, OutboundContent, Recipient, SendMessage,
+};
 use larksuite_oapi_sdk_rs::{LarkClient, RequestOption};
 
 #[tokio::main]
@@ -12,20 +14,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let option = RequestOption::default();
 
-    let body = CreateMessageReqBody {
-        receive_id: Recipient::Chat(chat_id),
-        msg_type: Some("text".to_string()),
-        content: Some(r#"{"text":"Hello from larksuite-oapi-sdk-rs!"}"#.to_string()),
-        uuid: None,
-    };
-
-    let resp = client.im().message.create(&body, &option).await?;
-
-    resp.data
-        .as_ref()
-        .ok_or("missing send data")?
-        .message_id
-        .require()?;
+    let message = SendMessage::new(
+        Destination::Create(Recipient::Chat(chat_id)),
+        OutboundContent::text("Hello from larksuite-oapi-sdk-rs!"),
+    );
+    client.im().message.send(&message, &option).await?;
     println!("Message sent");
     Ok(())
 }

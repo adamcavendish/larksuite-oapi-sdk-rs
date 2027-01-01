@@ -1,6 +1,5 @@
 #[cfg(feature = "channel")]
 mod builder;
-mod composition;
 #[cfg(feature = "channel")]
 mod handler;
 #[cfg(feature = "channel")]
@@ -20,8 +19,8 @@ mod types;
 mod util;
 
 pub use messaging::ChannelMessaging;
-pub use stream::{StreamUpdate, split_markdown, split_text, text_content};
-pub use types::{ChannelMention, SendInput, SendResult};
+pub use stream::{StreamUpdate, split_markdown, split_text};
+pub use types::ChannelMention;
 
 #[cfg(feature = "channel")]
 pub use builder::ChannelBuilder;

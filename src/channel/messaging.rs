@@ -1,19 +1,13 @@
 use crate::card::PatchableCard;
 use crate::id::{FileKey, MessageId};
 use crate::service::common::{DownloadResp, EmptyResp};
-use crate::service::im::v1::{
-    CreateFileResp, CreateImageResp, CreateMessageReqBody, CreateMessageResp, FileResource,
-    ImageResource, MessageResource, MessageResourceDownload, MessageType, PatchMessageReqBody,
-    ReplyMessageReqBody, ReplyMessageResp, UpdateMessageReqBody,
+use crate::service::im::{
+    CreateFileResp, CreateImageResp, EditableContent, MessageReceipt, MessageResourceKey,
+    SendMessage,
 };
-use crate::service::im::{MessageResourceKey, Recipient};
 use crate::{LarkClient, LarkError, RequestOption};
 
-use super::composition::{compose_mentions_text_prefix, markdown_to_post};
-use super::stream::{StreamUpdate, split_markdown, text_content};
-use super::types::{SendInput, SendResult};
-
-const DEFAULT_TEXT_CHUNK_LIMIT: usize = 20_000;
+use super::stream::StreamUpdate;
 
 /// High-level channel message and message-resource operations.
 pub struct ChannelMessaging<'a> {
@@ -25,159 +19,17 @@ impl<'a> ChannelMessaging<'a> {
         Self { client }
     }
 
-    pub async fn send_text(
-        &self,
-        target: &Recipient,
-        text: &str,
-        option: &RequestOption,
-    ) -> Result<CreateMessageResp, LarkError> {
-        self.message_resource()
-            .create(
-                &CreateMessageReqBody {
-                    receive_id: target.clone(),
-                    msg_type: Some(MessageType::TEXT.to_string()),
-                    content: Some(text_content(text)?),
-                    uuid: None,
-                },
-                option,
-            )
-            .await
-    }
-
+    /// Submit one message through the IM service. A reply cannot be rerouted
+    /// and the SDK does not split content, change its format or upload files.
     pub async fn send(
         &self,
-        input: &SendInput,
+        message: &SendMessage,
         option: &RequestOption,
-    ) -> Result<SendResult, LarkError> {
-        let recipient = input
-            .recipient
-            .as_ref()
-            .ok_or_else(|| LarkError::missing_parameter("recipient"))?;
-        recipient.validate()?;
-        validate_uuid(input.uuid.as_deref())?;
-        let route = SendRoute {
-            recipient,
-            reply_message_id: input.reply_message_id.as_ref(),
-        };
-
-        match build_payloads(input)? {
-            SendPayloads::Single { msg_type, content } => {
-                self.send_one_with_fallback(
-                    route,
-                    &msg_type,
-                    &content,
-                    input,
-                    input.uuid.as_deref(),
-                    option,
-                )
-                .await
-            }
-            SendPayloads::Chunks(chunks) => {
-                let total = chunks.len();
-                let mut chunk_ids = Vec::new();
-                let mut chat_id = None;
-                for (index, (msg_type, content)) in chunks.into_iter().enumerate() {
-                    let uuid = payload_uuid(input.uuid.as_deref(), index, total, false)?;
-                    let result = self
-                        .send_one_with_fallback(
-                            route,
-                            &msg_type,
-                            &content,
-                            input,
-                            uuid.as_deref(),
-                            option,
-                        )
-                        .await?;
-                    if chat_id.is_none() {
-                        chat_id = result.chat_id.clone();
-                    }
-                    chunk_ids.push(result.message_id);
-                }
-                let message_id = chunk_ids.first().cloned().ok_or_else(|| {
-                    LarkError::missing("content", "channel send produced no chunks")
-                })?;
-                Ok(SendResult {
-                    message_id,
-                    chunk_ids: if chunk_ids.len() > 1 {
-                        chunk_ids
-                    } else {
-                        Vec::new()
-                    },
-                    chat_id,
-                })
-            }
-        }
+    ) -> Result<MessageReceipt, LarkError> {
+        self.client.im().message.send(message, option).await
     }
 
-    /// Reply to a message without retrying it as a top-level message.
-    pub async fn reply(
-        &self,
-        message_id: &MessageId,
-        input: &SendInput,
-        option: &RequestOption,
-    ) -> Result<SendResult, LarkError> {
-        self.reply_with_threading(message_id, input, None, option)
-            .await
-    }
-
-    /// Reply to a message in its topic without retrying it as a top-level message.
-    pub async fn reply_in_thread(
-        &self,
-        message_id: &MessageId,
-        input: &SendInput,
-        option: &RequestOption,
-    ) -> Result<SendResult, LarkError> {
-        self.reply_with_threading(message_id, input, Some(true), option)
-            .await
-    }
-
-    pub async fn send_text_with_fallback(
-        &self,
-        targets: &[Recipient],
-        text: &str,
-        option: &RequestOption,
-    ) -> Result<CreateMessageResp, LarkError> {
-        let mut last_error = None;
-        let mut last_api_error = None;
-        for target in targets {
-            match self.send_text(target, text, option).await {
-                Ok(resp) if resp.success() => return Ok(resp),
-                Ok(resp) => last_api_error = Some(resp.code_error.clone()),
-                Err(err) => last_error = Some(err),
-            }
-        }
-        if let Some(code_error) = last_api_error {
-            return Err(LarkError::Api(Box::new(code_error)));
-        }
-        Err(last_error.unwrap_or_else(|| {
-            LarkError::missing(
-                "targets",
-                "send_text_with_fallback requires at least one target",
-            )
-        }))
-    }
-
-    pub async fn reply_text(
-        &self,
-        message_id: &MessageId,
-        text: &str,
-        reply_in_thread: bool,
-        option: &RequestOption,
-    ) -> Result<ReplyMessageResp, LarkError> {
-        self.message_resource()
-            .reply(
-                message_id,
-                &ReplyMessageReqBody {
-                    content: Some(text_content(text)?),
-                    msg_type: Some(MessageType::TEXT.to_string()),
-                    reply_in_thread: Some(reply_in_thread),
-                    uuid: None,
-                },
-                option,
-            )
-            .await
-    }
-
+    /// Edit a text message once, preserving the original ID.
     pub async fn edit_text(
         &self,
         message_id: &MessageId,
@@ -185,47 +37,29 @@ impl<'a> ChannelMessaging<'a> {
         option: &RequestOption,
     ) -> Result<EmptyResp, LarkError> {
         let response = self
-            .message_resource()
-            .update(
-                message_id,
-                &UpdateMessageReqBody {
-                    msg_type: Some(MessageType::TEXT.to_string()),
-                    content: Some(text_content(text)?),
-                },
-                option,
-            )
+            .client
+            .im()
+            .message
+            .update(message_id, &EditableContent::Text(text.to_owned()), option)
             .await?;
-
         Ok(EmptyResp {
             api_resp: response.api_resp,
             code_error: response.code_error,
         })
     }
 
+    /// Replace an existing shared card once using IM PATCH.
     pub async fn edit_card(
         &self,
         message_id: &MessageId,
         card: &impl PatchableCard,
         option: &RequestOption,
     ) -> Result<EmptyResp, LarkError> {
-        let body = PatchMessageReqBody::interactive_card(card)?;
-        self.message_resource()
-            .patch(message_id, &body, option)
+        self.client
+            .im()
+            .message
+            .patch(message_id, card, option)
             .await
-    }
-
-    pub async fn send_markdown_chunks(
-        &self,
-        target: &Recipient,
-        markdown: &str,
-        max_chars: usize,
-        option: &RequestOption,
-    ) -> Result<Vec<CreateMessageResp>, LarkError> {
-        let mut responses = Vec::new();
-        for chunk in split_markdown(markdown, max_chars) {
-            responses.push(self.send_text(target, &chunk, option).await?);
-        }
-        Ok(responses)
     }
 
     pub async fn upload_image(
@@ -234,7 +68,11 @@ impl<'a> ChannelMessaging<'a> {
         data: Vec<u8>,
         option: &RequestOption,
     ) -> Result<CreateImageResp, LarkError> {
-        self.image_resource().create(image_type, data, option).await
+        self.client
+            .im()
+            .image
+            .create(image_type, data, option)
+            .await
     }
 
     pub async fn upload_file(
@@ -245,7 +83,9 @@ impl<'a> ChannelMessaging<'a> {
         data: Vec<u8>,
         option: &RequestOption,
     ) -> Result<CreateFileResp, LarkError> {
-        self.file_resource()
+        self.client
+            .im()
+            .file
             .create(file_type, file_name, duration, data, option)
             .await
     }
@@ -256,7 +96,9 @@ impl<'a> ChannelMessaging<'a> {
         key: MessageResourceKey<'_>,
         option: &RequestOption,
     ) -> Result<DownloadResp, LarkError> {
-        self.message_resource_download()
+        self.client
+            .im()
+            .message_resource
             .get(message_id, key, option)
             .await
     }
@@ -284,407 +126,4 @@ impl<'a> ChannelMessaging<'a> {
         stream.mark_flushed();
         Ok(Some(resp))
     }
-
-    async fn reply_with_threading(
-        &self,
-        message_id: &MessageId,
-        input: &SendInput,
-        reply_in_thread: Option<bool>,
-        option: &RequestOption,
-    ) -> Result<SendResult, LarkError> {
-        validate_strict_reply_input(input)?;
-        validate_uuid(input.uuid.as_deref())?;
-
-        match build_payloads(input)? {
-            SendPayloads::Single { msg_type, content } => {
-                self.send_reply_one(
-                    message_id,
-                    &msg_type,
-                    &content,
-                    reply_in_thread,
-                    input.uuid.as_deref(),
-                    option,
-                )
-                .await
-            }
-            SendPayloads::Chunks(chunks) => {
-                let total = chunks.len();
-                let mut chunk_ids = Vec::new();
-                let mut chat_id = None;
-                for (index, (msg_type, content)) in chunks.into_iter().enumerate() {
-                    let uuid = payload_uuid(input.uuid.as_deref(), index, total, false)?;
-                    let result = self
-                        .send_reply_one(
-                            message_id,
-                            &msg_type,
-                            &content,
-                            reply_in_thread,
-                            uuid.as_deref(),
-                            option,
-                        )
-                        .await?;
-                    if chat_id.is_none() {
-                        chat_id = result.chat_id.clone();
-                    }
-                    chunk_ids.push(result.message_id);
-                }
-                let message_id = chunk_ids.first().cloned().ok_or_else(|| {
-                    LarkError::missing("content", "channel reply produced no chunks")
-                })?;
-                Ok(SendResult {
-                    message_id,
-                    chunk_ids: if chunk_ids.len() > 1 {
-                        chunk_ids
-                    } else {
-                        Vec::new()
-                    },
-                    chat_id,
-                })
-            }
-        }
-    }
-
-    async fn send_one_with_fallback(
-        &self,
-        route: SendRoute<'_>,
-        msg_type: &str,
-        content: &str,
-        input: &SendInput,
-        uuid: Option<&str>,
-        option: &RequestOption,
-    ) -> Result<SendResult, LarkError> {
-        match self.send_one(route, msg_type, content, uuid, option).await {
-            Ok(result) => Ok(result),
-            Err(err) if is_reply_target_gone(&err) && route.reply_message_id.is_some() => {
-                self.send_one(route.without_reply(), msg_type, content, uuid, option)
-                    .await
-            }
-            Err(err) if is_format_error(&err) && msg_type != MessageType::TEXT => {
-                let fallback = input.markdown.as_deref().or(input.text.as_deref());
-                if let Some(fallback) = fallback {
-                    let fallback_text = format!(
-                        "{}{}",
-                        compose_mentions_text_prefix(&input.mentions),
-                        fallback
-                    );
-                    let content = text_content(&fallback_text)?;
-                    let fallback_uuid = fallback_uuid(uuid)?;
-                    self.send_one(
-                        route,
-                        MessageType::TEXT,
-                        &content,
-                        fallback_uuid.as_deref(),
-                        option,
-                    )
-                    .await
-                } else {
-                    Err(err)
-                }
-            }
-            Err(err) => Err(err),
-        }
-    }
-
-    async fn send_one(
-        &self,
-        route: SendRoute<'_>,
-        msg_type: &str,
-        content: &str,
-        uuid: Option<&str>,
-        option: &RequestOption,
-    ) -> Result<SendResult, LarkError> {
-        if let Some(message_id) = route.reply_message_id {
-            return self
-                .send_reply_one(message_id, msg_type, content, None, uuid, option)
-                .await;
-        }
-
-        let resp = self
-            .message_resource()
-            .create(
-                &CreateMessageReqBody {
-                    receive_id: route.recipient.clone(),
-                    msg_type: Some(msg_type.to_string()),
-                    content: Some(content.to_string()),
-                    uuid: uuid.map(str::to_string),
-                },
-                option,
-            )
-            .await?;
-        if !resp.success() {
-            return Err(LarkError::Api(Box::new(resp.code_error)));
-        }
-        let data = resp
-            .data
-            .ok_or_else(|| resp.api_resp.missing_field("data"))?;
-        Ok(SendResult {
-            message_id: data
-                .message_id
-                .into_response_field(&resp.api_resp, "data.message_id")?,
-            chat_id: data
-                .chat_id
-                .optional()
-                .map_err(|_| {
-                    resp.api_resp
-                        .invalid_field("data.chat_id", crate::error::ResponseFieldFailure::Invalid)
-                })?
-                .cloned(),
-            chunk_ids: Vec::new(),
-        })
-    }
-
-    async fn send_reply_one(
-        &self,
-        message_id: &MessageId,
-        msg_type: &str,
-        content: &str,
-        reply_in_thread: Option<bool>,
-        uuid: Option<&str>,
-        option: &RequestOption,
-    ) -> Result<SendResult, LarkError> {
-        let resp = self
-            .message_resource()
-            .reply(
-                message_id,
-                &ReplyMessageReqBody {
-                    content: Some(content.to_string()),
-                    msg_type: Some(msg_type.to_string()),
-                    reply_in_thread,
-                    uuid: uuid.map(str::to_string),
-                },
-                option,
-            )
-            .await?;
-        if !resp.success() {
-            return Err(LarkError::Api(Box::new(resp.code_error)));
-        }
-        let data = resp
-            .data
-            .ok_or_else(|| resp.api_resp.missing_field("data"))?;
-        Ok(SendResult {
-            message_id: data
-                .message_id
-                .into_response_field(&resp.api_resp, "data.message_id")?,
-            chat_id: data
-                .chat_id
-                .optional()
-                .map_err(|_| {
-                    resp.api_resp
-                        .invalid_field("data.chat_id", crate::error::ResponseFieldFailure::Invalid)
-                })?
-                .cloned(),
-            chunk_ids: Vec::new(),
-        })
-    }
-
-    fn message_resource(&self) -> MessageResource<'_> {
-        self.client.im().message
-    }
-
-    fn message_resource_download(&self) -> MessageResourceDownload<'_> {
-        self.client.im().message_resource
-    }
-
-    fn file_resource(&self) -> FileResource<'_> {
-        self.client.im().file
-    }
-
-    fn image_resource(&self) -> ImageResource<'_> {
-        self.client.im().image
-    }
-}
-
-#[derive(Clone, Copy)]
-struct SendRoute<'a> {
-    recipient: &'a Recipient,
-    reply_message_id: Option<&'a MessageId>,
-}
-
-impl SendRoute<'_> {
-    fn without_reply(self) -> Self {
-        Self {
-            reply_message_id: None,
-            ..self
-        }
-    }
-}
-
-fn validate_strict_reply_input(input: &SendInput) -> Result<(), LarkError> {
-    if input.recipient.is_some() {
-        return Err(LarkError::conflict(
-            "recipient",
-            "strict channel replies must not set a recipient",
-        ));
-    }
-    if input.reply_message_id.is_some() {
-        return Err(LarkError::conflict(
-            "reply_message_id",
-            "strict channel replies use the message_id argument instead of reply_message_id",
-        ));
-    }
-    Ok(())
-}
-
-fn validate_uuid(uuid: Option<&str>) -> Result<(), LarkError> {
-    let Some(uuid) = uuid else {
-        return Ok(());
-    };
-    if uuid.is_empty() {
-        return Err(LarkError::missing("uuid", "channel uuid must not be empty"));
-    }
-    if uuid.chars().count() > 50 {
-        return Err(LarkError::out_of_range(
-            "uuid",
-            "channel uuid must be at most 50 characters",
-        ));
-    }
-    Ok(())
-}
-
-fn payload_uuid(
-    uuid: Option<&str>,
-    index: usize,
-    total: usize,
-    fallback: bool,
-) -> Result<Option<String>, LarkError> {
-    validate_uuid(uuid)?;
-    let Some(uuid) = uuid else {
-        return Ok(None);
-    };
-    if total == 1 && !fallback {
-        return Ok(Some(uuid.to_string()));
-    }
-
-    let suffix = if fallback {
-        "-fallback".to_string()
-    } else {
-        format!("-{}", index + 1)
-    };
-    if uuid.chars().count() + suffix.chars().count() > 50 {
-        return Err(LarkError::out_of_range(
-            "uuid",
-            format!("channel uuid must leave room for the derived {suffix} suffix"),
-        ));
-    }
-    Ok(Some(format!("{uuid}{suffix}")))
-}
-
-fn fallback_uuid(uuid: Option<&str>) -> Result<Option<String>, LarkError> {
-    payload_uuid(uuid, 0, 1, true)
-}
-
-enum SendPayloads {
-    Single { msg_type: String, content: String },
-    Chunks(Vec<(String, String)>),
-}
-
-fn build_payloads(input: &SendInput) -> Result<SendPayloads, LarkError> {
-    if let Some(image_key) = input.image_key.as_ref() {
-        return single_json(
-            MessageType::IMAGE,
-            serde_json::json!({ "image_key": image_key }).into(),
-        );
-    }
-    if let Some(audio_key) = input.audio_key.as_ref() {
-        return single_json(
-            MessageType::AUDIO,
-            serde_json::json!({ "file_key": audio_key }).into(),
-        );
-    }
-    if let Some(video_key) = input.video_key.as_ref() {
-        return single_json(
-            MessageType::MEDIA,
-            serde_json::json!({ "file_key": video_key }).into(),
-        );
-    }
-    if let Some(file_key) = input.file_key.as_ref() {
-        return single_json(
-            MessageType::FILE,
-            serde_json::json!({ "file_key": file_key }).into(),
-        );
-    }
-    if let Some(card) = non_empty(input.card.as_deref()) {
-        return Ok(single(MessageType::INTERACTIVE, card));
-    }
-    if let Some(post) = non_empty(input.post.as_deref()) {
-        return Ok(single(MessageType::POST, post));
-    }
-    if let Some(chat_id) = input.share_chat_id.as_ref() {
-        return single_json(
-            MessageType::SHARE_CHAT,
-            serde_json::json!({ "chat_id": chat_id }).into(),
-        );
-    }
-    if let Some(user_id) = input.share_user_id.as_ref() {
-        return single_json(
-            MessageType::SHARE_USER,
-            serde_json::json!({ "user_id": user_id }).into(),
-        );
-    }
-    if let Some(file_key) = input.sticker_file_key.as_ref() {
-        return single_json(
-            MessageType::STICKER,
-            serde_json::json!({ "file_key": file_key }).into(),
-        );
-    }
-    if let Some(markdown) = non_empty(input.markdown.as_deref()) {
-        let mut chunks = Vec::new();
-        for (idx, chunk) in split_markdown(markdown, DEFAULT_TEXT_CHUNK_LIMIT)
-            .iter()
-            .enumerate()
-        {
-            let mentions = if idx == 0 {
-                input.mentions.as_slice()
-            } else {
-                &[]
-            };
-            chunks.push((
-                MessageType::POST.to_string(),
-                markdown_to_post(input.title.as_deref().unwrap_or_default(), chunk, mentions)?,
-            ));
-        }
-        return Ok(SendPayloads::Chunks(chunks));
-    }
-    if let Some(text) = non_empty(input.text.as_deref()) {
-        let full_text = format!("{}{}", compose_mentions_text_prefix(&input.mentions), text);
-        let mut chunks = Vec::new();
-        for chunk in super::stream::split_text(&full_text, DEFAULT_TEXT_CHUNK_LIMIT) {
-            chunks.push((MessageType::TEXT.to_string(), text_content(&chunk)?));
-        }
-        return Ok(SendPayloads::Chunks(chunks));
-    }
-    Err(LarkError::missing(
-        "content",
-        "no valid channel message content provided",
-    ))
-}
-
-fn single(msg_type: &str, content: &str) -> SendPayloads {
-    SendPayloads::Single {
-        msg_type: msg_type.to_string(),
-        content: content.to_string(),
-    }
-}
-
-fn single_json(msg_type: &str, content: crate::JsonValue) -> Result<SendPayloads, LarkError> {
-    Ok(SendPayloads::Single {
-        msg_type: msg_type.to_string(),
-        content: serde_json::to_string(&content).map_err(LarkError::json_encode)?,
-    })
-}
-
-fn non_empty(value: Option<&str>) -> Option<&str> {
-    value.filter(|value| !value.is_empty())
-}
-
-fn is_reply_target_gone(err: &LarkError) -> bool {
-    matches!(
-        err,
-        LarkError::Api(code)
-            if matches!(code.code, 230020 | 230017 | 230011 | 230040)
-    )
-}
-
-fn is_format_error(err: &LarkError) -> bool {
-    matches!(err, LarkError::Api(code) if code.code == 230001)
 }
