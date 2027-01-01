@@ -20,9 +20,10 @@ use larksuite_oapi_sdk_rs::service::go_compatibility::GoCompatibilityEndpoint;
 use larksuite_oapi_sdk_rs::service::im::v1::{
     ActorId, Attachment, BatchMessageReactionsQuery, BatchQueryChatReqBody, Destination,
     EditableContent, ForwardTarget, GetMessageResourceDownloadQuery, ListMember, ListMessageQuery,
-    MentionTarget, MessageReactionQuery, MessageSendMode, MessageType, MgetMessageQuery, Operator,
-    OutboundContent, PostBody, PostElement, ReactionType, ReadUser, Recipient, RichPost,
-    SearchMessageQuery, SendMessage, UrgentMessageReqBody, UserIdType, UserIds, V1,
+    MentionTarget, MessageCardFormat, MessageReactionQuery, MessageSendMode, MessageType,
+    MgetMessageQuery, Operator, OutboundContent, PostBody, PostElement, ReactionType, ReadUser,
+    Recipient, RichPost, SearchMessageQuery, SendMessage, UrgentMessageReqBody, UserIdType,
+    UserIds, V1,
 };
 use larksuite_oapi_sdk_rs::service::im::v2::{
     ChatSearchMode, ChatSearchSorter, ChatSearchType, SearchChatV2Query,
@@ -1214,7 +1215,9 @@ async fn message_list_options_are_opt_in() {
     messages.list_by_query(&query, &batch_user()).await.unwrap();
     messages
         .list_by_query(
-            &query.with_sender_name(true).raw_card_content(true),
+            &query
+                .with_sender_name(true)
+                .card_format(MessageCardFormat::Raw),
             &batch_user(),
         )
         .await
@@ -1318,7 +1321,7 @@ async fn batch_diagnostics_hide_ids_and_bodies_for_typed_and_raw_reads() {
         .list_by_query(
             &ListMessageQuery::chat(&"oc_private-list".parse().unwrap())
                 .with_sender_name(true)
-                .raw_card_content(true),
+                .card_format(MessageCardFormat::Raw),
             &batch_user(),
         )
         .await
@@ -3660,4 +3663,584 @@ async fn edits_accept_empty_success_and_merged_forwards_preserve_invalid_items()
     }
     server.abort();
     assert_eq!(requests.lock().unwrap().len(), 7);
+}
+
+mod history {
+    use larksuite_oapi_sdk_rs::events::im::P2MessageReceiveV1;
+    use larksuite_oapi_sdk_rs::service::im::{
+        ContentLimit, DecodeOptions, ForwardBody, ForwardOptions, MessageCardFormat,
+        MessageContainer, MessageContentError, MessageMatch, MessageReference, MgetMessageQuery,
+        UserIdType,
+    };
+    use larksuite_oapi_sdk_rs::{LarkError, ResponseFieldFailure};
+    use serde_json::json;
+
+    use super::{batch_tenant, batch_user, check, client_for};
+    use crate::common::{http_response_with_headers, mock_server_with_requests, success};
+
+    #[tokio::test]
+    async fn two_triggers_can_read_one_common_reference_and_verify_separate_threads() {
+        let root = "om_shared".parse().unwrap();
+        let chat = "oc_room".parse().unwrap();
+        let (addr, server, requests) = mock_server_with_requests(vec![
+            success(json!({"items":[
+                {"message_id":"om_child","upper_message_id":"om_shared","chat_id":"oc_origin"},
+                {"message_id":"om_shared","chat_id":"oc_room","msg_type":"merge_forward"}
+            ]})),
+            success(
+                json!({"items":[{"message_id":"om_a","chat_id":"oc_room","thread_id":"omt_a"}]}),
+            ),
+            success(json!({"has_more":false,"items":[
+                {"message_id":"om_reply_a","thread_id":"omt_a","chat_id":"oc_room"}
+            ]})),
+            success(
+                json!({"items":[{"message_id":"om_b","chat_id":"oc_room","thread_id":"omt_b"}]}),
+            ),
+            success(json!({"has_more":false,"items":[
+                {"message_id":"om_reply_b","thread_id":"omt_b","chat_id":"oc_room"}
+            ]})),
+        ])
+        .await;
+        let client = client_for(addr);
+        let messages = client.im().message;
+        let option = batch_user();
+        let common = MessageReference::new(&root).in_chat(&chat);
+        let response = messages
+            .get_by_query(
+                &common
+                    .query()
+                    .user_id_type(UserIdType::UnionId)
+                    .with_sender_name(false)
+                    .card_format(MessageCardFormat::Original),
+                &option,
+            )
+            .await
+            .unwrap();
+        for user in ["a", "b"] {
+            let event: P2MessageReceiveV1 = serde_json::from_value(json!({
+                "sender":{"sender_id":{"open_id":format!("ou_{user}")}},
+                "message":{
+                    "message_id":format!("om_{user}"),"root_id":"om_shared","parent_id":"om_parent",
+                    "thread_id":format!("omt_{user}"),"chat_id":"oc_room"
+                }
+            }))
+            .unwrap();
+            let ids = event.message.identifiers().unwrap();
+            let reference =
+                MessageReference::new(ids.root_id().unwrap()).in_chat(ids.chat_id().unwrap());
+            let shared = response.resolve(reference).unwrap();
+            assert_eq!(shared.message_id.require().unwrap(), &root);
+            assert_ne!(ids.parent_id(), Some(&root));
+            let thread = ids.thread_id().unwrap();
+            let error = response.resolve(reference.in_thread(thread)).unwrap_err();
+            assert!(matches!(
+                error,
+                LarkError::MissingResponseField {
+                    field: "data.items[].thread_id",
+                    ..
+                }
+            ));
+            let trigger = MessageReference::new(ids.message_id())
+                .in_chat(&chat)
+                .in_thread(thread);
+            let own = messages
+                .get_by_query(
+                    &trigger
+                        .query()
+                        .with_sender_name(true)
+                        .card_format(MessageCardFormat::Raw),
+                    &option,
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                own.resolve(trigger).unwrap().message_id.require().unwrap(),
+                ids.message_id()
+            );
+            let replies = messages
+                .list(MessageContainer::Thread(thread), &option)
+                .await
+                .unwrap()
+                .into_data()
+                .unwrap()
+                .items
+                .unwrap();
+            assert_eq!(replies.len(), 1);
+            assert_eq!(replies[0].thread_id.valid(), Some(thread));
+            assert_eq!(
+                replies[0].message_id.require().unwrap().as_str(),
+                format!("om_reply_{user}")
+            );
+        }
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 5);
+        check(
+            &requests[0],
+            "GET /open-apis/im/v1/messages/om_shared?card_msg_content_type=user_card_content&user_id_type=union_id&with_sender_name=false",
+            "batch-user",
+            None,
+        );
+        for (pair, suffix) in requests[1..].as_chunks::<2>().0.iter().zip(["a", "b"]) {
+            check(
+                &pair[0],
+                &format!(
+                    "GET /open-apis/im/v1/messages/om_{suffix}?card_msg_content_type=raw_card_content&with_sender_name=true"
+                ),
+                "batch-user",
+                None,
+            );
+            check(
+                &pair[1],
+                &format!(
+                    "GET /open-apis/im/v1/messages?container_id=omt_{suffix}&container_id_type=thread"
+                ),
+                "batch-user",
+                None,
+            );
+        }
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn reference_scope_errors_never_include_a_foreign_or_deleted_body() {
+        let id = "om_selected".parse().unwrap();
+        let chat = "oc_room".parse().unwrap();
+        let thread = "omt_one".parse().unwrap();
+        let reference = MessageReference::new(&id).in_chat(&chat).in_thread(&thread);
+        let mut responses = Vec::new();
+        let cases = [
+            (json!([]), "data.items[].message_id", None),
+            (
+                json!([{"message_id":"om_other"}]),
+                "data.items[].message_id",
+                None,
+            ),
+            (
+                json!([{"message_id":"om_selected"},{"message_id":"om_selected"}]),
+                "data.items[].message_id",
+                Some(ResponseFieldFailure::Conflict),
+            ),
+            (
+                json!([{"message_id":"om_selected","upper_message_id":"om_container"}]),
+                "data.items[].upper_message_id",
+                Some(ResponseFieldFailure::Conflict),
+            ),
+            (
+                json!([{"message_id":"om_selected","upper_message_id":17}]),
+                "data.items[].upper_message_id",
+                Some(ResponseFieldFailure::Invalid),
+            ),
+            (
+                json!([{"message_id":"om_selected","chat_id":"oc_private"}]),
+                "data.items[].chat_id",
+                Some(ResponseFieldFailure::Conflict),
+            ),
+            (
+                json!([{"message_id":"om_selected","chat_id":{"invalid":"private"}}]),
+                "data.items[].chat_id",
+                Some(ResponseFieldFailure::Invalid),
+            ),
+            (
+                json!([{"message_id":"om_selected"}]),
+                "data.items[].chat_id",
+                None,
+            ),
+            (
+                json!([{"message_id":"om_selected","chat_id":"oc_room","thread_id":"omt_private"}]),
+                "data.items[].thread_id",
+                Some(ResponseFieldFailure::Conflict),
+            ),
+            (
+                json!([{"message_id":"om_selected","chat_id":"oc_room","thread_id":"  "}]),
+                "data.items[].thread_id",
+                Some(ResponseFieldFailure::Invalid),
+            ),
+            (
+                json!([{"message_id":"om_selected","chat_id":"oc_room","thread_id":"omt_one","deleted":true}]),
+                "data.items[].deleted",
+                Some(ResponseFieldFailure::Conflict),
+            ),
+        ];
+        for (items, _, _) in &cases {
+            let mut items = items.clone();
+            for item in items.as_array_mut().unwrap() {
+                item["body"] = json!({"content":"private message"});
+            }
+            responses.push(http_response_with_headers(
+                200,
+                "Content-Type: application/json\r\nX-Tt-Logid: reference-log\r\n",
+                &json!({"code":0,"data":{"items":items}}).to_string(),
+            ));
+        }
+        let (addr, server, requests) = mock_server_with_requests(responses).await;
+        let client = client_for(addr);
+        for (_, expected, reason) in &cases {
+            let response = client
+                .im()
+                .message
+                .get_by_query(&reference.query(), &batch_tenant())
+                .await
+                .unwrap();
+            let error = response.resolve(reference).unwrap_err();
+            assert!(!format!("{error:?} {error}").contains("private"));
+            assert_eq!(error.status(), Some(200));
+            assert_eq!(error.log_id(), Some("reference-log"));
+            match error {
+                LarkError::MissingResponseField { field, .. } => {
+                    assert_eq!(field, *expected);
+                    assert!(reason.is_none());
+                }
+                LarkError::InvalidResponseField {
+                    field,
+                    reason: actual,
+                    ..
+                } => {
+                    assert_eq!(field, *expected);
+                    assert_eq!(Some(&actual), reason.as_ref());
+                }
+                other => panic!("unexpected error: {other:?}"),
+            }
+        }
+        assert_eq!(requests.lock().unwrap().len(), cases.len());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn batch_matching_preserves_duplicates_and_separates_missing_from_deleted() {
+        let inputs = [
+            "om_z",
+            "om_missing",
+            "om_a",
+            "om_z",
+            "om_dup",
+            "om_deleted",
+            "om_child",
+        ];
+        let query = MgetMessageQuery::new(inputs.map(|id| id.parse().unwrap()))
+            .unwrap()
+            .with_sender_name(false);
+        let (addr, server, requests) = mock_server_with_requests(vec![success(json!({"items":[
+            {"message_id":"om_dup"}, {"message_id":"om_a"}, {"message_id":"om_z"},
+            {"message_id":"om_child","upper_message_id":"om_z"},
+            {"message_id":"om_dup"}, {"message_id":"om_deleted","deleted":true},
+            {"message_id":"om_unknown"}, {"message_id":17}
+        ]}))])
+        .await;
+        let client = client_for(addr);
+        let response = client
+            .im()
+            .message
+            .mget(&query, &batch_tenant())
+            .await
+            .unwrap();
+        let matched = query.matches(&response).unwrap().collect::<Vec<_>>();
+        assert_eq!(
+            matched
+                .iter()
+                .map(|(id, _)| id.as_str())
+                .collect::<Vec<_>>(),
+            inputs
+        );
+        assert_eq!(query.message_ids().len(), 7);
+        for index in [0, 2, 3] {
+            let MessageMatch::Found(message) = matched[index].1 else {
+                panic!("expected a match")
+            };
+            assert_eq!(
+                message.message_id.require().unwrap().as_str(),
+                inputs[index]
+            );
+        }
+        assert!(matches!(matched[1].1, MessageMatch::Missing));
+        assert!(matches!(matched[4].1, MessageMatch::Duplicate));
+        assert!(matches!(matched[5].1, MessageMatch::Deleted));
+        assert!(matches!(matched[6].1, MessageMatch::Enclosed));
+        assert_eq!(
+            response
+                .data
+                .as_ref()
+                .unwrap()
+                .items
+                .as_ref()
+                .unwrap()
+                .len(),
+            8
+        );
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        check(
+            &requests[0],
+            concat!(
+                "GET /open-apis/im/v1/messages/mget?message_ids=om_a",
+                "&message_ids=om_child&message_ids=om_deleted&message_ids=om_dup",
+                "&message_ids=om_missing&message_ids=om_z&message_ids=om_z&with_sender_name=false"
+            ),
+            "batch-tenant",
+            None,
+        );
+        server.abort();
+    }
+
+    fn enclosed_text(id: &str, upper: &str, text: &str) -> serde_json::Value {
+        json!({
+            "message_id":id, "upper_message_id":upper, "msg_type":"text",
+            "create_time":"1234", "body":{"content":json!({"text":text}).to_string()}
+        })
+    }
+
+    #[tokio::test]
+    async fn nested_forwards_preserve_wire_order_and_only_link_unique_reachable_children() {
+        let card_fixture: serde_json::Value =
+            serde_json::from_str(include_str!("fixtures/card_protocol/received_cards.json"))
+                .unwrap();
+        let wrapped = card_fixture["fixtures"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|fixture| fixture["id"] == "cli-wrapped")
+            .unwrap();
+        let items = vec![
+            json!({"message_id":"om_nested","upper_message_id":"om_root","msg_type":"merge_forward"}),
+            enclosed_text("om_z", "om_nested", "first"),
+            json!({"message_id":"om_root","chat_id":"oc_current","msg_type":"merge_forward"}),
+            json!({
+                "message_id":"om_a","upper_message_id":"om_nested","msg_type":"interactive",
+                "chat_id":"oc_origin","thread_id":"omt_origin","create_time":"1234",
+                "body":{"content":wrapped["raw"]}
+            }),
+            enclosed_text("om_live", "om_root", "second"),
+            json!({"message_id":"om_deleted","upper_message_id":"om_root",
+                "msg_type":"merge_forward","deleted":true,"body":{"content":"private"}}),
+            enclosed_text("om_hidden", "om_deleted", "private"),
+            enclosed_text("om_unlinked", "om_live", "private"),
+            enclosed_text("om_orphan", "om_absent", "private"),
+            enclosed_text("om_foreign", "", "private"),
+            json!({"message_id":"om_outside","msg_type":"merge_forward","chat_id":"oc_elsewhere"}),
+            enclosed_text("om_foreign_child", "om_outside", "private"),
+            json!({"message_id":"om_dup","upper_message_id":"om_root","msg_type":"merge_forward"}),
+            enclosed_text("om_dup", "om_other", "private"),
+            enclosed_text("om_dup_child", "om_dup", "private"),
+            json!({"message_id":"om_self","upper_message_id":"om_self","msg_type":"merge_forward"}),
+            json!({"message_id":"om_cycle1","upper_message_id":"om_cycle2","msg_type":"merge_forward"}),
+            json!({"message_id":"om_cycle2","upper_message_id":"om_cycle1","msg_type":"merge_forward"}),
+            json!({"message_id":45,"upper_message_id":"om_root","msg_type":"text"}),
+            json!({"message_id":"om_malformed","upper_message_id":true,"msg_type":"merge_forward"}),
+            json!({"message_id":"om_bad","upper_message_id":"om_root","msg_type":"text","body":{"content":"private"}}),
+            json!({"message_id":"om_new","upper_message_id":"om_root","msg_type":"future","body":{"content":"private"}}),
+        ];
+        let (addr, server, requests) =
+            mock_server_with_requests(vec![success(json!({"items":items}))]).await;
+        let client = client_for(addr);
+        let chat = "oc_current".parse().unwrap();
+        let root = "om_root".parse().unwrap();
+        let reference = MessageReference::new(&root).in_chat(&chat);
+        let response = client
+            .im()
+            .message
+            .get_by_query(&reference.query(), &batch_user())
+            .await
+            .unwrap();
+        let options = ForwardOptions::default().max_items(items.len());
+        let tree = response.expand_forward(reference, &options).unwrap();
+        assert_eq!(
+            tree.entries
+                .iter()
+                .map(|e| (e.message_id.as_str(), e.depth))
+                .collect::<Vec<_>>(),
+            [
+                ("om_nested", 1),
+                ("om_z", 2),
+                ("om_a", 2),
+                ("om_live", 1),
+                ("om_deleted", 1),
+                ("om_bad", 1),
+                ("om_new", 1)
+            ]
+        );
+        assert_eq!(tree.omitted_items, 14);
+        assert!(!tree.depth_limited && !tree.text_limited);
+        let entries = &tree.entries;
+        assert!(matches!(entries[0].body, ForwardBody::Container));
+        assert_eq!(entries[2].upper_message_id.as_str(), "om_nested");
+        assert_eq!(entries[2].source_chat_id.unwrap().as_str(), "oc_origin");
+        assert_eq!(entries[2].source_thread_id.unwrap().as_str(), "omt_origin");
+        let text: Vec<_> = entries
+            .iter()
+            .filter_map(|entry| match &entry.body {
+                ForwardBody::Text(t) => Some(t.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(text, ["first", "inside", "second"]);
+        assert!(matches!(entries[4].body, ForwardBody::Deleted));
+        assert!(matches!(
+            entries[5].body,
+            ForwardBody::Unreadable(LarkError::MessageContent(MessageContentError::Json { .. }))
+        ));
+        assert!(matches!(entries[6].body, ForwardBody::Unknown));
+        for secret in ["private", "oc_origin", "om_nested", "inside"] {
+            assert!(!format!("{tree:?}").contains(secret));
+        }
+        let wrong_chat = "oc_origin".parse().unwrap();
+        let wrong_scope = reference.in_chat(&wrong_chat);
+        assert!(response.expand_forward(wrong_scope, &options).is_err());
+        let child = "om_nested".parse().unwrap();
+        assert!(
+            response
+                .expand_forward(MessageReference::new(&child), &options)
+                .is_err()
+        );
+        let missing = "om_absent".parse().unwrap();
+        assert!(
+            response
+                .expand_forward(MessageReference::new(&missing), &options)
+                .is_err()
+        );
+        let omitted = response
+            .expand_forward(reference, &options.max_depth(1))
+            .unwrap();
+        assert!(omitted.depth_limited);
+        assert_eq!(omitted.omitted_items, 16);
+        assert_eq!(requests.lock().unwrap().len(), 1);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn forward_limits_bound_the_whole_input_and_all_utf8_previews() {
+        let mut items = vec![json!({"message_id":"om_main","msg_type":"merge_forward"})];
+        for index in 0..1024 {
+            items.push(enclosed_text(&format!("om_{index}"), "om_main", "你好"));
+        }
+        let (addr, server, requests) =
+            mock_server_with_requests(vec![success(json!({"items":items}))]).await;
+        let root = "om_main".parse().unwrap();
+        let reference = MessageReference::new(&root);
+        let response = client_for(addr)
+            .im()
+            .message
+            .get(&root, None, &batch_tenant())
+            .await
+            .unwrap();
+        assert!(matches!(
+            response.expand_forward(reference, &ForwardOptions::default()),
+            Err(LarkError::MessageContent(MessageContentError::Limit(
+                ContentLimit::ForwardItems
+            )))
+        ));
+        let options = ForwardOptions::default().max_items(items.len());
+        let tree = response
+            .expand_forward(reference, &options.clone().max_text_bytes(9))
+            .unwrap();
+        assert_eq!(tree.entries.len(), 1024);
+        assert_eq!(tree.omitted_items, 0);
+        assert!(tree.text_limited);
+        let texts: Vec<_> = tree
+            .entries
+            .iter()
+            .filter_map(|entry| match &entry.body {
+                ForwardBody::Text(text) => Some((text.as_str(), text.is_truncated())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts, [("你好", false), ("…", true)]);
+        assert!(
+            tree.entries[2..]
+                .iter()
+                .all(|entry| matches!(entry.body, ForwardBody::Omitted))
+        );
+        let per_item = options
+            .clone()
+            .decode_options(DecodeOptions::default().max_text_bytes(3));
+        let tree = response.expand_forward(reference, &per_item).unwrap();
+        assert!(tree.text_limited);
+        assert!(tree.entries.iter().all(|entry| {
+            matches!(&entry.body, ForwardBody::Text(t) if t.as_str() == "…" && t.is_truncated())
+        }));
+        let none = response
+            .expand_forward(reference, &options.clone().max_text_bytes(0))
+            .unwrap();
+        assert!(
+            none.entries
+                .iter()
+                .all(|entry| matches!(entry.body, ForwardBody::Omitted))
+        );
+        assert!(none.text_limited);
+        let none = response
+            .expand_forward(reference, &options.max_depth(0))
+            .unwrap();
+        assert!(none.entries.is_empty());
+        assert!(none.depth_limited);
+        assert_eq!(none.omitted_items, 1024);
+        assert_eq!(requests.lock().unwrap().len(), 1);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn deep_forwards_walk_iteratively_and_fail_closed_on_ambiguous_roots() {
+        let mut items = vec![json!({"message_id":"om_0","msg_type":"merge_forward"})];
+        for index in 1..=1024 {
+            items.push(json!({
+                "message_id":format!("om_{index}"),
+                "upper_message_id":format!("om_{}",index-1),
+                "msg_type":"merge_forward"
+            }));
+        }
+        items.push(enclosed_text("om_leaf", "om_1024", "end"));
+        let original = success(json!({"items":items}));
+        let len = items.len();
+        items.push(
+            json!({"message_id":"om_0","msg_type":"merge_forward","upper_message_id":"om_1"}),
+        );
+        let (addr, server, requests) = mock_server_with_requests(vec![
+            original,
+            success(json!({"items":items})),
+            success(json!({"items":[{"message_id":"om_0","msg_type":"text"}]})),
+        ])
+        .await;
+        let root = "om_0".parse().unwrap();
+        let reference = MessageReference::new(&root);
+        let client = client_for(addr);
+        let messages = client.im().message;
+        let response = messages.get(&root, None, &batch_tenant()).await.unwrap();
+        let options = ForwardOptions::default().max_items(len);
+        let tree = response.expand_forward(reference, &options).unwrap();
+        assert!(tree.depth_limited);
+        assert_eq!(tree.entries.len(), 8);
+        assert_eq!(tree.omitted_items, len - 9);
+        let unlimited_depth = options.clone().max_depth(usize::MAX);
+        let tree = response
+            .expand_forward(reference, &unlimited_depth)
+            .unwrap();
+        assert_eq!(tree.entries.len(), 1025);
+        assert_eq!(tree.entries.last().unwrap().depth, 1025);
+        assert!(!tree.depth_limited);
+        assert!(
+            matches!(&tree.entries.last().unwrap().body,ForwardBody::Text(text) if text.as_str() == "end")
+        );
+        let response = messages.get(&root, None, &batch_tenant()).await.unwrap();
+        assert!(matches!(
+            response.expand_forward(reference, &options),
+            Err(LarkError::MessageContent(MessageContentError::Limit(
+                ContentLimit::ForwardItems
+            )))
+        ));
+        assert!(matches!(
+            response.expand_forward(reference, &options.max_items(len + 1)),
+            Err(LarkError::InvalidResponseField {
+                field: "data.items[].message_id",
+                reason: ResponseFieldFailure::Conflict,
+                ..
+            })
+        ));
+        let response = messages.get(&root, None, &batch_tenant()).await.unwrap();
+        assert!(matches!(
+            response.expand_forward(reference, &ForwardOptions::default()),
+            Err(LarkError::InvalidResponseField {
+                field: "data.items[].msg_type",
+                ..
+            })
+        ));
+        assert_eq!(requests.lock().unwrap().len(), 3);
+        server.abort();
+    }
 }

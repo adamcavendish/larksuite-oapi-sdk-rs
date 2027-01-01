@@ -106,6 +106,8 @@ pub enum ContentLimit {
     NestedJson,
     /// Total text and resource bytes retained in the extracted parts.
     ExpandedBytes,
+    /// Total input items for merged forward expansion, including the root.
+    ForwardItems,
 }
 
 /// A local message decode failure. Diagnostics never include message text or resource IDs.
@@ -162,6 +164,12 @@ impl Default for DecodeOptions {
 }
 
 impl DecodeOptions {
+    // A tree of forwarded messages shares a decreasing text budget. Keep
+    // the caller's per-message limit when it is smaller than the remainder.
+    pub(super) fn cap_text_bytes(&mut self, remaining: usize) {
+        self.text_bytes = self.text_bytes.min(remaining);
+    }
+
     /// Prefer one locale. Fallback order is zh_cn, en_us, ja_jp, then lexical order.
     pub fn locale(mut self, locale: impl Into<String>) -> Self {
         self.locale = Some(locale.into());

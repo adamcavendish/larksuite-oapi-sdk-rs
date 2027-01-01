@@ -52,7 +52,8 @@ examples, features, and coverage.
 - [Typed identifiers](identifiers.md) covers migration from 0.4, incoming
   identity fields, message relationships and Docx plain text.
 - [IM chats and feed groups](im-chat-and-feed-groups.md) covers group and message
-  searches, batch reads, attachment downloads, bot and folder lookups,
+  searches, scoped references, merged forwards, history windows and pagination,
+  batch reads, attachment downloads, bot and folder lookups,
   personal flags, feed shortcuts, chat preferences, group rules, and membership changes.
 - [OAuth SSO](oauth-sso.md) covers Feishu and Lark browser authorization,
   Bearer and DPoP device authorization, token refresh, and user identity lookup.

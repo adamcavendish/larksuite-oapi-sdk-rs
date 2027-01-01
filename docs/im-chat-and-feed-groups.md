@@ -244,6 +244,192 @@ A deleted message skips parsing. Missing fields, incompatible types and
 malformed known content are separate `error.message_content_error()`
 cases. Decode each page item individually to keep other results available.
 
+## Reading a reference
+
+A trigger's `message_id`, `parent_id` and `root_id` can all differ. A
+`thread_id` identifies a topic. Choose the message to read and check that
+your application permits the lookup. For example, two people can refer to
+the same alert while continuing in separate threads.
+
+```rust,no_run
+use larksuite_oapi_sdk_rs::events::im::P2MessageReceiveV1;
+use larksuite_oapi_sdk_rs::service::im::{
+    DecodeOptions, ForwardBody, ForwardOptions, MessageCardFormat, MessageReference,
+};
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+
+async fn read_root(
+    client: &LarkClient,
+    trigger: &P2MessageReceiveV1,
+    option: &RequestOption,
+) -> Result<(), LarkError> {
+    let ids = trigger.message.identifiers()?;
+    let (Some(root), Some(chat)) = (ids.root_id(), ids.chat_id()) else {
+        return Ok(());
+    };
+    let target = MessageReference::new(root).in_chat(chat);
+    let query = target.query()
+        .with_sender_name(true)
+        .card_format(MessageCardFormat::Original);
+    let response = client.im().message.get_by_query(&query, option).await?;
+    let selected = response.resolve(target)?;
+
+    if selected.msg_type.as_str() == Some("merge_forward") {
+        let limits = ForwardOptions::default().max_depth(4).max_text_bytes(8192);
+        let tree = response.expand_forward(target, &limits)?;
+        for entry in &tree.entries {
+            if let ForwardBody::Text(preview) = &entry.body {
+                let _untrusted = preview.as_str();
+            }
+        }
+        let _partial = tree.omitted_items > 0
+            || tree.depth_limited
+            || tree.text_limited
+            || tree.entries.iter().any(|entry| {
+                matches!(&entry.body, ForwardBody::Unknown | ForwardBody::Unreadable(_))
+            });
+    } else {
+        let _content = selected.decode_content(&DecodeOptions::default())?;
+    }
+    Ok(())
+}
+```
+
+`resolve` requires a unique, live, top-level message with the requested
+ID. Use `.in_chat(chat)` and `.in_thread(thread)` to require evidence on
+that message itself. An alert shared by multiple threads might have no
+thread of its own. Missing, invalid and conflicting evidence is reported
+through [response errors](api-errors.md). The original response retains
+all items, including unrelated ones. Only use the verified result for a
+scoped read.
+
+`expand_forward` repeats these checks and follows explicit
+`upper_message_id` links locally. It visits siblings in response order.
+A deleted item has a marker and no visible subtree. Ambiguous IDs, invalid
+links, unrelated roots and disconnected cycles contribute to
+`omitted_items`. Source chat and thread IDs are historical context. Check
+access to the selected root separately from any access to the source.
+Inspect `ForwardBody::Unknown` and `ForwardBody::Unreadable` separately
+from truncation. None of these operations performs another request.
+
+By default expansion rejects more than 1,024 input items with
+`MessageContentError::Limit(ContentLimit::ForwardItems)` before selecting
+a root. It visits eight levels below it and shares 64 KiB of UTF-8 preview
+text across the descendants. Use `decode_options` for a preferred locale
+or smaller per-item limits. Input limits apply to the items already
+received. They do not limit HTTP response size.
+
+### Choosing the card format
+
+The [get](https://open.feishu.cn/document/server-docs/im-v1/message/get)
+and [list](https://open.feishu.cn/document/server-docs/im-v1/message/list)
+endpoints document the receive shape and original card document. The
+[official CLI](https://github.com/larksuite/cli/blob/7beffb086d7fa3c5b843d8affa7c089f49cfc65e/shortcuts/im/convert_lib/merge.go#L209)
+also requests a raw representation. The actual shape may vary by tenant
+and card version.
+
+| Representation | Get and list | Batch lookup |
+| --- | --- | --- |
+| Receive format | Omit `card_format` | Omit `raw_card_content` |
+| Original document (`user_card_content`) | `.card_format(MessageCardFormat::Original)` | Unconfirmed |
+| Raw content (`raw_card_content`) | `.card_format(MessageCardFormat::Raw)` | `.raw_card_content(true)` |
+
+The three queries omit sender names by default. An explicit
+`.with_sender_name(false)` sends `false`. A sender can include
+`sender_name`, `sender_i18n_names` and `open_bot_id`. A bot's open ID can
+differ from its app ID.
+
+## Reading chat and thread history
+
+Use a user or tenant token with message read access. Depending on the chat
+and identity, additional group or direct-message permissions can apply.
+For one page with the service defaults call
+`message.list(MessageContainer::Chat(chat), option)` or
+`message.list(MessageContainer::Thread(thread), option)`. Replace positional
+filters with a `ListMessageQuery` passed to `list_by_query`, `list_pages`
+or `list_by_iterator`. Each query binds the container kind to its ID.
+When migrating from `list_by_iterator(...).page_token(token)`, set the
+cursor on the query with
+`message.list_by_iterator(query.page_token(token), option)`.
+
+A normal group returns only the topic root in chat history. Supply
+`ListMessageQuery::thread(thread)` to read replies. The time filters and
+the [topic group root filter](https://github.com/larksuite/oapi-sdk-go/blob/v3.12.0/service/im/v1/model.go#L14168)
+require a chat. The service defaults to ascending creation time and 20
+items per page. Page sizes range from 1 to 50.
+
+Both `list_pages(query, option)` and `list_by_iterator(query, option)`
+borrow the request options for the whole traversal. Call `next().await?`
+to advance. Start a fresh traversal to change an explicit access token.
+Keep a cursor with the query and identity that supplied it. Each new
+iterator has its own buffer, item limit and cursor history.
+
+`list_pages` makes one logical read per step and returns empty pages too.
+Missing or repeated continuation tokens when `has_more` is true end the
+traversal with an error. A failed read keeps the cursor for retry. The item
+iterator stops at the first empty page and can buffer messages beyond an
+item limit. Its last nonempty page token may skip buffered items if used
+to resume.
+
+### Finding messages near an anchor
+
+This application reads at most four pages within five seconds on either
+side of the anchor. A request covers whole Unix seconds. Check each
+millisecond timestamp against the original inclusive window and keep
+reading across a split second. Return a partial result if a timestamp or
+identity is missing, the server omits completion evidence, or the budget
+ends with more pages available.
+
+```rust,no_run
+use std::collections::HashSet;
+use larksuite_oapi_sdk_rs::id::{ChatId, MessageId};
+use larksuite_oapi_sdk_rs::service::im::{HistoryWindow, ListMessageQuery, MessageOrder};
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+
+async fn nearby(
+    client: &LarkClient,
+    chat: &ChatId,
+    anchor_ms: i64,
+    option: &RequestOption,
+) -> Result<(Vec<MessageId>, bool), LarkError> {
+    let window = HistoryWindow::around(anchor_ms, 5000, 5000)?;
+    let query = ListMessageQuery::chat(chat)
+        .window(window)
+        .order(MessageOrder::Ascending)
+        .page_size(50);
+    let mut pages = client.im().message.list_pages(query, option);
+    let mut seen = HashSet::new();
+    let mut ids = Vec::new();
+    let mut partial = false;
+    for _ in 0..4 {
+        let Some(page) = pages.next().await? else { break };
+        let data = page.into_data()?;
+        partial |= data.has_more.is_none() || data.items.is_none();
+        for item in data.items.into_iter().flatten() {
+            let (Some(id), Ok(Some(time))) = (item.message_id.valid(), item.create_time_ms()) else {
+                partial = true;
+                continue;
+            };
+            if item.chat_id.valid() != Some(chat)
+                || !matches!(item.upper_message_id.optional(), Ok(None))
+            {
+                partial = true;
+                continue;
+            }
+            if item.deleted != Some(true) && window.contains(time) && seen.insert(id.clone()) {
+                ids.push(id.clone());
+            }
+        }
+    }
+    partial |= pages.next_page_token().is_some();
+    Ok((ids, partial))
+}
+```
+
+Message and chat searches still use their own filters and ISO 8601 time
+fields. Use the typed IDs from search metadata in a separate history or
+message query. Search never triggers this read automatically.
+
 ## Uploading files and images
 
 Call `client.im().upload` with one `UploadSource` and a user or tenant token.
@@ -575,7 +761,10 @@ let query = MgetMessageQuery::new(["om_first".parse()?, "om_second".parse()?])?
     .with_sender_name(true)
     .raw_card_content(true);
 let messages = im.message.mget(&query, option).await?;
-let items = messages.data.and_then(|data| data.items).unwrap_or_default();
+let items: Vec<_> = query.matches(&messages)?.filter_map(|(_, result)| match result {
+    larksuite_oapi_sdk_rs::service::im::MessageMatch::Found(item) => Some(item),
+    _ => None,
+}).collect();
 let chat_ids: std::collections::BTreeSet<_> =
     items.iter().filter_map(|item| item.chat_id.valid()).cloned().collect();
 if !chat_ids.is_empty() {
@@ -591,11 +780,13 @@ if !chat_ids.is_empty() {
 # }
 ```
 
-`ListMessageQuery` accepts the same two options. Both are omitted by
-default. An explicit `with_sender_name(false)` sends false, while
-`raw_card_content(false)` leaves the card format unspecified. When supplied
-by the service, `sender_name`, `sender_i18n_names` and `open_bot_id` are
-available on the message sender. A bot's open ID can differ from its app ID.
+`query.matches(&messages)?` returns one result per requested ID in input
+order, including repeats. It distinguishes missing, duplicate, enclosed and
+deleted messages. The response can contain extra items. For a scoped
+lookup, check `messages.resolve(reference)?` before using the body.
+Batch lookup follows the [CLI's raw card query](https://github.com/larksuite/cli/blob/7beffb086d7fa3c5b843d8affa7c089f49cfc65e/shortcuts/im/helpers.go#L77).
+`raw_card_content(false)` leaves the format unspecified.
+
 Message lists and both batch reads use [sensitive diagnostics](api-errors.md#sensitive-requests).
 Server error text is redacted. Use the platform code and diagnostic ID.
 
