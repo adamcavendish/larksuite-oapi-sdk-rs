@@ -83,26 +83,18 @@ Build a client once, then call a typed resource. The SDK handles tenant-token
 acquisition and request authentication for this endpoint.
 
 ```rust,no_run
-use larksuite_oapi_sdk_rs::service::im::{CreateMessageReqBody, Recipient};
+use larksuite_oapi_sdk_rs::service::im::{Destination, OutboundContent, Recipient, SendMessage};
 use larksuite_oapi_sdk_rs::{LarkClient, RequestOption};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let client = LarkClient::builder("APP_ID", "APP_SECRET").build()?;
-    let body = CreateMessageReqBody {
-        receive_id: Recipient::Chat("CHAT_ID".parse()?),
-        msg_type: Some("text".to_string()),
-        content: Some(r#"{"text":"Hello from Rust"}"#.to_string()),
-        uuid: None,
-    };
-
-    let response = client
-        .im()
-        .message
-        .create(&body, &RequestOption::default())
-        .await?;
-
-    println!("success: {}", response.success());
+    let request = SendMessage::new(
+        Destination::Create(Recipient::Chat("CHAT_ID".parse()?)),
+        OutboundContent::text("Hello from Rust"),
+    );
+    let receipt = client.im().message.send(&request, &RequestOption::default()).await?;
+    println!("Message accepted (HTTP {})", receipt.api_resp().status_code);
     Ok(())
 }
 ```

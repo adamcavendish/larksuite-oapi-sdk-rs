@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use larksuite_oapi_sdk_rs::event::EventDispatcher;
 use larksuite_oapi_sdk_rs::events::im::P2MessageReceiveV1;
-use larksuite_oapi_sdk_rs::service::im::v1::{CreateMessageReqBody, Recipient};
+use larksuite_oapi_sdk_rs::service::im::v1::{Destination, OutboundContent, SendMessage};
 use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
 
 #[tokio::main]
@@ -28,31 +28,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 eprintln!("[worker] invalid message identifiers");
                 continue;
             };
-            let Some(chat_id) = ids.chat_id() else {
-                eprintln!("[worker] missing chat ID");
-                continue;
-            };
-
-            let body = CreateMessageReqBody {
-                receive_id: Recipient::Chat(chat_id.clone()),
-                msg_type: Some("text".to_string()),
-                content: Some(r#"{"text":"Hello from the queued worker!"}"#.to_string()),
-                // Keep retries for the same inbound message idempotent.
-                uuid: Some(format!("reply-{}", ids.message_id().as_str())),
-            };
+            let message = SendMessage::new(
+                Destination::reply(ids.message_id()),
+                OutboundContent::text("Hello from the queued worker!"),
+            )
+            .uuid(ids.message_id().as_str());
 
             match worker_client
                 .im()
                 .message
-                .create(&body, &RequestOption::default())
+                .send(&message, &RequestOption::default())
                 .await
             {
-                Ok(response) if response.success() => {
-                    println!("[worker] reply sent");
-                }
-                Ok(response) => {
-                    eprintln!("[worker] reply rejected: {:?}", response.code_error);
-                }
+                Ok(_) => println!("[worker] reply sent"),
                 Err(error) => {
                     eprintln!("[worker] reply failed: {error}");
                 }

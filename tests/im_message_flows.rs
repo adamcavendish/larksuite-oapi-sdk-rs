@@ -11,23 +11,25 @@ use larksuite_oapi_sdk_rs::card::v2::{
     Body as V2Body, Card as V2Card, CardDocument as V2CardDocument, Config as V2Config,
     Element as V2Element, Markdown as V2Markdown, ValidationError as V2ValidationError,
 };
+use larksuite_oapi_sdk_rs::card::{PatchableCard, SendReadyCard};
 use larksuite_oapi_sdk_rs::events::im::P2MessageReceiveV1;
-use larksuite_oapi_sdk_rs::id::{ChatId, MessageId, ThreadId};
+use larksuite_oapi_sdk_rs::id::{ChatId, MessageId, PersonId, ThreadId};
 use larksuite_oapi_sdk_rs::req::{ReqBody, RequestOption};
 use larksuite_oapi_sdk_rs::service::common::PageQuery;
 use larksuite_oapi_sdk_rs::service::go_compatibility::GoCompatibilityEndpoint;
 use larksuite_oapi_sdk_rs::service::im::v1::{
-    ActorId, Attachment, BatchMessageReactionsQuery, BatchQueryChatReqBody,
-    CreateMessageReactionReqBody, CreateMessageReqBody, ForwardMessageReqBody,
-    ForwardThreadReqBody, GetMessageResourceDownloadQuery, ListMember, ListMessageQuery,
-    MergeForwardMessageReqBody, MessageReactionQuery, MessageSendMode, MessageType,
-    MgetMessageQuery, Operator, PatchMessageReqBody, ReadUser, Recipient, ReplyMessageReqBody,
-    SearchMessageQuery, UpdateMessageReqBody, UrgentMessageReqBody, UserIdType, UserIds, V1,
+    ActorId, Attachment, BatchMessageReactionsQuery, BatchQueryChatReqBody, Destination,
+    EditableContent, ForwardTarget, GetMessageResourceDownloadQuery, ListMember, ListMessageQuery,
+    MentionTarget, MessageReactionQuery, MessageSendMode, MessageType, MgetMessageQuery, Operator,
+    OutboundContent, PostBody, PostElement, ReactionType, ReadUser, Recipient, RichPost,
+    SearchMessageQuery, SendMessage, UrgentMessageReqBody, UserIdType, UserIds, V1,
 };
 use larksuite_oapi_sdk_rs::service::im::v2::{
     ChatSearchMode, ChatSearchSorter, ChatSearchType, SearchChatV2Query,
 };
-use larksuite_oapi_sdk_rs::{AccessTokenType, ApiReq, LarkClient, LarkError};
+use larksuite_oapi_sdk_rs::{
+    AccessTokenType, ApiReq, LarkClient, LarkError, ResponseFieldFailure, SubmissionState,
+};
 use serde_json::json;
 use tracing_subscriber::fmt::MakeWriter;
 
@@ -57,46 +59,81 @@ fn client_for(addr: std::net::SocketAddr) -> LarkClient {
         .unwrap()
 }
 
-#[test]
-fn non_exhaustive_message_type_wrapper_serializes_as_string() {
-    let known = CreateMessageReqBody::new(chat_recipient("oc_target")).msg_type(MessageType::TEXT);
-    let custom = CreateMessageReqBody::new(chat_recipient("oc_target"))
-        .msg_type(MessageType::new("future_type"));
-
-    assert_eq!(serde_json::to_value(known).unwrap()["msg_type"], "text");
-    assert_eq!(
-        serde_json::to_value(custom).unwrap()["msg_type"],
-        "future_type"
-    );
+fn create_text(recipient: Recipient) -> SendMessage {
+    SendMessage::new(
+        Destination::Create(recipient),
+        OutboundContent::text("hello"),
+    )
 }
 
-#[test]
-fn reply_in_thread_body_serializes() {
-    let body = ReplyMessageReqBody {
-        msg_type: Some("text".to_string()),
-        content: Some(r#"{"text":"hello"}"#.to_string()),
-        reply_in_thread: Some(true),
-        uuid: Some("uuid-1".to_string()),
+fn reply_text(id: &str) -> SendMessage {
+    SendMessage::new(
+        Destination::reply(&id.parse().unwrap()),
+        OutboundContent::text("hello"),
+    )
+}
+
+fn text_write(reply: bool, uuid: Option<&str>) -> SendMessage {
+    let message = if reply {
+        reply_text("message")
+    } else {
+        create_text(chat_recipient("oc_target"))
     };
-
-    let json = serde_json::to_value(&body).unwrap();
-    assert_eq!(json["msg_type"], "text");
-    assert_eq!(json["reply_in_thread"], true);
-    assert_eq!(json["content"], r#"{"text":"hello"}"#);
+    match uuid {
+        Some(key) => message.uuid(key),
+        None => message,
+    }
 }
 
 #[test]
-fn message_request_uuid_builders_serialize() {
-    let create = CreateMessageReqBody::new(chat_recipient("oc_target")).uuid("create-uuid");
-    let reply = ReplyMessageReqBody::default()
-        .reply_in_thread(true)
-        .uuid("reply-uuid");
+fn received_message_types_preserve_unknown_names() {
+    for name in [MessageType::TEXT, "future_type"] {
+        let kind: MessageType = serde_json::from_value(json!(name)).unwrap();
+        assert_eq!(kind.as_str(), name);
+        assert_eq!(json!(kind), name);
+    }
+}
 
-    let create_json = serde_json::to_value(create).unwrap();
-    let reply_json = serde_json::to_value(reply).unwrap();
-    assert_eq!(create_json["uuid"], "create-uuid");
-    assert_eq!(reply_json["uuid"], "reply-uuid");
-    assert_eq!(reply_json["reply_in_thread"], true);
+#[tokio::test]
+async fn reply_modes_and_deduplication_keys_match_the_actual_request() {
+    let (addr, server, requests) =
+        mock_server_with_requests(vec![success(json!({"message_id":"om_ok"}))]).await;
+    let client = client_for(addr);
+    let parent: MessageId = "om/中%".parse().unwrap();
+    for (dest, mode) in [
+        (Destination::reply(&parent), None),
+        (Destination::reply_normally(&parent), Some(false)),
+        (Destination::reply_in_thread(&parent), Some(true)),
+    ] {
+        let request = SendMessage::new(dest, OutboundContent::text("hello")).uuid("reply-uuid");
+        let receipt = client
+            .im()
+            .message
+            .send(&request, &batch_user())
+            .await
+            .unwrap();
+        assert_eq!(receipt.message_id().as_str(), "om_ok");
+        assert!(receipt.thread_id().is_none());
+        let mut expected =
+            json!({"msg_type":"text","content":r#"{"text":"hello"}"#,"uuid":"reply-uuid"});
+        if let Some(in_thread) = mode {
+            expected["reply_in_thread"] = json!(in_thread);
+        }
+        let sent = requests.lock().unwrap();
+        let wire = sent.last().unwrap();
+        check(
+            wire,
+            "POST /open-apis/im/v1/messages/om%2F%E4%B8%AD%25/reply",
+            "batch-user",
+            Some(expected),
+        );
+        assert_eq!(
+            request.encoded_len(None).unwrap(),
+            wire.split_once("\r\n\r\n").unwrap().1.len()
+        );
+    }
+    assert_eq!(requests.lock().unwrap().len(), 3);
+    server.abort();
 }
 
 #[tokio::test]
@@ -113,24 +150,11 @@ async fn im_writes_retry_after_504_only_with_a_nonblank_uuid() {
             ])
             .await;
             let client = client_for(addr);
-            let result = if reply {
-                let body = ReplyMessageReqBody {
-                    uuid: uuid.map(str::to_owned),
-                    ..Default::default()
-                };
-                client
-                    .im()
-                    .message
-                    .reply(&"message".parse().unwrap(), &body, &option)
-                    .await
-                    .map(|_| ())
-            } else {
-                let body = CreateMessageReqBody {
-                    uuid: uuid.map(str::to_owned),
-                    ..CreateMessageReqBody::new(chat_recipient("oc_target"))
-                };
-                client.im().message.create(&body, &option).await.map(|_| ())
-            };
+            let result = client
+                .im()
+                .message
+                .send(&text_write(reply, uuid), &option)
+                .await;
             let requests = requests.lock().unwrap();
             if uuid == Some(" ") {
                 assert!(matches!(
@@ -178,40 +202,50 @@ impl Forward {
         uuid: Option<&str>,
         option: &RequestOption,
     ) -> Result<(), LarkError> {
-        let receive_id = chat_recipient("oc_target");
+        self.send_to(
+            im,
+            ForwardTarget::Recipient(&chat_recipient("oc_target")),
+            uuid,
+            option,
+        )
+        .await
+    }
+
+    async fn send_to(
+        self,
+        im: &V1<'_>,
+        target: ForwardTarget<'_>,
+        uuid: Option<&str>,
+        option: &RequestOption,
+    ) -> Result<(), LarkError> {
         match self {
             Self::Message => im
                 .message
-                .forward(
-                    &"om/中%".parse().unwrap(),
-                    uuid,
-                    &ForwardMessageReqBody { receive_id },
-                    option,
-                )
+                .forward(&"om/中%".parse().unwrap(), target, uuid, option)
                 .await
                 .map(drop),
             Self::Merge => im
                 .message
                 .merge_forward(
+                    &["first".parse().unwrap(), "second".parse().unwrap()],
+                    target,
                     uuid,
-                    &MergeForwardMessageReqBody {
-                        receive_id,
-                        message_id_list: vec!["first".parse().unwrap(), "second".parse().unwrap()],
-                    },
                     option,
                 )
                 .await
                 .map(drop),
             Self::Thread => im
                 .thread
-                .forward(
-                    &"omt/中%".parse().unwrap(),
-                    uuid,
-                    &ForwardThreadReqBody { receive_id },
-                    option,
-                )
+                .forward(&"omt/中%".parse().unwrap(), target, uuid, option)
                 .await
                 .map(drop),
+        }
+    }
+
+    fn response(self) -> String {
+        match self {
+            Self::Message | Self::Thread => success(json!({"message_id":"forwarded"})),
+            Self::Merge => success(json!({"message":{"message_id":"merged"}})),
         }
     }
 
@@ -236,6 +270,130 @@ impl Forward {
 }
 
 #[tokio::test]
+async fn a_forward_can_target_a_topic_and_must_confirm_consistent_relationships() {
+    let thread: ThreadId = "omt_target".parse().unwrap();
+    let target = ForwardTarget::Thread(&thread);
+    for operation in Forward::ALL {
+        let response = |id: &str| {
+            let message = json!({"message_id": "om_sent", "thread_id": id});
+            match operation {
+                Forward::Merge => success(json!({"message": message})),
+                Forward::Thread | Forward::Message => success(message),
+            }
+        };
+        let (addr, server, requests) = mock_server_with_requests(vec![
+            response("omt_target"),
+            response("omt_elsewhere"),
+            response("  "),
+            response("om_unexpected"),
+        ])
+        .await;
+        let client = client_for(addr);
+        let im = client.im();
+        let option = batch_user();
+        operation
+            .send_to(&im, target, Some("first"), &option)
+            .await
+            .unwrap();
+        for (key, expected) in [
+            ("second", ResponseFieldFailure::Conflict),
+            ("third", ResponseFieldFailure::Invalid),
+        ] {
+            let error = operation
+                .send_to(&im, target, Some(key), &option)
+                .await
+                .unwrap_err();
+            let LarkError::InvalidResponseField { field, reason, .. } = error else {
+                panic!("unexpected failure {error:?}");
+            };
+            assert_eq!(reason, expected);
+            assert_eq!(
+                field,
+                match operation {
+                    Forward::Merge => "data.message.thread_id",
+                    Forward::Thread | Forward::Message => "data.thread_id",
+                }
+            );
+        }
+        let sent = requests.lock().unwrap();
+        assert_eq!(sent.len(), 3);
+        let mut body = operation.body();
+        body["receive_id"] = json!("omt_target");
+        for (request, key) in sent.iter().zip(["first", "second", "third"]) {
+            let route = operation.target().replace("=chat_id", "=thread_id");
+            check(
+                request,
+                &format!("{route}&uuid={key}"),
+                "batch-user",
+                Some(body.clone()),
+            );
+        }
+        server.abort();
+    }
+}
+
+#[tokio::test]
+async fn a_merged_forward_checks_the_returned_chat_and_nested_ids() {
+    for (message, expected, failure) in [
+        (
+            json!({"message_id":"om_sent","chat_id":"oc_wrong"}),
+            "data.message.chat_id",
+            ResponseFieldFailure::Conflict,
+        ),
+        (
+            json!({"message_id":"om_sent","sync_to_chat_info":{"related_message_id":true}}),
+            "data.message.sync_to_chat_info.related_message_id",
+            ResponseFieldFailure::Invalid,
+        ),
+    ] {
+        let (addr, server, requests) = mock_server_with_requests(vec![
+            success(json!({"message": message, "invalid_message_id_list": ["om_err"]})),
+            Forward::Merge.response(),
+        ])
+        .await;
+        let error = Forward::Merge
+            .send(&client_for(addr).im(), Some("once"), &batch_tenant())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, LarkError::InvalidResponseField { field, reason, .. } if field == expected && reason == failure)
+        );
+        assert_eq!(requests.lock().unwrap().len(), 1);
+        server.abort();
+    }
+}
+
+#[tokio::test]
+async fn messages_still_being_sent_remain_unconfirmed() {
+    for status in [200, 400] {
+        for reply in [true, false] {
+            let (addr, server, requests) = mock_server_with_requests(vec![
+                http_response_with_headers(
+                    status,
+                    "Content-Type: application/json\r\nX-Tt-Logid: safe-log\r\n",
+                    r#"{"code":230049,"msg":"private-pending","data":"wrong shape"}"#,
+                ),
+                success(json!({"message_id":"om_duplicate"})),
+            ])
+            .await;
+            let error = client_for(addr)
+                .im()
+                .message
+                .send(&text_write(reply, Some("pending")), &batch_tenant())
+                .await
+                .unwrap_err();
+            assert_eq!(error.submission_state(), SubmissionState::Unconfirmed);
+            assert_eq!(error.status(), Some(status));
+            assert_eq!(error.api_code(), Some(230049));
+            assert_eq!(error.log_id(), Some("safe-log"));
+            assert!(!format!("{error:?} {error}").contains("private-"));
+            assert_eq!(requests.lock().unwrap().len(), 1);
+            server.abort();
+        }
+    }
+}
+
+#[tokio::test]
 async fn forwarding_retries_only_the_same_target_with_a_nonblank_uuid() {
     for operation in Forward::ALL {
         for (option, token) in [
@@ -248,7 +406,7 @@ async fn forwarding_retries_only_the_same_target_with_a_nonblank_uuid() {
                 (Some("stable"), "&uuid=stable"),
             ] {
                 let (addr, server, requests) =
-                    mock_server_with_requests(vec![http_response(504, "{}"), success(json!({}))])
+                    mock_server_with_requests(vec![http_response(504, "{}"), operation.response()])
                         .await;
                 let result = operation.send(&client_for(addr).im(), uuid, &option).await;
                 server.abort();
@@ -348,18 +506,26 @@ async fn forwarding_without_uuid_never_refreshes_and_resends_a_rejected_write() 
 
 #[tokio::test]
 async fn user_send_mode_is_scoped_to_the_handle_and_serialized_in_all_five_bodies() {
-    let (addr, server, requests) = mock_server_with_requests(vec![success(json!({})); 15]).await;
+    let responses = (0..3)
+        .flat_map(|_| {
+            [
+                success(json!({"message_id":"created"})),
+                success(json!({"message_id":"reply"})),
+                Forward::Message.response(),
+                Forward::Merge.response(),
+                Forward::Thread.response(),
+            ]
+        })
+        .collect();
+    let (addr, server, requests) = mock_server_with_requests(responses).await;
     let client = client_for(addr);
     let option = batch_user();
-    let create = CreateMessageReqBody {
-        receive_id: chat_recipient("oc_target"),
-        msg_type: Some("text".into()),
-        content: Some(r#"{"text":"hello"}"#.into()),
-        uuid: Some("create-id".into()),
-    };
-    let reply = ReplyMessageReqBody::default()
-        .reply_in_thread(false)
-        .uuid("reply-id");
+    let create = create_text(chat_recipient("oc_target")).uuid("create-id");
+    let reply = SendMessage::new(
+        Destination::reply_normally(&"om/中%".parse().unwrap()),
+        OutboundContent::text("hello"),
+    )
+    .uuid("reply-id");
     for mode in [
         Some(MessageSendMode::Delegated),
         Some(MessageSendMode::Proactive),
@@ -369,11 +535,8 @@ async fn user_send_mode_is_scoped_to_the_handle_and_serialized_in_all_five_bodie
             Some(mode) => client.im().with_send_mode(mode),
             None => client.im(),
         };
-        im.message.create(&create, &option).await.unwrap();
-        im.message
-            .reply(&"om/中%".parse().unwrap(), &reply, &option)
-            .await
-            .unwrap();
+        im.message.send(&create, &option).await.unwrap();
+        im.message.send(&reply, &option).await.unwrap();
         for operation in Forward::ALL {
             operation.send(&im, Some("stable"), &option).await.unwrap();
         }
@@ -403,7 +566,7 @@ async fn user_send_mode_is_scoped_to_the_handle_and_serialized_in_all_five_bodie
         verify(
             &group[1],
             "POST /open-apis/im/v1/messages/om%2F%E4%B8%AD%25/reply",
-            json!({"reply_in_thread":false, "uuid":"reply-id"}),
+            json!({"reply_in_thread":false, "uuid":"reply-id","msg_type":"text","content":r#"{"text":"hello"}"#}),
         );
         for (request, op) in group[2..].iter().zip(Forward::ALL) {
             verify(request, &format!("{}&uuid=stable", op.target()), op.body());
@@ -451,21 +614,12 @@ async fn user_send_mode_requires_user_json_before_io() {
         let im = sdk.im().with_send_mode(MessageSendMode::Delegated);
         assert!(matches!(
             im.message
-                .create(
-                    &CreateMessageReqBody::new(chat_recipient("oc_target")),
-                    &option
-                )
+                .send(&create_text(chat_recipient("oc_target")), &option)
                 .await,
             Err(LarkError::IllegalParam(_))
         ));
         assert!(matches!(
-            im.message
-                .reply(
-                    &"om".parse().unwrap(),
-                    &ReplyMessageReqBody::default(),
-                    &option
-                )
-                .await,
+            im.message.send(&reply_text("om"), &option).await,
             Err(LarkError::IllegalParam(_))
         ));
         for op in Forward::ALL {
@@ -498,9 +652,9 @@ async fn im_write_ids_must_be_valid_path_segments_before_io() {
             invalid.parse::<ChatId>(),
             Err(LarkError::IllegalParam(_))
         ));
-        let message = CreateMessageReqBody::new(Recipient::Email(invalid.to_owned()));
+        let message = create_text(Recipient::Email(invalid.to_owned()));
         assert!(matches!(
-            im.message.create(&message, &option).await,
+            im.message.send(&message, &option).await,
             Err(LarkError::IllegalParam(_))
         ));
     }
@@ -602,18 +756,12 @@ async fn message_writes_reject_download_mode_and_preserve_platform_errors() {
         file_download: true,
         ..batch_user()
     };
-    let body = ReplyMessageReqBody::default();
+    let body = reply_text("message");
     let im = client.im();
-    let result = im
-        .message
-        .reply(&"message".parse().unwrap(), &body, &invalid)
-        .await;
+    let result = im.message.send(&body, &invalid).await;
     assert!(matches!(result, Err(LarkError::IllegalParam(_))));
     assert!(requests.lock().unwrap().is_empty());
-    let result = im
-        .message
-        .reply(&"message".parse().unwrap(), &body, &batch_user())
-        .await;
+    let result = im.message.send(&body, &batch_user()).await;
     assert!(matches!(result, Err(LarkError::Api(error)) if error.code == 230001));
     assert_eq!(requests.lock().unwrap().len(), 1);
 }
@@ -629,22 +777,10 @@ async fn creates_and_replies_reject_redirects_with_or_without_a_key() {
             .await;
             let client = client_for(addr);
             let im = client.im();
-            let result = if reply {
-                let body = ReplyMessageReqBody {
-                    uuid: uuid.map(str::to_owned),
-                    ..Default::default()
-                };
-                im.message
-                    .reply(&"om".parse().unwrap(), &body, &batch_user())
-                    .await
-                    .map(|_| ())
-            } else {
-                let body = CreateMessageReqBody {
-                    uuid: uuid.map(str::to_owned),
-                    ..CreateMessageReqBody::new(chat_recipient("oc_target"))
-                };
-                im.message.create(&body, &batch_user()).await.map(|_| ())
-            };
+            let result = im
+                .message
+                .send(&text_write(reply, uuid), &batch_user())
+                .await;
             assert_eq!(result.unwrap_err().status(), Some(307));
             assert_eq!(requests.lock().unwrap().len(), 1);
             handle.abort();
@@ -659,51 +795,40 @@ fn card_document_must_validate_before_an_outbound_transport_can_use_it() {
     assert_eq!(error, V2ValidationError::V2RequiresSharedCard);
 }
 
-#[test]
-fn card_can_be_sent_as_reply_and_patched_later() {
-    let card = v1_document("Working", "Preparing answer");
-
-    let reply = ReplyMessageReqBody::interactive_card(&card)
-        .unwrap()
-        .reply_in_thread(true);
-    let reply_json = serde_json::to_value(&reply).unwrap();
-    assert_eq!(reply_json["msg_type"], "interactive");
-    assert_eq!(reply_json["reply_in_thread"], true);
-
-    let reply_content: serde_json::Value =
-        serde_json::from_str(reply_json["content"].as_str().unwrap()).unwrap();
-    assert_eq!(reply_content["header"]["title"]["content"], "Working");
-
-    let updated = v1_document("Done", "Final answer");
-    let patch = PatchMessageReqBody::interactive_card(&updated).unwrap();
-    let patch_json = serde_json::to_value(&patch).unwrap();
-    let patch_content: serde_json::Value =
-        serde_json::from_str(patch_json["content"].as_str().unwrap()).unwrap();
-    assert_eq!(patch_content["header"]["title"]["content"], "Done");
-}
-
-#[test]
-fn interactive_message_update_requires_shared_card_patch() {
-    let card = v1_document("Live", "Initial");
-    let create = CreateMessageReqBody::interactive_card(chat_recipient("oc_group"), &card).unwrap();
-    let create_json = serde_json::to_value(&create).unwrap();
-    assert_eq!(create_json["receive_id"], "oc_group");
-    assert_eq!(create_json["msg_type"], "interactive");
-
-    let patch = PatchMessageReqBody::interactive_card(&card).unwrap();
-    assert_eq!(json!(patch), json!({"content": create.content}));
+#[tokio::test]
+async fn only_shared_cards_can_be_patched() {
+    let (addr, server, requests) =
+        mock_server_with_requests(vec![success(json!({"message_id":"sent"}))]).await;
+    let client = client_for(addr);
     for update_multi in [None, Some(false)] {
         let mut draft = Card::new();
         draft.config = update_multi.map(|shared| Config::new().update_multi(shared));
         let document = CardDocument::new(draft).unwrap();
-        assert!(
-            CreateMessageReqBody::interactive_card(chat_recipient("oc_group"), &document).is_ok()
+        let request = SendMessage::new(
+            Destination::Create(chat_recipient("oc_group")),
+            OutboundContent::card(&document).unwrap(),
         );
+        let receipt = client
+            .im()
+            .message
+            .send(&request, &batch_tenant())
+            .await
+            .unwrap();
         assert!(matches!(
-            PatchMessageReqBody::interactive_card(&document),
+            client.im().message.patch(receipt.message_id(),&document,&batch_tenant()).await,
             Err(LarkError::IllegalParam(reason)) if reason.field == "config.update_multi"
         ));
     }
+    let sent = requests.lock().unwrap();
+    assert_eq!(sent.len(), 2);
+    for request in sent.iter() {
+        assert!(request.starts_with("POST /open-apis/im/v1/messages?receive_id_type=chat_id "));
+        let body: serde_json::Value =
+            serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(body["receive_id"], "oc_group");
+        assert_eq!(body["msg_type"], "interactive");
+    }
+    server.abort();
 }
 
 #[test]
@@ -715,10 +840,9 @@ fn card_json_v2_document_can_use_the_same_im_transport_seam() {
     )
     .expect("test Card JSON 2.0 document must be valid");
 
-    let create =
-        CreateMessageReqBody::interactive_card(chat_recipient("oc_group"), &document).unwrap();
+    let _content = OutboundContent::card(&document).unwrap();
     let content: serde_json::Value =
-        serde_json::from_str(create.content.as_deref().expect("card content")).unwrap();
+        serde_json::from_str(&document.encoded_content().unwrap()).unwrap();
     assert_eq!(content["schema"], "2.0");
     assert_eq!(content["body"]["elements"][0]["tag"], "markdown");
 }
@@ -735,31 +859,45 @@ async fn reply_card_then_patch_uses_typed_im_methods() {
 
     let client = client_for(addr);
     let card = v1_document("Working", "Preparing answer");
-    let body = ReplyMessageReqBody::interactive_card(&card)
-        .unwrap()
-        .reply_in_thread(true);
-
+    let body = SendMessage::new(
+        Destination::reply_in_thread(&"om_root".parse().unwrap()),
+        OutboundContent::card(&card).unwrap(),
+    );
     let sent = client
         .im()
         .message
-        .reply(&"om_root".parse().unwrap(), &body, &batch_tenant())
+        .send(&body, &batch_tenant())
         .await
         .unwrap();
-    assert_eq!(
-        sent.data.unwrap().message_id.valid().map(|id| id.as_str()),
-        Some("om_live")
-    );
-
+    assert_eq!(sent.message_id().as_str(), "om_live");
     let final_card = v1_document("Done", "Final answer");
-    let patch = PatchMessageReqBody::interactive_card(&final_card).unwrap();
     let patched = client
         .im()
         .message
-        .patch(&"om_live".parse().unwrap(), &patch, &batch_tenant())
+        .patch(sent.message_id(), &final_card, &batch_tenant())
         .await
         .unwrap();
     assert!(patched.success());
 
+    {
+        let sent = requests.lock().unwrap();
+        check(
+            &sent[0],
+            "POST /open-apis/im/v1/messages/om_root/reply",
+            "batch-tenant",
+            Some(json!({
+                "msg_type":"interactive", "reply_in_thread":true, "content":card.encoded_content().unwrap()
+            })),
+        );
+        check(
+            &sent[1],
+            "PATCH /open-apis/im/v1/messages/om_live",
+            "batch-tenant",
+            Some(json!({
+                "content":final_card.patch_content().unwrap()
+            })),
+        );
+    }
     let request_dump = requests.lock().unwrap().join("\n---\n");
     assert!(request_dump.contains("POST /open-apis/im/v1/messages/om_root/reply"));
     assert!(request_dump.contains("PATCH /open-apis/im/v1/messages/om_live"));
@@ -1833,20 +1971,14 @@ async fn im_downloads_and_message_changes_use_the_selected_identity() {
             http_response(200, "file"),
             http_response(200, "image"),
             success(json!({})),
-            success(json!({})),
+            Forward::Merge.response(),
         ]);
     }
     let (addr, server, requests) = mock_server_with_requests(replies).await;
     let client = client_for(addr);
     let im = client.im();
-    let edit = UpdateMessageReqBody {
-        msg_type: Some("text".into()),
-        content: Some(r#"{"text":"edited"}"#.into()),
-    };
-    let forward = MergeForwardMessageReqBody {
-        receive_id: chat_recipient("oc_chat"),
-        message_id_list: vec!["first".parse().unwrap(), "second".parse().unwrap()],
-    };
+    let edit = EditableContent::Text("edited".into());
+    let forward = ["first".parse().unwrap(), "second".parse().unwrap()];
     for option in [batch_user(), batch_tenant()] {
         for invalid in ["", ".", ".."] {
             assert!(matches!(
@@ -1877,7 +2009,12 @@ async fn im_downloads_and_message_changes_use_the_selected_identity() {
             .await
             .unwrap();
         im.message
-            .merge_forward(Some("id"), &forward, &option)
+            .merge_forward(
+                &forward,
+                ForwardTarget::Recipient(&chat_recipient("oc_chat")),
+                Some("id"),
+                &option,
+            )
             .await
             .unwrap();
     }
@@ -1906,13 +2043,13 @@ async fn im_downloads_and_message_changes_use_the_selected_identity() {
             &group[2],
             "PUT /open-apis/im/v1/messages/om%2Fid%25",
             token,
-            Some(json!(edit)),
+            Some(json!({"msg_type":"text","content":r#"{"text":"edited"}"#})),
         );
         check(
             &group[3],
             "POST /open-apis/im/v1/messages/merge_forward?receive_id_type=chat_id&uuid=id",
             token,
-            Some(json!(forward)),
+            Some(json!({"receive_id":"oc_chat","message_id_list":["first","second"]})),
         );
     }
 }
@@ -2036,11 +2173,11 @@ async fn delivery_reuses_the_resolved_target_and_refuses_a_lost_forwarding_key()
         }))
         .build()
         .unwrap();
-    let body = ReplyMessageReqBody::default().uuid("stable");
+    let body = reply_text("om_private").uuid("stable");
     client
         .im()
         .message
-        .reply(&"om_private".parse().unwrap(), &body, &batch_user())
+        .send(&body, &batch_user())
         .await
         .unwrap();
     assert_eq!(attempts.load(Ordering::Relaxed), 1);
@@ -2059,7 +2196,7 @@ async fn delivery_reuses_the_resolved_target_and_refuses_a_lost_forwarding_key()
             request,
             "POST /route/0",
             "batch-user",
-            Some(json!({"uuid":"stable"})),
+            Some(json!({"uuid":"stable","msg_type":"text","content":r#"{"text":"hello"}"#})),
         );
     }
 }
@@ -2073,10 +2210,10 @@ async fn message_options_and_idempotency_keys_fail_before_fetching_a_token() {
         .unwrap();
     let im = client.im();
     for key in [" ", "a\nb", &"x".repeat(51)] {
-        let body = ReplyMessageReqBody::default().uuid(key);
+        let body = reply_text("id").uuid(key);
         assert!(
             im.message
-                .reply(&"id".parse().unwrap(), &body, &RequestOption::default())
+                .send(&body, &RequestOption::default())
                 .await
                 .is_err()
         );
@@ -2110,13 +2247,8 @@ async fn message_options_and_idempotency_keys_fail_before_fetching_a_token() {
             ..Default::default()
         },
     ] {
-        let body = ReplyMessageReqBody::default().uuid("key");
-        assert!(
-            im.message
-                .reply(&"id".parse().unwrap(), &body, &option)
-                .await
-                .is_err()
-        );
+        let body = reply_text("id").uuid("key");
+        assert!(im.message.send(&body, &option).await.is_err());
         let req = ApiReq::new(http::Method::POST, "/open-apis/cardkit/v1/cards");
         assert!(
             client
@@ -2317,19 +2449,11 @@ async fn event_ids_flow_directly_into_lookup_reply_attachment_and_reactions() {
         .unwrap();
     let original = items[0].identifiers().unwrap();
     assert_eq!(ids.message_id(), original.message_id());
-    let body = ReplyMessageReqBody {
-        msg_type: Some("text".into()),
-        content: Some(r#"{"text":"received"}"#.into()),
-        ..Default::default()
-    };
-    let receipt = im
-        .message
-        .reply(original.message_id(), &body, &option)
-        .await
-        .unwrap()
-        .data
-        .unwrap();
-    let reply = receipt.identifiers().unwrap();
+    let body = SendMessage::new(
+        Destination::reply(original.message_id()),
+        OutboundContent::text("received"),
+    );
+    let reply = im.message.send(&body, &option).await.unwrap();
     assert_eq!(reply.parent_id(), Some(ids.message_id()));
     assert!(reply.thread_id().is_none());
 
@@ -2346,20 +2470,15 @@ async fn event_ids_flow_directly_into_lookup_reply_attachment_and_reactions() {
         .await
         .unwrap();
     assert_eq!(resource.data, b"image bytes");
-    let reaction = CreateMessageReactionReqBody::default();
+    let reaction = ReactionType::new("THUMBSUP").unwrap();
     let created = im
         .message_reaction
         .create(reply.message_id(), &reaction, &option)
         .await
-        .unwrap()
-        .data
         .unwrap();
+    assert_eq!(created.message_id(), reply.message_id());
     im.message_reaction
-        .delete(
-            reply.message_id(),
-            created.reaction_id.require().unwrap(),
-            &option,
-        )
+        .delete(created.message_id(), created.reaction_id(), &option)
         .await
         .unwrap();
 
@@ -2372,7 +2491,7 @@ async fn event_ids_flow_directly_into_lookup_reply_attachment_and_reactions() {
         &sent[1],
         &format!("POST {prefix}/reply"),
         "batch-user",
-        Some(json!(body)),
+        Some(json!({"msg_type":"text","content":r#"{"text":"received"}"#})),
     );
     check(
         &sent[2],
@@ -2384,7 +2503,7 @@ async fn event_ids_flow_directly_into_lookup_reply_attachment_and_reactions() {
         &sent[3],
         "POST /open-apis/im/v1/messages/om_reply/reactions",
         "batch-user",
-        Some(json!(reaction)),
+        Some(json!({"reaction_type":{"emoji_type":"THUMBSUP"}})),
     );
     check(
         &sent[4],
@@ -2469,14 +2588,14 @@ async fn explicit_recipient_variants_choose_the_wire_namespace_without_guessing(
         (Recipient::Email("user@example.org".into()), "email"),
     ] {
         let address = recipient.as_str().to_owned();
-        let body = CreateMessageReqBody::new(recipient);
-        im.message.create(&body, &batch_user()).await.unwrap();
+        let body = create_text(recipient);
+        im.message.send(&body, &batch_user()).await.unwrap();
         let sent = requests.lock().unwrap();
         check(
             sent.last().unwrap(),
             &format!("POST /open-apis/im/v1/messages?receive_id_type={kind}"),
             "batch-user",
-            Some(json!({"receive_id":address})),
+            Some(json!({"receive_id":address,"msg_type":"text","content":r#"{"text":"hello"}"#})),
         );
     }
     server.abort();
@@ -2591,11 +2710,8 @@ mod media {
     use std::io::{Seek, SeekFrom};
 
     #[cfg(feature = "messaging")]
-    use larksuite_oapi_sdk_rs::channel::SendInput;
-    #[cfg(feature = "messaging")]
-    use larksuite_oapi_sdk_rs::service::im::Recipient;
     use larksuite_oapi_sdk_rs::service::im::{
-        Attachment, MediaDuration, MediaUpload, UploadFileType, UploadSource,
+        Destination, OutboundContent, Recipient, SendMessage,
     };
     use larksuite_oapi_sdk_rs::{LarkError, ParameterKind, RequestOption, SubmissionState};
     use serde_json::json;
@@ -2605,6 +2721,9 @@ mod media {
     use super::{batch_tenant, batch_user, client_for};
     use crate::common::{
         http_response_with_headers, mock_server_with_requests, read_request_parts, success,
+    };
+    use larksuite_oapi_sdk_rs::service::im::{
+        Attachment, MediaDuration, MediaUpload, UploadFileType, UploadSource,
     };
 
     fn part(boundary: &str, key: &str, value: &str) -> String {
@@ -3025,24 +3144,17 @@ mod media {
                 .unwrap();
             let option = batch_tenant();
             let attachment = client.im().upload(upload, &option).await.unwrap();
-            let mut input = SendInput {
-                uuid: Some("same-retry".to_owned()),
-                recipient: Some(Recipient::Chat("oc_destination".parse().unwrap())),
-                ..Default::default()
-            };
-            match &attachment {
-                Attachment::Image(key) => input.image_key = Some(key.clone()),
-                Attachment::File { file_key, .. } => input.file_key = Some(file_key.clone()),
-                Attachment::Audio { file_key, .. } => input.audio_key = Some(file_key.clone()),
-                Attachment::Video { file_key, .. } => input.video_key = Some(file_key.clone()),
-                other => panic!("unexpected attachment: {other:?}"),
-            }
+            let input = SendMessage::new(
+                Destination::Create(Recipient::Chat("oc_destination".parse().unwrap())),
+                OutboundContent::attachment(&attachment),
+            )
+            .uuid("same-retry");
             let messaging = client.channel_messaging();
             let error = messaging.send(&input, &option).await.unwrap_err();
             assert_eq!(error.submission_state(), SubmissionState::Unconfirmed);
             assert_eq!(sent.lock().unwrap().len(), 2);
             let response = messaging.send(&input, &option).await.unwrap();
-            assert_eq!(response.message_id.as_str(), "om_accepted");
+            assert_eq!(response.message_id().as_str(), "om_accepted");
             let sent = sent.lock().unwrap();
             assert_eq!(sent.len(), 3);
             for request in &sent[1..] {
@@ -3064,4 +3176,495 @@ mod media {
             server.abort();
         }
     }
+}
+
+#[tokio::test]
+async fn a_success_without_a_usable_receipt_is_not_resubmitted() {
+    let expected_chat = "oc_chat".parse().unwrap();
+    let expected_root = "om_root".parse().unwrap();
+    let message = reply_text("om_parent")
+        .uuid("write-once")
+        .expect_chat(&expected_chat)
+        .expect_root(&expected_root);
+    let invalid = Some(ResponseFieldFailure::Invalid);
+    let conflict = Some(ResponseFieldFailure::Conflict);
+    for (response, field, reason) in [
+        (json!({"code":0}), "data", None),
+        (json!({"code":0,"data":null}), "data", None),
+        (json!({"code":0,"data":{}}), "data.message_id", None),
+        (
+            json!({"code":0,"data":{"message_id":""}}),
+            "data.message_id",
+            invalid,
+        ),
+        (
+            json!({"code":0,"data":{"message_id":" "}}),
+            "data.message_id",
+            invalid,
+        ),
+        (
+            json!({"code":0,"data":{"message_id":37}}),
+            "data.message_id",
+            invalid,
+        ),
+        (
+            json!({"code":0,"data":{"message_id":"om_ok"}}),
+            "data.chat_id",
+            None,
+        ),
+        (
+            json!({"code":0,"data":{"message_id":"om_ok","chat_id":"private-other"}}),
+            "data.chat_id",
+            conflict,
+        ),
+        (
+            json!({"code":0,"data":{"message_id":"om_ok","chat_id":"oc_chat","parent_id":"om_root"}}),
+            "data.root_id",
+            None,
+        ),
+        (
+            json!({"code":0,"data":{"message_id":"om_ok","chat_id":"oc_chat","root_id":"private-other"}}),
+            "data.root_id",
+            conflict,
+        ),
+    ] {
+        let (addr, server, requests) = mock_server_with_requests(vec![
+            http_response_with_headers(
+                200,
+                "Content-Type: application/json\r\nX-Tt-Logid: safe-log\r\n",
+                &response.to_string(),
+            ),
+            success(json!({"message_id":"wrong","chat_id":"oc_chat","root_id":"om_root"})),
+        ])
+        .await;
+        let error = client_for(addr)
+            .im()
+            .message
+            .send(&message, &batch_tenant())
+            .await
+            .unwrap_err();
+        assert_eq!(error.submission_state(), SubmissionState::InvalidReceipt);
+        assert_eq!(error.status(), Some(200));
+        assert_eq!(error.log_id(), Some("safe-log"));
+        assert!(!format!("{error:?} {error}").contains("private-"));
+        let observed = match error {
+            LarkError::MissingResponseField { field, .. } => (field, None),
+            LarkError::InvalidResponseField { field, reason, .. } => (field, Some(reason)),
+            error => panic!("unexpected failure {error:?}"),
+        };
+        assert_eq!(observed, (field, reason));
+        assert_eq!(requests.lock().unwrap().len(), 1);
+        server.abort();
+    }
+}
+
+#[tokio::test]
+async fn receipts_keep_independent_relationships_without_guessing_the_topic() {
+    let (addr,server,requests) = mock_server_with_requests(vec![
+        http_response_with_headers(200,"Content-Type: application/json\r\nX-Request-Id: safe-id\r\n",
+            r#"{"code":0,"data":{"message_id":"om_sent","chat_id":"oc_group","thread_id":"omt_topic",
+                "parent_id":"om_root","root_id":"om_root","upper_message_id":"om_upper","create_time":"123",
+                "sync_to_chat_info":{"thread_id":"omt_sync","related_message_id":"om_link"},
+                "body":{"content":"private-body"}}}"#),
+        success(json!({"message_id":"om_second","parent_id":"om_parent","root_id":"","thread_id":""})),
+        success(json!({"message_id":"om_third","thread_id":"   "})),
+        success(json!({"message_id":"om_fourth","chat_id":"oc_other"})),
+        http_response(200,r#"{"code":230020,"msg":"private-rejected","data":"wrong shape"}"#),
+    ]).await;
+    let client = client_for(addr);
+    let im = client.im();
+    let parent = "om_parent".parse().unwrap();
+    let destination = Destination::reply_in_thread(&parent);
+    let stored = serde_json::to_string(&destination).unwrap();
+    let restored: Destination = serde_json::from_str(&stored).unwrap();
+    assert_eq!(destination, restored);
+    let message = SendMessage::new(restored, OutboundContent::text("private-text"));
+    let option = batch_tenant();
+    let sent = im.message.send(&message, &option).await.unwrap();
+    assert_eq!(sent.message_id().as_str(), "om_sent");
+    assert_eq!(sent.chat_id().unwrap().as_str(), "oc_group");
+    assert_eq!(sent.root_id().unwrap().as_str(), "om_root");
+    assert_eq!(sent.parent_id().unwrap().as_str(), "om_root");
+    assert_eq!(sent.thread_id().unwrap().as_str(), "omt_topic");
+    assert_eq!(sent.upper_message_id().unwrap().as_str(), "om_upper");
+    let link = sent.sync_to_chat_info().unwrap();
+    assert_eq!(link.thread_id.require().unwrap().as_str(), "omt_sync");
+    assert_eq!(
+        link.related_message_id.require().unwrap().as_str(),
+        "om_link"
+    );
+    assert_eq!(sent.data().create_time.as_deref(), Some("123"));
+    assert_eq!(sent.api_resp().request_id(), Some("safe-id"));
+    assert!(String::from_utf8_lossy(&sent.api_resp().raw_body).contains("private-body"));
+    assert!(!format!("{message:?} {sent:?} {:?}", sent.data()).contains("private-"));
+    let next = im.message.send(&message, &option).await.unwrap();
+    assert_eq!(next.parent_id(), Some(&parent));
+    assert!(next.root_id().is_none() && next.thread_id().is_none() && next.chat_id().is_none());
+    assert!(matches!(
+        im.message.send(&message, &option).await,
+        Err(LarkError::InvalidResponseField {
+            field: "data.thread_id",
+            reason: ResponseFieldFailure::Invalid,
+            ..
+        })
+    ));
+    let create = create_text(chat_recipient("oc_group"));
+    assert!(matches!(
+        im.message.send(&create, &option).await,
+        Err(LarkError::InvalidResponseField {
+            field: "data.chat_id",
+            reason: ResponseFieldFailure::Conflict,
+            ..
+        })
+    ));
+    let error = im.message.send(&message, &option).await.unwrap_err();
+    assert_eq!(error.api_code(), Some(230020));
+    assert_eq!(
+        error.submission_state(),
+        larksuite_oapi_sdk_rs::SubmissionState::Rejected
+    );
+    assert_eq!(requests.lock().unwrap().len(), 5);
+    server.abort();
+}
+
+#[tokio::test]
+async fn outbound_content_selects_only_its_own_wire_fields() {
+    let (addr, server, requests) =
+        mock_server_with_requests(vec![success(json!({"message_id":"om_ok"}))]).await;
+    let client = client_for(addr);
+    let destination = Destination::Create(chat_recipient("oc_chat"));
+    let person = MentionTarget::Person(PersonId::OpenId("ou_1".parse().unwrap()));
+    let post = RichPost::new(
+        "en_us",
+        PostBody::new("Progress")
+            .paragraph([
+                PostElement::Mention {
+                    user_id: person.clone(),
+                },
+                PostElement::Text {
+                    text: "hello".into(),
+                },
+                PostElement::Link {
+                    text: "example".into(),
+                    href: "https://example.com".into(),
+                },
+            ])
+            .markdown("**done**")
+            .paragraph([PostElement::Image {
+                image_key: "img_1".parse().unwrap(),
+            }])
+            .paragraph([PostElement::Video {
+                file_key: "file_1".parse().unwrap(),
+                image_key: None,
+            }])
+            .paragraph([PostElement::Emotion {
+                emoji_type: "SMILE".into(),
+            }])
+            .paragraph([PostElement::CodeBlock {
+                text: "1+2".into(),
+                language: Some("RUST".into()),
+            }])
+            .paragraph([PostElement::Divider]),
+    )
+    .translation("zh_cn", PostBody::new("进度").markdown("完成"));
+    let cases = [
+        (
+            OutboundContent::text_with_mentions(
+                "hello",
+                [(&person, r#"A"</at>&"#), (&MentionTarget::Everyone, "all")],
+            )
+            .unwrap(),
+            "text",
+            json!({"text":r#"<at user_id="ou_1">A&quot;&lt;/at&gt;&amp;</at> <at user_id="all">all</at> hello"#}),
+        ),
+        (
+            OutboundContent::post(post),
+            "post",
+            json!({
+                "en_us":{"title":"Progress","content":[
+                    [{"tag":"at","user_id":"ou_1"},{"tag":"text","text":"hello"},{"tag":"a","text":"example","href":"https://example.com"}],
+                    [{"tag":"md","text":"**done**"}],[{"tag":"img","image_key":"img_1"}],[{"tag":"media","file_key":"file_1"}],
+                    [{"tag":"emotion","emoji_type":"SMILE"}],[{"tag":"code_block","text":"1+2","language":"RUST"}],[{"tag":"hr"}]
+                ]},
+                "zh_cn":{"title":"进度","content":[[{"tag":"md","text":"完成"}]]}
+            }),
+        ),
+        (
+            OutboundContent::attachment(&Attachment::Image("img_1".parse().unwrap())),
+            "image",
+            json!({"image_key":"img_1"}),
+        ),
+        (
+            OutboundContent::attachment(&Attachment::File {
+                file_key: "file_1".parse().unwrap(),
+                file_name: Some("private-name".into()),
+            }),
+            "file",
+            json!({"file_key":"file_1"}),
+        ),
+        (
+            OutboundContent::attachment(&Attachment::Audio {
+                file_key: "audio_1".parse().unwrap(),
+                duration_ms: Some(200),
+            }),
+            "audio",
+            json!({"file_key":"audio_1"}),
+        ),
+        (
+            OutboundContent::attachment(&Attachment::Video {
+                file_key: "video_1".parse().unwrap(),
+                duration_ms: Some(400),
+                file_name: None,
+                cover_image_key: Some("img_1".parse().unwrap()),
+            }),
+            "media",
+            json!({"file_key":"video_1","image_key":"img_1"}),
+        ),
+        (
+            OutboundContent::attachment(&Attachment::Sticker("sticker_1".parse().unwrap())),
+            "sticker",
+            json!({"file_key":"sticker_1"}),
+        ),
+        (
+            OutboundContent::share_chat("oc_share".parse().unwrap()),
+            "share_chat",
+            json!({"chat_id":"oc_share"}),
+        ),
+        (
+            OutboundContent::share_user("ou_share".parse().unwrap()),
+            "share_user",
+            json!({"user_id":"ou_share"}),
+        ),
+    ];
+    for (idx, (content, kind, expected)) in cases.into_iter().enumerate() {
+        let message = SendMessage::new(destination.clone(), content);
+        client
+            .im()
+            .message
+            .send(&message, &batch_tenant())
+            .await
+            .unwrap();
+        let sent = requests.lock().unwrap();
+        assert_eq!(sent.len(), idx + 1);
+        assert!(sent[idx].starts_with("POST /open-apis/im/v1/messages?receive_id_type=chat_id "));
+        let body = sent[idx].split_once("\r\n\r\n").unwrap().1;
+        assert_eq!(body.len(), message.encoded_len(None).unwrap());
+        let value: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(value["msg_type"], kind);
+        assert_eq!(value["receive_id"], "oc_chat");
+        assert_eq!(value.as_object().unwrap().len(), 3);
+        let nested: serde_json::Value =
+            serde_json::from_str(value["content"].as_str().unwrap()).unwrap();
+        assert_eq!(nested, expected);
+    }
+    server.abort();
+}
+
+#[tokio::test]
+async fn encoded_json_limits_include_metadata_unicode_and_both_levels_of_escaping() {
+    let (addr, server, requests) =
+        mock_server_with_requests(vec![success(json!({"message_id":"om_ok"}))]).await;
+    let client = client_for(addr);
+    let mode = MessageSendMode::Proactive;
+    let im = client.im().with_send_mode(mode);
+    for (limit, post) in [(30 * 1024, true), (150 * 1024, false)] {
+        let build = |text: String| {
+            SendMessage::new(
+                Destination::Create(chat_recipient("oc_中")),
+                if post {
+                    OutboundContent::markdown(text)
+                } else {
+                    OutboundContent::text(text)
+                },
+            )
+            .uuid("key 🦀")
+        };
+        let mut text = "中🦀\r\n\"\\\t".repeat(256);
+        let used = build(text.clone()).encoded_len(Some(mode)).unwrap();
+        text.push_str(&"x".repeat(limit - used));
+        let exact = build(text.clone());
+        assert_eq!(exact.encoded_len(Some(mode)).unwrap(), limit);
+        im.message.send(&exact, &batch_user()).await.unwrap();
+        let wire = requests.lock().unwrap().last().unwrap().clone();
+        assert_eq!(wire.split_once("\r\n\r\n").unwrap().1.len(), limit);
+        text.push('!');
+        let error = im
+            .message
+            .send(&build(text), &batch_user())
+            .await
+            .unwrap_err();
+        assert_eq!(error.submission_state(), SubmissionState::NotSubmitted);
+    }
+    assert_eq!(requests.lock().unwrap().len(), 2);
+    server.abort();
+}
+
+#[cfg(feature = "messaging")]
+#[tokio::test]
+async fn a_long_text_is_one_complete_message_even_through_channel_messaging() {
+    let (addr, server, requests) =
+        mock_server_with_requests(vec![success(json!({"message_id":"om_ok"}))]).await;
+    let client = client_for(addr);
+    let text = "中".repeat(7000);
+    let request = SendMessage::new(
+        Destination::Create(chat_recipient("oc_chat")),
+        OutboundContent::text(&text),
+    )
+    .uuid("only-once");
+    client
+        .channel_messaging()
+        .send(&request, &batch_tenant())
+        .await
+        .unwrap();
+    let sent = requests.lock().unwrap();
+    assert_eq!(sent.len(), 1);
+    check(
+        &sent[0],
+        "POST /open-apis/im/v1/messages?receive_id_type=chat_id",
+        "batch-tenant",
+        Some(
+            json!({"receive_id":"oc_chat","msg_type":"text","uuid":"only-once",
+            "content":json!({"text":text}).to_string()}),
+        ),
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn invalid_delivery_combinations_stop_before_credentials() {
+    let (addr, server, requests) = mock_server_with_requests(vec![success(json!({}))]).await;
+    let client = LarkClient::builder("app", "secret")
+        .base_url(format!("http://{addr}"))
+        .build()
+        .unwrap();
+    let im = client.im();
+    let dest = Destination::Create(chat_recipient("oc_chat"));
+    let option = RequestOption::default();
+    let person = MentionTarget::Person(PersonId::UserId("all".parse().unwrap()));
+    assert!(OutboundContent::text_with_mentions("message", [(&person, "someone")]).is_err());
+    assert!(ReactionType::new("   ").is_err());
+    for body in [
+        PostBody::new("empty"),
+        PostBody::new("").paragraph([]),
+        PostBody::new("").paragraph([PostElement::Mention { user_id: person }]),
+        PostBody::new("").paragraph([
+            PostElement::Markdown { text: "md".into() },
+            PostElement::Divider,
+        ]),
+        PostBody::new("").paragraph([
+            PostElement::Image {
+                image_key: "image".parse().unwrap(),
+            },
+            PostElement::Divider,
+        ]),
+        PostBody::new("").paragraph([PostElement::Link {
+            text: "x".into(),
+            href: "".into(),
+        }]),
+    ] {
+        let message = SendMessage::new(
+            dest.clone(),
+            OutboundContent::post(RichPost::new("en_us", body)),
+        );
+        assert!(matches!(
+            im.message.send(&message, &option).await,
+            Err(LarkError::IllegalParam(_))
+        ));
+    }
+    let request = create_text(chat_recipient("oc_chat")).expect_chat(&"oc_other".parse().unwrap());
+    assert!(matches!(
+        im.message.send(&request, &option).await,
+        Err(LarkError::IllegalParam(_))
+    ));
+    for ids in [vec![], vec!["om_ok".parse().unwrap(); 101]] {
+        assert!(matches!(
+            im.message
+                .merge_forward(
+                    &ids,
+                    ForwardTarget::Recipient(&chat_recipient("oc_chat")),
+                    None,
+                    &option
+                )
+                .await,
+            Err(LarkError::IllegalParam(_))
+        ));
+    }
+    server.abort();
+    assert!(requests.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn edits_accept_empty_success_and_merged_forwards_preserve_invalid_items() {
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        http_response(204, ""),
+        http_response(204, ""),
+        http_response(204, ""),
+        success(
+            json!({"message":{"message_id":"om_forward"},"invalid_message_id_list":["om_gone"]}),
+        ),
+        success(json!({"invalid_message_id_list":["om_one","om_gone"]})),
+        success(json!({})),
+        success(json!({"reaction_id":" "})),
+    ])
+    .await;
+    let client = client_for(addr);
+    let option = batch_user();
+    let im = client.im();
+    let id = "om_one".parse::<MessageId>().unwrap();
+    let edit = im
+        .message
+        .update(&id, &EditableContent::Text("edited".into()), &option)
+        .await
+        .unwrap();
+    assert!(edit.success() && edit.data.is_none());
+    assert!(
+        im.message
+            .patch(&id, &v1_document("new", "text"), &option)
+            .await
+            .unwrap()
+            .success()
+    );
+    assert!(im.message.delete(&id, &option).await.unwrap().success());
+    let ids = [id.clone(), "om_gone".parse().unwrap()];
+    let target = chat_recipient("oc_chat");
+    let data = im
+        .message
+        .merge_forward(&ids, ForwardTarget::Recipient(&target), None, &option)
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    assert_eq!(
+        data.message.unwrap().message_id.require().unwrap().as_str(),
+        "om_forward"
+    );
+    assert_eq!(
+        data.invalid_message_id_list.unwrap()[0]
+            .require()
+            .unwrap()
+            .as_str(),
+        "om_gone"
+    );
+    let data = im
+        .message
+        .merge_forward(&ids, ForwardTarget::Recipient(&target), None, &option)
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    assert!(data.message.is_none());
+    assert_eq!(data.invalid_message_id_list.unwrap().len(), 2);
+    for _ in 0..2 {
+        let err = im
+            .message_reaction
+            .create(&id, &ReactionType::new("SMILE").unwrap(), &option)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.submission_state(),
+            larksuite_oapi_sdk_rs::SubmissionState::InvalidReceipt
+        );
+    }
+    server.abort();
+    assert_eq!(requests.lock().unwrap().len(), 7);
 }

@@ -54,7 +54,7 @@ a missing thread.
 
 ```rust,no_run
 use larksuite_oapi_sdk_rs::events::im::P2MessageReceiveV1;
-use larksuite_oapi_sdk_rs::service::im::ReplyMessageReqBody;
+use larksuite_oapi_sdk_rs::service::im::{Destination, OutboundContent, SendMessage};
 use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
 
 async fn acknowledge(
@@ -65,12 +65,11 @@ async fn acknowledge(
     let ids = event.message.identifiers()?;
     let messages = client.im().message;
     let _original = messages.get(ids.message_id(), None, option).await?;
-    let reply = ReplyMessageReqBody {
-        msg_type: Some("text".into()),
-        content: Some(r#"{"text":"Received"}"#.into()),
-        ..Default::default()
-    };
-    messages.reply(ids.message_id(), &reply, option).await?;
+    let reply = SendMessage::new(
+        Destination::reply(ids.message_id()),
+        OutboundContent::text("Received"),
+    );
+    messages.send(&reply, option).await?;
     Ok(())
 }
 ```

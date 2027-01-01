@@ -7,7 +7,9 @@ use std::time::Duration;
 
 use common::{http_response, http_response_with_headers, mock_server_with_requests};
 use larksuite_oapi_sdk_rs::cache::Cache;
-use larksuite_oapi_sdk_rs::service::im::v1::{CreateMessageReqBody, Recipient};
+use larksuite_oapi_sdk_rs::service::im::v1::{
+    Destination, OutboundContent, Recipient, SendMessage,
+};
 use larksuite_oapi_sdk_rs::{AccessTokenType, ApiReq, LarkClient, LarkError, RequestOption};
 
 fn tenant_token(token: &str) -> String {
@@ -208,14 +210,17 @@ async fn im_create_can_refresh_a_managed_token_only_with_a_nonblank_uuid() {
             .base_url(format!("http://{addr}"))
             .build()
             .unwrap();
-        let body = CreateMessageReqBody {
-            uuid: uuid.map(str::to_owned),
-            ..CreateMessageReqBody::new(Recipient::Chat("oc_chat".parse().unwrap()))
-        };
+        let mut body = SendMessage::new(
+            Destination::Create(Recipient::Chat("oc_chat".parse().unwrap())),
+            OutboundContent::text("hello"),
+        );
+        if let Some(key) = uuid {
+            body = body.uuid(key);
+        }
         let result = client
             .im()
             .message
-            .create(&body, &RequestOption::default())
+            .send(&body, &RequestOption::default())
             .await;
         let requests = requests.lock().unwrap();
         if uuid == Some(" ") {
@@ -228,16 +233,7 @@ async fn im_create_can_refresh_a_managed_token_only_with_a_nonblank_uuid() {
         }
         assert!(requests[1].contains("authorization: Bearer old\r\n"));
         if uuid == Some("same-message") {
-            assert_eq!(
-                result
-                    .unwrap()
-                    .data
-                    .unwrap()
-                    .message_id
-                    .valid()
-                    .map(|id| id.as_str()),
-                Some("sent")
-            );
+            assert_eq!(result.unwrap().message_id().as_str(), "sent");
             assert_eq!(requests.len(), 4);
             assert!(requests[2].starts_with("POST /open-apis/auth/v3/"));
             assert!(requests[3].contains("authorization: Bearer new\r\n"));

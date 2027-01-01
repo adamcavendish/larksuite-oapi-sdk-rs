@@ -2,12 +2,11 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 
 use larksuite_oapi_sdk_rs::card::template::{TemplateMessage, TemplateVariables};
+use larksuite_oapi_sdk_rs::card::{PatchableCard, SendReadyCard};
 use larksuite_oapi_sdk_rs::card::{v1, v2};
 use larksuite_oapi_sdk_rs::event::CallbackCard;
 use larksuite_oapi_sdk_rs::id::TemplateId;
-use larksuite_oapi_sdk_rs::service::im::v1::{
-    CreateMessageReqBody, PatchMessageReqBody, Recipient, ReplyMessageReqBody,
-};
+use larksuite_oapi_sdk_rs::service::im::OutboundContent;
 use larksuite_oapi_sdk_rs::{JsonPhase, LarkError, SubmissionState};
 use serde::Serialize;
 
@@ -50,20 +49,10 @@ fn published_template_message_matches_the_im_template_contract() {
     let content: serde_json::Value = serde_json::from_str(&template.to_content().unwrap()).unwrap();
     assert_eq!(content, expected);
 
-    let create = CreateMessageReqBody::interactive_card(
-        Recipient::Chat("oc_card".parse().unwrap()),
-        &template,
-    )
-    .unwrap();
-    let reply = ReplyMessageReqBody::interactive_card(&template).unwrap();
-    assert_eq!(create.msg_type.as_deref(), Some("interactive"));
-    assert_eq!(reply.msg_type.as_deref(), Some("interactive"));
-    assert_eq!(create.content, reply.content);
+    assert!(OutboundContent::card(&template).is_ok());
     assert_eq!(
-        create.content,
-        PatchMessageReqBody::interactive_card(&template)
-            .unwrap()
-            .content
+        template.encoded_content().unwrap(),
+        template.patch_content().unwrap()
     );
     assert_eq!(
         serde_json::to_value(CallbackCard::template(template)).unwrap(),
@@ -124,12 +113,11 @@ fn published_template_message_retains_caller_variable_type() {
     let content: serde_json::Value = serde_json::from_str(&template.to_content().unwrap()).unwrap();
     assert_eq!(content, expected);
 
-    let create = CreateMessageReqBody::interactive_card(
-        Recipient::Chat("oc_card".parse().unwrap()),
-        &template,
-    )
-    .unwrap();
-    assert_eq!(create.msg_type.as_deref(), Some("interactive"));
+    assert!(OutboundContent::card(&template).is_ok());
+    assert_eq!(
+        template.encoded_content().unwrap(),
+        template.patch_content().unwrap()
+    );
     assert_eq!(
         serde_json::to_value(CallbackCard::template(template)).unwrap(),
         expected
@@ -224,19 +212,12 @@ fn typed_template_bindings_are_serialized_once_before_delivery() {
     assert_eq!(calls.get(), 1);
     let snapshot = template.clone();
     assert!(!format!("{snapshot:?}").contains("count"));
-    let create = CreateMessageReqBody::interactive_card(
-        Recipient::Chat("oc_test".parse().unwrap()),
-        &template,
-    )
-    .unwrap();
-    let reply = ReplyMessageReqBody::interactive_card(&template).unwrap();
-    let patch = PatchMessageReqBody::interactive_card(&template).unwrap();
-    assert_eq!(create.content, reply.content);
-    assert_eq!(create.content, patch.content);
+    let create = template.encoded_content().unwrap();
+    let _content = OutboundContent::card(&template).unwrap();
+    assert_eq!(create, template.patch_content().unwrap());
     let callback = CallbackCard::template(snapshot);
     assert!(!format!("{callback:?}").contains("count"));
-    let content: serde_json::Value =
-        serde_json::from_str(create.content.as_deref().unwrap()).unwrap();
+    let content: serde_json::Value = serde_json::from_str(&create).unwrap();
     assert_eq!(serde_json::to_value(callback).unwrap(), content);
     assert_eq!(
         content["data"]["template_variable"],

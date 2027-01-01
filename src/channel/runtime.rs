@@ -5,10 +5,8 @@ use crate::event::EventDispatcher;
 use crate::events::im::P2MessageReceiveV1;
 use crate::id::{FileKey, MessageId};
 use crate::service::common::{DownloadResp, EmptyResp};
-use crate::service::im::v1::{
-    CreateFileResp, CreateImageResp, CreateMessageResp, ReplyMessageResp,
-};
-use crate::service::im::{MessageResourceKey, Recipient};
+use crate::service::im::MessageResourceKey;
+use crate::service::im::v1::{CreateFileResp, CreateImageResp};
 use crate::ws::WsClient;
 use crate::{LarkClient, LarkError, RequestOption};
 
@@ -17,7 +15,7 @@ use super::identity::BotIdentity;
 use super::policy::ChannelPolicy;
 use super::state::ChannelState;
 use super::stream::StreamUpdate;
-use super::types::{ChannelDecision, NormalizedMessage, SendInput, SendResult};
+use super::types::{ChannelDecision, NormalizedMessage};
 
 pub struct Channel<'a> {
     pub(super) client: &'a LarkClient,
@@ -54,87 +52,6 @@ impl<'a> Channel<'a> {
         self.state.get_bot_identity(self.client, option).await
     }
 
-    #[deprecated(note = "use LarkClient::channel_messaging().send_text")]
-    pub async fn send_text(
-        &self,
-        target: &Recipient,
-        text: &str,
-        option: &RequestOption,
-    ) -> Result<CreateMessageResp, LarkError> {
-        self.client
-            .channel_messaging()
-            .send_text(target, text, option)
-            .await
-    }
-
-    #[deprecated(note = "use LarkClient::channel_messaging().send")]
-    pub async fn send(
-        &self,
-        input: &SendInput,
-        option: &RequestOption,
-    ) -> Result<SendResult, LarkError> {
-        self.client.channel_messaging().send(input, option).await
-    }
-
-    /// Reply to a message without ever retrying it as a top-level message.
-    ///
-    /// The API's default reply behavior applies. In particular, replying to a
-    /// message already in a topic remains in that topic.
-    #[deprecated(note = "use LarkClient::channel_messaging().reply")]
-    pub async fn reply(
-        &self,
-        message_id: &MessageId,
-        input: &SendInput,
-        option: &RequestOption,
-    ) -> Result<SendResult, LarkError> {
-        self.client
-            .channel_messaging()
-            .reply(message_id, input, option)
-            .await
-    }
-
-    /// Reply to a message in its topic without ever retrying it as a top-level
-    /// message.
-    #[deprecated(note = "use LarkClient::channel_messaging().reply_in_thread")]
-    pub async fn reply_in_thread(
-        &self,
-        message_id: &MessageId,
-        input: &SendInput,
-        option: &RequestOption,
-    ) -> Result<SendResult, LarkError> {
-        self.client
-            .channel_messaging()
-            .reply_in_thread(message_id, input, option)
-            .await
-    }
-
-    #[deprecated(note = "use LarkClient::channel_messaging().send_text_with_fallback")]
-    pub async fn send_text_with_fallback(
-        &self,
-        targets: &[Recipient],
-        text: &str,
-        option: &RequestOption,
-    ) -> Result<CreateMessageResp, LarkError> {
-        self.client
-            .channel_messaging()
-            .send_text_with_fallback(targets, text, option)
-            .await
-    }
-
-    #[deprecated(note = "use LarkClient::channel_messaging().reply_text")]
-    pub async fn reply_text(
-        &self,
-        message_id: &MessageId,
-        text: &str,
-        reply_in_thread: bool,
-        option: &RequestOption,
-    ) -> Result<ReplyMessageResp, LarkError> {
-        self.client
-            .channel_messaging()
-            .reply_text(message_id, text, reply_in_thread, option)
-            .await
-    }
-
     #[deprecated(note = "use LarkClient::channel_messaging().edit_text")]
     pub async fn edit_text(
         &self,
@@ -158,20 +75,6 @@ impl<'a> Channel<'a> {
         self.client
             .channel_messaging()
             .edit_card(message_id, card, option)
-            .await
-    }
-
-    #[deprecated(note = "use LarkClient::channel_messaging().send_markdown_chunks")]
-    pub async fn send_markdown_chunks(
-        &self,
-        target: &Recipient,
-        markdown: &str,
-        max_chars: usize,
-        option: &RequestOption,
-    ) -> Result<Vec<CreateMessageResp>, LarkError> {
-        self.client
-            .channel_messaging()
-            .send_markdown_chunks(target, markdown, max_chars, option)
             .await
     }
 

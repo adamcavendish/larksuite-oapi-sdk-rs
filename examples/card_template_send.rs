@@ -1,6 +1,8 @@
 use larksuite_oapi_sdk_rs::card::template::TemplateMessage;
 use larksuite_oapi_sdk_rs::id::ChatId;
-use larksuite_oapi_sdk_rs::service::im::v1::{CreateMessageReqBody, Recipient};
+use larksuite_oapi_sdk_rs::service::im::v1::{
+    Destination, OutboundContent, Recipient, SendMessage,
+};
 use larksuite_oapi_sdk_rs::{LarkClient, RequestOption};
 use serde::Serialize;
 
@@ -22,21 +24,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             title: std::env::var("CARD_TEMPLATE_TITLE").unwrap_or_else(|_| "Release health".into()),
         },
     )?;
-    let body = CreateMessageReqBody::interactive_card(Recipient::Chat(chat_id), &template)?;
+    let body = SendMessage::new(
+        Destination::Create(Recipient::Chat(chat_id)),
+        OutboundContent::card(&template)?,
+    );
 
     let client = LarkClient::builder(app_id, app_secret).build()?;
-    let response = client
+    client
         .im()
         .message
-        .create(&body, &RequestOption::default())
+        .send(&body, &RequestOption::default())
         .await?;
 
-    response
-        .data
-        .as_ref()
-        .ok_or("missing send data")?
-        .message_id
-        .require()?;
     println!("Message sent");
     Ok(())
 }

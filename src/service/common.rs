@@ -362,6 +362,18 @@ impl<'a> RestRequest<'a> {
         Ok(R::from_raw_response(api_resp, raw))
     }
 
+    /// Some successful edits return either a full envelope or no body at all.
+    pub(crate) async fn send_optional_response<T, R>(self) -> Result<R, LarkError>
+    where
+        T: for<'de> serde::Deserialize<'de> + Send + 'a,
+        R: FromRawResponse<T>,
+    {
+        let (response, raw) = self
+            .send_envelope::<T>(transport::EnvelopeMode::AllowEmpty)
+            .await?;
+        Ok(R::from_raw_response(response, raw))
+    }
+
     pub(crate) async fn send_v2<T: for<'de> serde::Deserialize<'de> + Send + 'a>(
         self,
     ) -> Result<(ApiResp, Option<CodeError>, Option<T>), LarkError> {

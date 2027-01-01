@@ -964,34 +964,24 @@ Constructing a query performs no I/O.
 
 ## Replies
 
-`ChannelMessaging::send` preserves convenience behavior: a reply whose target has
-disappeared may retry as a top-level send. For workflows that must never escape
-a thread, use `ChannelMessaging::reply` or `ChannelMessaging::reply_in_thread`.
-Both methods only call the reply endpoint and return its error unchanged. Set
-`uuid` to opt into Lark's one-hour idempotency window; automatic split messages
-derive distinct UUIDs, so the supplied UUID must leave room for a `-N` suffix.
-IM send and reply requests without a nonblank UUID use a single transport
-attempt with redirects disabled. With a UUID, the configured transport retry
-policy applies and each attempt sends the same UUID.
+`ChannelMessaging::send` delegates to the [IM sender](im-chat-and-feed-groups.md#sending-and-forwarding-messages).
+Choose a new recipient or one of the three reply modes for every message.
+A missing parent, format rejection, timeout or incomplete receipt stops that
+operation. An application that wants a different destination or format can
+start a new operation after it has established the outcome of the first one.
 
 ```rust,no_run
-use larksuite_oapi_sdk_rs::channel::SendInput;
+use larksuite_oapi_sdk_rs::service::im::{Destination, OutboundContent, SendMessage};
 use larksuite_oapi_sdk_rs::{LarkClient, RequestOption};
 
 # async fn run() -> Result<(), Box<dyn std::error::Error>> {
 let client = LarkClient::builder("APP_ID", "APP_SECRET").build()?;
-let messaging = client.channel_messaging();
-messaging
-    .reply_in_thread(
-        &"om_parent_message".parse()?,
-        &SendInput {
-            markdown: Some("A reply that stays in the topic".into()),
-            uuid: Some("order-42-status".into()),
-            ..Default::default()
-        },
-        &RequestOption::default(),
-    )
-    .await?;
+let request = SendMessage::new(
+    Destination::reply_in_thread(&"om_parent_message".parse()?),
+    OutboundContent::markdown("A reply that stays in the topic"),
+).uuid("order-42-status");
+let receipt = client.channel_messaging().send(&request, &RequestOption::default()).await?;
+let topic = receipt.thread_id();
 # Ok(())
 # }
 ```

@@ -9,10 +9,9 @@ use crate::LarkError;
 use crate::event::CardActionTriggerRequest;
 #[cfg(feature = "channel")]
 use crate::events::im::P2MessageReceiveV1;
+use crate::id::UserIdentity;
 #[cfg(feature = "channel")]
-use crate::id::{AppId, PersonId, ReceivedId, ThreadId};
-use crate::id::{ChatId, FileKey, ImageKey, MessageId, OpenId, UserIdentity};
-use crate::service::im::Recipient;
+use crate::id::{AppId, ChatId, MessageId, PersonId, ReceivedId, ThreadId};
 #[cfg(feature = "channel")]
 use crate::service::im::{Attachment, SyncToChatInfo};
 
@@ -261,43 +260,4 @@ pub enum ChannelEvent {
 pub enum ChannelDecision<T> {
     Accepted(T),
     Rejected(RejectEvent),
-}
-
-#[derive(Clone, Default, Serialize, Deserialize)]
-pub struct SendInput {
-    /// Explicit recipient for a new message. Omit for strict replies.
-    pub recipient: Option<Recipient>,
-    pub msg_type: Option<String>,
-    pub reply_message_id: Option<MessageId>,
-    /// Optional Lark idempotency key for this send operation.
-    ///
-    /// A single payload uses this value unchanged. Multi-payload sends derive
-    /// distinct keys from it because Lark requires a different UUID when the
-    /// message content changes.
-    pub uuid: Option<String>,
-    pub text: Option<String>,
-    pub markdown: Option<String>,
-    pub title: Option<String>,
-    pub image_key: Option<ImageKey>,
-    pub file_key: Option<FileKey>,
-    pub audio_key: Option<FileKey>,
-    pub video_key: Option<FileKey>,
-    pub card: Option<String>,
-    pub post: Option<String>,
-    pub share_chat_id: Option<ChatId>,
-    pub share_user_id: Option<OpenId>,
-    pub sticker_file_key: Option<FileKey>,
-    #[serde(default)]
-    pub mentions: Vec<ChannelMention>,
-}
-
-redacted_debug!(SendInput);
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SendResult {
-    pub message_id: MessageId,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub chunk_ids: Vec<MessageId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub chat_id: Option<ChatId>,
 }

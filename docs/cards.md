@@ -14,10 +14,10 @@ encode that document for their own wire format.
 ## Validate once and reuse a 2.0 card
 
 ```rust
-use larksuite_oapi_sdk_rs::card::{cardkit, v2};
+use larksuite_oapi_sdk_rs::card::{cardkit, v2, PatchableCard, SendReadyCard};
 use larksuite_oapi_sdk_rs::event::CallbackCard;
 use larksuite_oapi_sdk_rs::service::im::v1::{
-    CreateMessageReqBody, PatchMessageReqBody, Recipient, ReplyMessageReqBody,
+    Destination, OutboundContent, Recipient, SendMessage,
 };
 
 let body = v2::Body::new().element(v2::Element::Markdown(
@@ -27,16 +27,20 @@ let document = v2::CardDocument::new(
     v2::Card::new().config(v2::Config::new().update_multi()).body(body),
 )?;
 
-let send = CreateMessageReqBody::interactive_card(Recipient::Chat("oc_chat".parse()?), &document)?;
-let reply = ReplyMessageReqBody::interactive_card(&document)?;
-let patch = PatchMessageReqBody::interactive_card(&document)?;
+let send = SendMessage::new(
+    Destination::Create(Recipient::Chat("oc_chat".parse()?)),
+    OutboundContent::card(&document)?,
+);
+let reply = SendMessage::new(
+    Destination::reply(&"om_parent".parse()?),
+    OutboundContent::card(&document)?,
+);
 let callback = CallbackCard::raw(&document);
 let entity = cardkit::CardDocument::from(&document);
 let create = entity.create_request()?;
 
-assert_eq!(send.content, reply.content);
-assert_eq!(send.content, patch.content);
-assert_eq!(send.content, create.data);
+assert_eq!(document.encoded_content()?, document.patch_content()?);
+assert_eq!(Some(document.encoded_content()?), create.data);
 assert_eq!(create.r#type.as_deref(), Some("card_json"));
 assert_eq!(serde_json::to_value(callback)?["data"]["schema"], "2.0");
 assert!(std::ptr::eq(document.card(), entity.card()));
@@ -58,9 +62,11 @@ only if another owner still shares it. Validate an edited draft again.
 IM PATCH requires a shared original and replacement, the original sending
 identity, and a message sent within 14 days. The platform also enforces the
 update rate and checks published template settings. Use IM PUT for text or
-rich text. Locally the IM helpers limit encoded content to 30 KiB. The server
-can also count expanded template data and styling. CardKit limits the encoded
-`data` field to 3,000,000 characters on create and 1,000,000 on replacement.
+rich text. IM checks the full escaped request against 150 KiB for text and
+30 KiB for rich text and cards. Encoded card content must also fit within
+30 KiB. The server can count expanded template data and styling. CardKit
+limits the encoded `data` field to 3,000,000 characters on create and
+1,000,000 on replacement.
 
 ## Compose controls without handwritten JSON
 
@@ -229,7 +235,7 @@ bodies remain available when a platform feature requires its own wire format.
 ```rust
 use larksuite_oapi_sdk_rs::card::template::TemplateMessage;
 use larksuite_oapi_sdk_rs::event::CallbackCard;
-use larksuite_oapi_sdk_rs::service::im::v1::{CreateMessageReqBody, Recipient};
+use larksuite_oapi_sdk_rs::service::im::v1::{Destination, OutboundContent, Recipient, SendMessage};
 use serde::Serialize;
 
 #[derive(Serialize)]
@@ -241,7 +247,10 @@ struct Values<'a> {
 let template = TemplateMessage::with_variables(
     "template-id".parse()?, Values { title: "Open items", count: 0 },
 )?.template_version_name("1.0.0")?;
-let send = CreateMessageReqBody::interactive_card(Recipient::Chat("oc_chat".parse()?), &template)?;
+let send = SendMessage::new(
+    Destination::Create(Recipient::Chat("oc_chat".parse()?)),
+    OutboundContent::card(&template)?,
+);
 let replacement = CallbackCard::template(template);
 assert_eq!(serde_json::to_value(replacement)?["data"]["template_variable"]["count"], 0);
 # Ok::<(), Box<dyn std::error::Error>>(())
@@ -274,7 +283,7 @@ use larksuite_oapi_sdk_rs::card::v1::{
     Action, ActionComponent, ActionLayout, Button, Card, CardDocument, Config,
     Element, Header, Markdown, Text, WidthMode,
 };
-use larksuite_oapi_sdk_rs::service::im::v1::{CreateMessageReqBody, Recipient};
+use larksuite_oapi_sdk_rs::service::im::v1::{Destination, OutboundContent, Recipient, SendMessage};
 
 let button = Button::new(Text::plain("Approve"))
     .value_typed(&BTreeMap::from([("action", "approve")]))?;
@@ -288,7 +297,10 @@ let document = CardDocument::new(
         .element(Element::Markdown(Markdown::new("Ready for review")))
         .element(Element::Action(row)),
 )?;
-let send = CreateMessageReqBody::interactive_card(Recipient::Chat("oc_chat".parse()?), &document)?;
+let send = SendMessage::new(
+    Destination::Create(Recipient::Chat("oc_chat".parse()?)),
+    OutboundContent::card(&document)?,
+);
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
@@ -321,9 +333,9 @@ An editable draft cannot be sent directly.
 
 ```compile_fail
 use larksuite_oapi_sdk_rs::card::v2::Card;
-use larksuite_oapi_sdk_rs::service::im::v1::ReplyMessageReqBody;
+use larksuite_oapi_sdk_rs::service::im::OutboundContent;
 
-let _ = ReplyMessageReqBody::interactive_card(&Card::new());
+let _ = OutboundContent::card(&Card::new());
 ```
 
 CardKit document creation and replacement require a validated 2.0 card.
@@ -348,19 +360,22 @@ An existing entity goes through IM creation or reply, then CardKit updates.
 
 ```rust
 use larksuite_oapi_sdk_rs::card::cardkit::CardEntityMessage;
-use larksuite_oapi_sdk_rs::service::im::v1::{CreateMessageReqBody, Recipient};
+use larksuite_oapi_sdk_rs::service::im::v1::{Destination, OutboundContent, Recipient, SendMessage};
 
 let entity = CardEntityMessage::new("card-id".parse()?);
-let send = CreateMessageReqBody::interactive_card(Recipient::Chat("oc_chat".parse()?), &entity)?;
+let send = SendMessage::new(
+    Destination::Create(Recipient::Chat("oc_chat".parse()?)),
+    OutboundContent::card(&entity)?,
+);
 # Ok::<(), larksuite_oapi_sdk_rs::LarkError>(())
 ```
 
 ```compile_fail
 use larksuite_oapi_sdk_rs::card::cardkit::CardEntityMessage;
-use larksuite_oapi_sdk_rs::service::im::v1::PatchMessageReqBody;
+use larksuite_oapi_sdk_rs::card::PatchableCard;
 
 let entity = CardEntityMessage::new("card-id".parse().unwrap());
-let _ = PatchMessageReqBody::interactive_card(&entity);
+let _ = entity.patch_content();
 ```
 
 ```compile_fail

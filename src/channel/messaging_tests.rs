@@ -5,8 +5,10 @@ use std::time::Duration;
 use crate::LarkClient;
 use crate::card::v1::{Card, CardDocument, Config, Header};
 
-use super::{SendInput, StreamUpdate};
-use crate::service::im::{MessageResourceKey, Recipient};
+use super::StreamUpdate;
+use crate::service::im::{
+    Destination, MessageResourceKey, OutboundContent, Recipient, SendMessage,
+};
 
 #[derive(Clone)]
 struct MockResponse {
@@ -104,7 +106,6 @@ async fn public_send_and_reply_operations_preserve_their_routes() {
         MockResponse::json(MESSAGE_OK),
         MockResponse::json(r#"{"code":230001,"msg":"first target rejected"}"#),
         MockResponse::json(MESSAGE_OK),
-        MockResponse::json(MESSAGE_OK),
     ];
     let (addr, requests, _handle) = mock_server(responses).await;
     let client = client_for(addr);
@@ -112,68 +113,41 @@ async fn public_send_and_reply_operations_preserve_their_routes() {
     let option = super::tests::tenant_option();
     let target = Recipient::Chat("oc_chat".parse().unwrap());
 
-    messaging
-        .send_text(&target, "plain", &option)
-        .await
-        .unwrap();
-    messaging
-        .send(
-            &SendInput {
-                recipient: Some(Recipient::Chat("oc_chat".parse().unwrap())),
-                text: Some("high level".into()),
-                ..Default::default()
-            },
-            &option,
-        )
-        .await
-        .unwrap();
-    messaging
-        .reply(
-            &"om_parent".parse().unwrap(),
-            &SendInput {
-                text: Some("strict reply".into()),
-                ..Default::default()
-            },
-            &option,
-        )
-        .await
-        .unwrap();
-    messaging
-        .reply_in_thread(
-            &"om_topic".parse().unwrap(),
-            &SendInput {
-                text: Some("topic reply".into()),
-                ..Default::default()
-            },
-            &option,
-        )
-        .await
-        .unwrap();
-    messaging
-        .send_text_with_fallback(
-            &[
-                Recipient::Chat("oc_first".parse().unwrap()),
-                Recipient::Chat("oc_second".parse().unwrap()),
-            ],
-            "fallback",
-            &option,
-        )
-        .await
-        .unwrap();
-    messaging
-        .reply_text(&"om_text".parse().unwrap(), "text reply", false, &option)
-        .await
-        .unwrap();
-
+    for destination in [
+        Destination::Create(target.clone()),
+        Destination::reply(&"om_parent".parse().unwrap()),
+        Destination::reply_in_thread(&"om_topic".parse().unwrap()),
+        Destination::reply_normally(&"om_text".parse().unwrap()),
+    ] {
+        let request = SendMessage::new(destination, OutboundContent::text("hello"));
+        let receipt = messaging.send(&request, &option).await.unwrap();
+        assert_eq!(receipt.message_id().as_str(), "om_sent");
+        assert_eq!(receipt.chat_id().unwrap().as_str(), "oc_chat");
+        assert!(receipt.thread_id().is_none());
+    }
+    let rejected = SendMessage::new(
+        Destination::Create(Recipient::Chat("oc_first".parse().unwrap())),
+        OutboundContent::text("hello"),
+    );
+    let error = messaging.send(&rejected, &option).await.unwrap_err();
+    assert_eq!(error.api_code(), Some(230001));
+    assert_eq!(requests.lock().unwrap().len(), 5);
+    // The caller chooses to submit a distinct message after a confirmed rejection.
+    let alternative = SendMessage::new(
+        Destination::Create(target),
+        OutboundContent::text("alternative"),
+    );
+    messaging.send(&alternative, &option).await.unwrap();
     let requests = requests.lock().unwrap();
-    assert_eq!(requests.len(), 7);
+    assert_eq!(requests.len(), 6);
     assert!(requests[0].contains("POST /open-apis/im/v1/messages?receive_id_type=chat_id"));
-    assert!(requests[2].contains("POST /open-apis/im/v1/messages/om_parent/reply"));
-    assert!(requests[3].contains("POST /open-apis/im/v1/messages/om_topic/reply"));
-    assert!(requests[3].contains(r#""reply_in_thread":true"#));
+    assert!(requests[1].contains("POST /open-apis/im/v1/messages/om_parent/reply"));
+    assert!(!requests[1].contains("reply_in_thread"));
+    assert!(requests[2].contains("POST /open-apis/im/v1/messages/om_topic/reply"));
+    assert!(requests[2].contains(r#""reply_in_thread":true"#));
+    assert!(requests[3].contains(r#""reply_in_thread":false"#));
     assert!(requests[4].contains(r#""receive_id":"oc_first""#));
-    assert!(requests[5].contains(r#""receive_id":"oc_second""#));
-    assert!(requests[6].contains(r#""reply_in_thread":false"#));
+    assert!(requests[5].contains(r#""receive_id":"oc_chat""#));
 }
 
 #[tokio::test]
@@ -211,16 +185,13 @@ async fn public_update_chunk_and_stream_operations_preserve_their_contracts() {
         )
         .await
         .unwrap();
-    let chunks = messaging
-        .send_markdown_chunks(
-            &Recipient::Chat("oc_chat".parse().unwrap()),
-            markdown,
-            7,
-            &option,
-        )
-        .await
-        .unwrap();
-    assert_eq!(chunks.len(), chunk_count);
+    let destination = Destination::Create(Recipient::Chat("oc_chat".parse().unwrap()));
+    let mut receipts = Vec::new();
+    for chunk in super::split_markdown(markdown, 7) {
+        let message = SendMessage::new(destination.clone(), OutboundContent::markdown(chunk));
+        receipts.push(messaging.send(&message, &option).await.unwrap());
+    }
+    assert_eq!(receipts.len(), chunk_count);
 
     let mut stream = StreamUpdate::new("om_stream".parse().unwrap(), Duration::ZERO);
     stream.push("streamed");
@@ -235,6 +206,7 @@ async fn public_update_chunk_and_stream_operations_preserve_their_contracts() {
     assert!(requests[0].contains("PUT /open-apis/im/v1/messages/om_text"));
     assert!(requests[1].contains("PATCH /open-apis/im/v1/messages/om_card"));
     assert!(requests[2].contains("POST /open-apis/im/v1/messages?receive_id_type=chat_id"));
+    assert!(requests[2].contains(r#""msg_type":"post""#));
     assert!(
         requests
             .last()

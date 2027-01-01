@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::JsonValue;
-use crate::card::{PatchableCard, SendReadyCard};
+use crate::card::PatchableCard;
 use crate::config::Config;
 use crate::constants::AccessTokenType;
 use crate::error::LarkError;
@@ -20,13 +20,14 @@ pub use crate::id::{SyncToChatInfo, UserIdentity};
 use crate::req::{FormDataBuilder, RequestOption};
 use crate::service::common::{
     DownloadResp, DownloadStreamResp, EmptyResp, PageIteratorState, RestRequest,
-    impl_page_iterator_controls, validate_path_id, validate_user_json,
+    impl_page_iterator_controls, validate_path_id,
 };
 
 mod attachment;
 mod batch;
 mod chat_preferences;
 mod complete_download;
+mod delivery;
 mod discovery;
 mod feed_groups;
 mod flags;
@@ -41,6 +42,10 @@ pub use chat_preferences::*;
 pub use complete_download::{
     CompleteDownloadOptions, CompleteMessageResourceStream, DownloadedAttachment,
     MessageResourceDownloadFailure,
+};
+pub use delivery::{
+    Destination, EditableContent, ForwardTarget, MentionTarget, MessageReceipt, OutboundContent,
+    PostBody, PostElement, ReplyMode, RichPost, SendMessage,
 };
 pub use discovery::*;
 pub use feed_groups::*;
@@ -590,164 +595,13 @@ pub enum MessageSendMode {
     Proactive,
 }
 
-// Keep the public request structs constructible with existing struct literals.
 #[derive(Serialize)]
-struct SendBody<'a, T> {
-    #[serde(flatten)]
-    body: &'a T,
+struct ForwardingPayload<'a> {
+    receive_id: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message_id_list: Option<&'a [MessageId]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     send_mode: Option<MessageSendMode>,
-}
-
-fn send_body<'a, T>(
-    config: &Config,
-    option: &RequestOption,
-    send_mode: Option<MessageSendMode>,
-    body: &'a T,
-) -> Result<SendBody<'a, T>, LarkError> {
-    if send_mode.is_some() {
-        validate_user_json(config, option)?;
-    }
-    Ok(SendBody { body, send_mode })
-}
-
-#[derive(Clone, Serialize)]
-pub struct CreateMessageReqBody {
-    /// Address serialized with its matching query discriminator.
-    #[serde(serialize_with = "Recipient::serialize_id")]
-    pub receive_id: Recipient,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub msg_type: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub content: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub uuid: Option<String>,
-}
-
-redacted_debug!(CreateMessageReqBody);
-
-impl CreateMessageReqBody {
-    /// Start a message with one explicitly selected recipient.
-    pub fn new(receive_id: Recipient) -> Self {
-        Self {
-            receive_id,
-            msg_type: None,
-            content: None,
-            uuid: None,
-        }
-    }
-
-    pub fn msg_type(mut self, msg_type: impl Into<MessageType>) -> Self {
-        self.msg_type = Some(msg_type.into().into());
-        self
-    }
-
-    pub fn uuid(mut self, uuid: impl Into<String>) -> Self {
-        self.uuid = Some(uuid.into());
-        self
-    }
-
-    pub fn interactive_card(
-        receive_id: Recipient,
-        card: &impl SendReadyCard,
-    ) -> Result<Self, LarkError> {
-        Ok(Self {
-            receive_id,
-            msg_type: Some(MessageType::INTERACTIVE.to_string()),
-            content: Some(card.encoded_content()?),
-            uuid: None,
-        })
-    }
-}
-
-#[derive(Clone, Default, Serialize)]
-pub struct ReplyMessageReqBody {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub content: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub msg_type: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reply_in_thread: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub uuid: Option<String>,
-}
-
-redacted_debug!(ReplyMessageReqBody);
-
-impl ReplyMessageReqBody {
-    pub fn msg_type(mut self, msg_type: impl Into<MessageType>) -> Self {
-        self.msg_type = Some(msg_type.into().into());
-        self
-    }
-
-    pub fn uuid(mut self, uuid: impl Into<String>) -> Self {
-        self.uuid = Some(uuid.into());
-        self
-    }
-
-    pub fn interactive_card(card: &impl SendReadyCard) -> Result<Self, LarkError> {
-        Ok(Self {
-            content: Some(card.encoded_content()?),
-            msg_type: Some(MessageType::INTERACTIVE.to_string()),
-            reply_in_thread: None,
-            uuid: None,
-        })
-    }
-
-    pub fn reply_in_thread(mut self, reply_in_thread: bool) -> Self {
-        self.reply_in_thread = Some(reply_in_thread);
-        self
-    }
-}
-
-#[derive(Clone, Default, Serialize)]
-pub struct PatchMessageReqBody {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub content: Option<String>,
-}
-
-redacted_debug!(PatchMessageReqBody);
-
-impl PatchMessageReqBody {
-    /// Replace a shared card using IM PATCH. CardKit entities are updated
-    /// through CardKit and are never valid message replacement bodies.
-    pub fn interactive_card(card: &impl PatchableCard) -> Result<Self, LarkError> {
-        Ok(Self {
-            content: Some(card.patch_content()?),
-        })
-    }
-}
-
-#[derive(Clone, Default, Serialize)]
-pub struct UpdateMessageReqBody {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub msg_type: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub content: Option<String>,
-}
-
-redacted_debug!(UpdateMessageReqBody);
-
-impl UpdateMessageReqBody {
-    pub fn msg_type(mut self, msg_type: impl Into<MessageType>) -> Self {
-        self.msg_type = Some(msg_type.into().into());
-        self
-    }
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct ForwardMessageReqBody {
-    /// Address serialized with its matching query discriminator.
-    #[serde(serialize_with = "Recipient::serialize_id")]
-    pub receive_id: Recipient,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct MergeForwardMessageReqBody {
-    /// Address serialized with its matching query discriminator.
-    #[serde(serialize_with = "Recipient::serialize_id")]
-    pub receive_id: Recipient,
-    pub message_id_list: Vec<MessageId>,
 }
 
 /// Users to notify for an urgent message, all in the same namespace.
@@ -772,10 +626,33 @@ pub struct PushFollowUpReqBody {
     pub follow_ups: Option<Vec<FollowUp>>,
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
-pub struct CreateMessageReactionReqBody {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reaction_type: Option<Emoji>,
+/// A platform emoji name for creating a reaction. New names need no SDK update.
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct ReactionType {
+    emoji_type: String,
+}
+
+redacted_debug!(ReactionType);
+
+impl ReactionType {
+    /// Use the exact platform name, for example `THUMBSUP`.
+    pub fn new(emoji: impl Into<String>) -> Result<Self, LarkError> {
+        let emoji_type = emoji.into();
+        if emoji_type.trim().is_empty() {
+            return Err(LarkError::missing_parameter("emoji_type"));
+        }
+        Ok(Self { emoji_type })
+    }
+
+    /// The unmodified platform name.
+    pub fn as_str(&self) -> &str {
+        &self.emoji_type
+    }
+}
+
+#[derive(Serialize)]
+struct ReactionBody<'a> {
+    reaction_type: &'a ReactionType,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -972,13 +849,6 @@ pub struct SortChatMenuTreeReqBody {
     pub chat_menu_top_level_ids: Option<Vec<String>>,
 }
 
-#[derive(Debug, Clone, Serialize)]
-pub struct ForwardThreadReqBody {
-    /// Address serialized with its matching query discriminator.
-    #[serde(serialize_with = "Recipient::serialize_id")]
-    pub receive_id: Recipient,
-}
-
 /// The maximum number of message IDs accepted by the batch read-status endpoint.
 pub const MAX_READ_STATUS_MESSAGE_IDS: usize = 50;
 
@@ -1015,7 +885,7 @@ impl ReadStatusMessageReqBody {
 
 // ── Response data types ──
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 #[non_exhaustive]
 pub struct MessageRespData {
     #[serde(default)]
@@ -1041,6 +911,8 @@ pub struct MessageRespData {
     /// Synchronization details, if the platform supplies them.
     pub sync_to_chat_info: Option<SyncToChatInfo>,
 }
+
+redacted_debug!(MessageRespData);
 
 impl MessageRespData {
     /// Check the selected message and its relationships without re-parsing any IDs.
@@ -1374,10 +1246,7 @@ pub struct CreateImageRespData {
 
 // ── Response wrappers ──
 
-impl_resp!(CreateMessageResp, MessageRespData, redacted);
-impl_resp!(ReplyMessageResp, MessageRespData, redacted);
 impl_resp!(UpdateMessageResp, MessageRespData, redacted);
-impl_resp!(ForwardMessageResp, MessageRespData, redacted);
 impl_resp!(
     MergeForwardMessageResp,
     MergeForwardMessageRespData,
@@ -1390,11 +1259,39 @@ impl_resp!(ReadStatusMessageResp, ReadStatusMessageRespData, redacted);
 impl_resp!(UrgentAppMessageResp, UrgentMessageRespData, redacted);
 impl_resp!(UrgentPhoneMessageResp, UrgentMessageRespData, redacted);
 impl_resp!(UrgentSmsMessageResp, UrgentMessageRespData, redacted);
-impl_resp!(
-    CreateMessageReactionResp,
-    CreateMessageReactionRespData,
-    redacted
-);
+/// A reaction that can be removed using the same message and reaction IDs.
+#[derive(Clone)]
+pub struct ReactionReceipt {
+    message_id: MessageId,
+    reaction_id: ReactionId,
+    data: CreateMessageReactionRespData,
+    response: crate::ApiResp,
+}
+
+redacted_debug!(ReactionReceipt);
+
+impl ReactionReceipt {
+    /// The message on which this reaction was created.
+    pub fn message_id(&self) -> &MessageId {
+        &self.message_id
+    }
+
+    /// Pass this ID to [MessageReactionResource::delete].
+    pub fn reaction_id(&self) -> &ReactionId {
+        &self.reaction_id
+    }
+
+    /// The operator, time and emoji, when returned.
+    pub fn data(&self) -> &CreateMessageReactionRespData {
+        &self.data
+    }
+
+    /// Response metadata and the private, original bytes.
+    pub fn api_resp(&self) -> &crate::ApiResp {
+        &self.response
+    }
+}
+
 impl_resp!(
     DeleteMessageReactionResp,
     DeleteMessageReactionRespData,
@@ -1456,7 +1353,6 @@ impl_resp!(GetChatMenuTreeResp, ChatMenuTreeRespData, redacted);
 impl_resp!(SortChatMenuTreeResp, ChatMenuTreeRespData, redacted);
 impl_resp!(CreateFileResp, CreateFileRespData, redacted);
 impl_resp!(CreateImageResp, CreateImageRespData, redacted);
-impl_resp!(ForwardThreadResp, MessageRespData, redacted);
 
 // ── Iterators ──
 
@@ -1847,74 +1743,76 @@ fn delivery_request<'a>(
 
 fn forward_request<'a>(
     request: RestRequest<'a>,
-    receive_id_type: &str,
+    target: ForwardTarget<'_>,
+    message_id_list: Option<&[MessageId]>,
     uuid: Option<&str>,
+    send_mode: Option<MessageSendMode>,
 ) -> Result<RestRequest<'a>, LarkError> {
+    let (receive_id_type, receive_id) = target.address()?;
+    if message_id_list.is_some_and(|ids| !(1..=100).contains(&ids.len())) {
+        return Err(LarkError::out_of_range(
+            "message_id_list",
+            "merge forwarding requires 1 to 100 messages",
+        ));
+    }
     delivery_request(
         request
             .query("receive_id_type", receive_id_type)
             .query("uuid", uuid),
         uuid,
-    )
+    )?
+    .json_body(&ForwardingPayload {
+        receive_id,
+        message_id_list,
+        send_mode,
+    })
 }
 
 impl<'a> MessageResource<'a> {
-    fn message_write<'b>(
-        &'b self,
-        path: impl Into<String>,
-        uuid: Option<&str>,
-        option: &'b RequestOption,
-    ) -> Result<RestRequest<'b>, LarkError> {
-        delivery_request(
-            RestRequest::new(
+    /// Create a message or reply to exactly one parent. Requires a tenant or
+    /// user token. Explicit sending modes require a user token. Retries require
+    /// a valid UUID and preserve the destination. No upload or fallback occurs.
+    ///
+    /// A missing, invalid or conflicting receipt never triggers another write.
+    /// Use [LarkError::submission_state] before deciding how to recover.
+    pub async fn send(
+        &self,
+        message: &SendMessage,
+        option: &RequestOption,
+    ) -> Result<MessageReceipt, LarkError> {
+        let payload = message.payload(self.send_mode)?;
+        payload.check_size()?;
+        let request = match message.destination() {
+            Destination::Create(recipient) => RestRequest::new(
                 self.config,
                 http::Method::POST,
-                path,
+                "/open-apis/im/v1/messages",
                 vec![AccessTokenType::Tenant, AccessTokenType::User],
                 option,
-            ),
-            uuid,
-        )
-    }
-
-    /// Send a message. Automatic retries require a nonblank idempotency UUID.
-    pub async fn create(
-        &self,
-        body: &CreateMessageReqBody,
-        option: &RequestOption,
-    ) -> Result<CreateMessageResp, LarkError> {
-        body.receive_id.validate()?;
-        let payload = send_body(self.config, option, self.send_mode, body)?;
-        self.message_write("/open-apis/im/v1/messages", body.uuid.as_deref(), option)?
-            .query("receive_id_type", body.receive_id.receive_id_type())
+            )
+            .query("receive_id_type", recipient.receive_id_type()),
+            Destination::Reply { message_id, .. } => RestRequest::new(
+                self.config,
+                http::Method::POST,
+                "/open-apis/im/v1/messages/:message_id/reply",
+                vec![AccessTokenType::Tenant, AccessTokenType::User],
+                option,
+            )
+            .path_param("message_id", message_id.as_str()),
+        };
+        let (response, raw) = delivery_request(request, message.key())?
             .json_body(&payload)?
-            .send_response::<MessageRespData, CreateMessageResp>()
-            .await
+            .send::<MessageRespData>()
+            .await?;
+        MessageReceipt::for_send(response, raw.data, message)
     }
 
-    /// Reply to a message. Automatic retries require a nonblank idempotency UUID.
-    pub async fn reply(
-        &self,
-        message_id: &MessageId,
-        body: &ReplyMessageReqBody,
-        option: &RequestOption,
-    ) -> Result<ReplyMessageResp, LarkError> {
-        let payload = send_body(self.config, option, self.send_mode, body)?;
-        self.message_write(
-            "/open-apis/im/v1/messages/:message_id/reply",
-            body.uuid.as_deref(),
-            option,
-        )?
-        .path_param("message_id", message_id.as_str())
-        .json_body(&payload)?
-        .send_response::<MessageRespData, ReplyMessageResp>()
-        .await
-    }
-
+    /// Replace a shared IM card once using a tenant or user token. CardKit
+    /// entities use the CardKit update API.
     pub async fn patch(
         &self,
         message_id: &MessageId,
-        body: &PatchMessageReqBody,
+        card: &impl PatchableCard,
         option: &RequestOption,
     ) -> Result<EmptyResp, LarkError> {
         RestRequest::new(
@@ -1925,15 +1823,17 @@ impl<'a> MessageResource<'a> {
             option,
         )
         .path_param("message_id", message_id.as_str())
-        .json_body(body)?
+        .json_body(&delivery::Patch::new(card)?)?
         .send_empty()
         .await
     }
 
+    /// Edit text or a post once with a tenant or user token. A successful
+    /// edit may omit message data.
     pub async fn update(
         &self,
         message_id: &MessageId,
-        body: &UpdateMessageReqBody,
+        content: &EditableContent,
         option: &RequestOption,
     ) -> Result<UpdateMessageResp, LarkError> {
         RestRequest::new(
@@ -1944,11 +1844,12 @@ impl<'a> MessageResource<'a> {
             option,
         )
         .path_param("message_id", message_id.as_str())
-        .json_body(body)?
-        .send_response::<MessageRespData, UpdateMessageResp>()
+        .json_body(&delivery::Edit::new(content)?)?
+        .send_optional_response::<MessageRespData, UpdateMessageResp>()
         .await
     }
 
+    /// Recall a message once with a tenant or user token. An empty success is valid.
     pub async fn delete(
         &self,
         message_id: &MessageId,
@@ -2072,12 +1973,10 @@ impl<'a> MessageResource<'a> {
     pub async fn forward(
         &self,
         message_id: &MessageId,
+        target: ForwardTarget<'_>,
         uuid: Option<&str>,
-        body: &ForwardMessageReqBody,
         option: &RequestOption,
-    ) -> Result<ForwardMessageResp, LarkError> {
-        body.receive_id.validate()?;
-        let payload = send_body(self.config, option, self.send_mode, body)?;
+    ) -> Result<MessageReceipt, LarkError> {
         let request = RestRequest::new(
             self.config,
             http::Method::POST,
@@ -2086,22 +1985,22 @@ impl<'a> MessageResource<'a> {
             option,
         )
         .path_param("message_id", message_id.as_str());
-        forward_request(request, body.receive_id.receive_id_type(), uuid)?
-            .json_body(&payload)?
-            .send_response::<MessageRespData, ForwardMessageResp>()
-            .await
+        let (response, raw) = forward_request(request, target, None, uuid, self.send_mode)?
+            .send::<MessageRespData>()
+            .await?;
+        MessageReceipt::confirmed(response, raw.data, Some(target))
     }
 
-    /// Forward multiple messages together with a user or tenant token. No redirects.
+    /// Forward 1–100 messages from one chat with a user or tenant token.
+    /// Inspect `invalid_message_id_list` even on success. No redirects.
     /// A nonblank UUID enables retries for the same target (one-hour deduplication).
     pub async fn merge_forward(
         &self,
+        message_ids: &[MessageId],
+        target: ForwardTarget<'_>,
         uuid: Option<&str>,
-        body: &MergeForwardMessageReqBody,
         option: &RequestOption,
     ) -> Result<MergeForwardMessageResp, LarkError> {
-        body.receive_id.validate()?;
-        let payload = send_body(self.config, option, self.send_mode, body)?;
         let request = RestRequest::new(
             self.config,
             http::Method::POST,
@@ -2109,10 +2008,23 @@ impl<'a> MessageResource<'a> {
             vec![AccessTokenType::Tenant, AccessTokenType::User],
             option,
         );
-        forward_request(request, body.receive_id.receive_id_type(), uuid)?
-            .json_body(&payload)?
+        let response = forward_request(request, target, Some(message_ids), uuid, self.send_mode)?
             .send_response::<MergeForwardMessageRespData, MergeForwardMessageResp>()
-            .await
+            .await?;
+        let data = response
+            .data
+            .as_ref()
+            .ok_or_else(|| response.api_resp.missing_field("data"))?;
+        if let Some(message) = &data.message {
+            MessageReceipt::check_merged(&response.api_resp, message, target)?;
+        } else if data
+            .invalid_message_id_list
+            .as_ref()
+            .is_none_or(Vec::is_empty)
+        {
+            return Err(response.api_resp.missing_field("data.message"));
+        }
+        Ok(response)
     }
 
     pub async fn read_users(
@@ -2297,13 +2209,14 @@ impl<'a> ListMessageReactionQuery<'a> {
 }
 
 impl<'a> MessageReactionResource<'a> {
+    /// Add one reaction using a tenant or user token. No automatic resubmission.
     pub async fn create(
         &self,
         message_id: &MessageId,
-        body: &CreateMessageReactionReqBody,
+        reaction_type: &ReactionType,
         option: &RequestOption,
-    ) -> Result<CreateMessageReactionResp, LarkError> {
-        RestRequest::new(
+    ) -> Result<ReactionReceipt, LarkError> {
+        let (response, raw) = RestRequest::new(
             self.config,
             http::Method::POST,
             "/open-apis/im/v1/messages/:message_id/reactions",
@@ -2311,11 +2224,23 @@ impl<'a> MessageReactionResource<'a> {
             option,
         )
         .path_param("message_id", message_id.as_str())
-        .json_body(body)?
-        .send_response::<CreateMessageReactionRespData, CreateMessageReactionResp>()
-        .await
+        .json_body(&ReactionBody { reaction_type })?
+        .send::<CreateMessageReactionRespData>()
+        .await?;
+        let data = raw.data.ok_or_else(|| response.missing_field("data"))?;
+        let reaction_id = data
+            .reaction_id
+            .response_field(&response, "data.reaction_id")?
+            .clone();
+        Ok(ReactionReceipt {
+            message_id: message_id.clone(),
+            reaction_id,
+            data,
+            response,
+        })
     }
 
+    /// Remove this reaction once using the same identity that created it.
     pub async fn delete(
         &self,
         message_id: &MessageId,
@@ -3841,12 +3766,10 @@ impl<'a> ThreadResource<'a> {
     pub async fn forward(
         &self,
         thread_id: &ThreadId,
+        target: ForwardTarget<'_>,
         uuid: Option<&str>,
-        body: &ForwardThreadReqBody,
         option: &RequestOption,
-    ) -> Result<ForwardThreadResp, LarkError> {
-        body.receive_id.validate()?;
-        let payload = send_body(self.config, option, self.send_mode, body)?;
+    ) -> Result<MessageReceipt, LarkError> {
         let request = RestRequest::new(
             self.config,
             http::Method::POST,
@@ -3855,10 +3778,10 @@ impl<'a> ThreadResource<'a> {
             option,
         )
         .path_param("thread_id", thread_id.as_str());
-        forward_request(request, body.receive_id.receive_id_type(), uuid)?
-            .json_body(&payload)?
-            .send_response::<MessageRespData, ForwardThreadResp>()
-            .await
+        let (response, raw) = forward_request(request, target, None, uuid, self.send_mode)?
+            .send::<MessageRespData>()
+            .await?;
+        MessageReceipt::confirmed(response, raw.data, Some(target))
     }
 }
 
