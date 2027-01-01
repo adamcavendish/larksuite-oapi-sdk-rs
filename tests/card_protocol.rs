@@ -17,10 +17,14 @@ use larksuite_oapi_sdk_rs::event::{
     CardActionTriggerResponse, LegacyCardActionResponse, Toast, ToastI18n, ToastLevel,
     URLPreviewGetResponse,
 };
+use larksuite_oapi_sdk_rs::service::im::{
+    CardFormat, ContentKind, DecodedContent, MessageContentError,
+};
 use larksuite_oapi_sdk_rs::{EventError, LarkError};
 use serde::Deserialize;
 use serde_json::Value;
 
+const RECEIVED_MANIFEST: &str = include_str!("fixtures/card_protocol/received_cards.json");
 const V1_MANIFEST: &str = include_str!("fixtures/card_protocol/card_json_v1.json");
 const V2_MANIFEST: &str = include_str!("fixtures/card_protocol/card_json_v2.json");
 const CARDKIT_V1_MANIFEST: &str = include_str!("fixtures/card_protocol/cardkit_v1.json");
@@ -489,6 +493,82 @@ fn assert_reference_artifacts(environment: &str, source: &ImplementationSource) 
             );
         }
     }
+}
+
+#[test]
+fn received_cards_preserve_the_wire_body_and_read_only_declared_display_fields() {
+    let manifest: Value = serde_json::from_str(RECEIVED_MANIFEST).unwrap();
+    assert_eq!(manifest["schema_version"], 1);
+    assert_eq!(manifest["protocol"], "received-interactive-message");
+    let sources: Sources = serde_json::from_value(manifest["sources"].clone()).unwrap();
+    assert_eq!(sources.official_docs.accessed_on, "2027-01-01");
+    assert!(
+        sources
+            .official_docs
+            .urls
+            .iter()
+            .any(|url| url.ends_with("/message_content.md"))
+    );
+    for (environment, source) in [
+        ("CARD_PROTOCOL_GO_SDK_DIR", &sources.go_sdk),
+        ("CARD_PROTOCOL_CLI_DIR", &sources.lark_cli),
+    ] {
+        assert!(!source.artifacts.is_empty());
+        assert_reference_revision(environment, &source.revision);
+        assert_reference_artifacts(environment, source);
+    }
+    let mut seen = BTreeSet::new();
+    for fixture in manifest["fixtures"].as_array().unwrap() {
+        let id = fixture["id"].as_str().unwrap();
+        assert!(seen.insert(id), "{id}");
+        let raw = fixture["raw"].as_str().unwrap();
+        if id == "cli-wrapped" {
+            assert!(sources.lark_cli.artifacts.iter().any(|artifact| {
+                artifact
+                    .required_snippets
+                    .iter()
+                    .any(|snippet| snippet == raw)
+            }));
+        }
+        let result = DecodedContent::decode("interactive", raw);
+        if let Some(expected) = fixture["invalid_field"].as_str() {
+            let error = result.unwrap_err();
+            assert!(matches!(error.message_content_error(),
+                Some(MessageContentError::Json { field, .. }) if *field == expected));
+            assert!(!format!("{error:?} {error}").contains("private"));
+            continue;
+        }
+        let content = result.unwrap();
+        assert_eq!(content.raw(), Some(raw), "{id}");
+        let format = match fixture["format"].as_str().unwrap() {
+            "simplified" => CardFormat::Simplified,
+            "v1" => CardFormat::V1,
+            "v2" => CardFormat::V2,
+            "unknown" => CardFormat::Unknown,
+            other => panic!("unrecognized fixture format {other}"),
+        };
+        assert_eq!(
+            content.kind(),
+            &ContentKind::Interactive {
+                format,
+                wrapped: fixture["wrapped"].as_bool().unwrap(),
+            },
+            "{id}"
+        );
+        assert_eq!(content.text(), fixture["text"].as_str().unwrap(), "{id}");
+    }
+    assert_eq!(
+        seen,
+        BTreeSet::from([
+            "simplified",
+            "direct-v1",
+            "direct-v2",
+            "cli-wrapped",
+            "attachment",
+            "future",
+            "malformed",
+        ])
+    );
 }
 
 #[test]

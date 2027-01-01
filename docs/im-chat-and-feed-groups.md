@@ -179,6 +179,71 @@ Put forwarding keys in `query_params`. A blank key, duplicate query keys,
 an embedded query string or an unrecognized payload cannot enable a retry.
 Check the destination before resubmitting after an ambiguous timeout.
 
+## Reading received messages
+
+Use `message.decode()?` for an IM get, list, mget or forwarded child. The
+[event API](events-and-channels.md#im-message-receive-events) uses the same
+decoder. It checks the message ID and its relationships, then parses that
+item's embedded JSON locally. Use `decode_content(&options)` for a preview
+that does not need the identifiers.
+
+```rust
+use larksuite_oapi_sdk_rs::service::im::{ContentKind, DecodeOptions, Message, RenderStyle};
+use larksuite_oapi_sdk_rs::LarkError;
+
+fn preview(message: &Message) -> Result<Option<String>, LarkError> {
+    let options = DecodeOptions::default().locale("en_us").max_text_bytes(4096);
+    let decoded = message.decode_with(&options)?;
+    let content = decoded.content();
+    if matches!(content.kind(), ContentKind::Unknown | ContentKind::Deleted) {
+        return Ok(None);
+    }
+    // A non-text message can still carry downloadable attachments.
+    for attachment in content.attachments() {
+        let _request = attachment.download(decoded.message_id());
+    }
+    let rendered = content.render(RenderStyle::WithPlaceholders, 4096);
+    Ok(Some(rendered.into_string()))
+}
+```
+
+`text()` is a plain UTF-8 preview. Check `is_truncated()` separately, since
+an empty string can be valid. For example, an image has an attachment and
+no plain text. `parts()` preserves visible elements and unknown tags in
+order. `mentions()` lists references, including repetitions. Use the original
+mention records to verify identities. The SDK never fetches people, linked
+messages or resources while decoding. Treat all content, including
+`RenderStyle::Markdown`, as untrusted input.
+
+Rich text uses a direct body or one locale, preferring the requested locale
+then `zh_cn`, `en_us`, `ja_jp` and finally the first locale in lexical
+order. A nonempty `content_v2` wins over `content`. Code fences suppress
+inline mention and image expansion. A card may be simplified, a direct
+document, or wrapped in `json_card`. The reader extracts visible labels
+and referenced resources without rendering callback values or guessing at
+unknown components. See the [receive inventory](card-protocol.md#received-message-cards).
+Receiving a card does not validate it for sending.
+
+The default input budget is 1 MiB including mention keys, names and
+reparsed JSON strings. Decoding also limits retained part data to 1 MiB,
+nodes to 32,768, container depth to 48 (hard maximum 64) and nested JSON
+strings to 16. Exceeding a decode limit returns `MessageContentError::Limit`.
+The independent 64 KiB preview limit counts separators and the ellipsis,
+and leaves structured parts intact.
+
+### Migrating received fields
+
+REST `msg_type.as_str()` and event `content.as_str()` now borrow an optional
+string from `MessageField`. Use `invalid_value()` to inspect a wrong type.
+Replace direct REST `body.content` field access with `body.content()`. The
+original body is available through `body.raw()`, and `DecodedContent::raw()`
+borrows the original embedded string. It can contain private metadata.
+
+A future type keeps its name and raw content as `ContentKind::Unknown`.
+A deleted message skips parsing. Missing fields, incompatible types and
+malformed known content are separate `error.message_content_error()`
+cases. Decode each page item individually to keep other results available.
+
 ## Uploading files and images
 
 Call `client.im().upload` with one `UploadSource` and a user or tenant token.

@@ -931,10 +931,38 @@ can link the two messages. Its optional fields are `thread_id` for the root
 thread, `related_message_id` for the counterpart and `type_` for the numeric
 platform type. The SDK preserves unknown type values.
 
+Decode on demand with the same options used for
+[REST history](im-chat-and-feed-groups.md#reading-received-messages).
+The following function counts visible mention references in an event.
+An unknown message type remains available to the caller. A damaged known
+body returns a local error without embedding the author's text.
+
+```rust
+use larksuite_oapi_sdk_rs::events::im::P2MessageReceiveV1;
+use larksuite_oapi_sdk_rs::service::im::{ContentKind, DecodeOptions};
+use larksuite_oapi_sdk_rs::LarkError;
+
+fn mention_count(event: &P2MessageReceiveV1) -> Result<Option<usize>, LarkError> {
+    let options = DecodeOptions::default().locale("zh_cn");
+    let message = event.message.decode_with(&options)?;
+    let content = message.content();
+    if matches!(content.kind(), ContentKind::Unknown) {
+        return Ok(None);
+    }
+    Ok(Some(content.mentions().count()))
+}
+```
+
 ## Inbound message delivery
 
 `NormalizedMessage::from_event(event)?` checks message relationships and
-retains raw content alongside typed `Attachment` values. A malformed ID
+retains the original encoded body. Replace the old `text` and `resources`
+fields with `let body = message.decode_content(&DecodeOptions::default())?;`
+and use `body.text()` and `body.attachments()`. Resource placeholders require
+`RenderStyle::WithPlaceholders`. Meeting and calendar times are Unix
+milliseconds, so the application chooses a display timezone. The original
+body and structured mention records remain available even when decoding
+fails. A malformed ID
 stops automatic delivery before the bot identity lookup. Manual
 `accept_message` reports `RejectReason::InvalidIdentifier`. Group
 allowlists contain `ChatId` values. DM and sender allowlists contain

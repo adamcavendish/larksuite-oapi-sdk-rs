@@ -4,7 +4,7 @@ use crate::dpop::DPoPError;
 use crate::registration::RegistrationFailure;
 use crate::resp::CodeError;
 use crate::service::agent::AgentFailure;
-use crate::service::im::MessageResourceDownloadFailure;
+use crate::service::im::{MessageContentError, MessageResourceDownloadFailure};
 use crate::service::mail::MailAttachmentDownloadFailure;
 
 mod codec;
@@ -86,6 +86,9 @@ pub enum LarkError {
         /// Encoding failure without the serializer's error text.
         source: JsonError,
     },
+    /// An inbound message body could not be interpreted locally.
+    #[error("message content error: {0}")]
+    MessageContent(#[from] MessageContentError),
     /// An HTTP exchange failed.
     #[error(transparent)]
     Transport(#[from] TransportError),
@@ -351,10 +354,19 @@ impl LarkError {
             Self::Json(error)
             | Self::Transport(TransportError::InvalidResponse { source: error, .. })
             | Self::CardSerialization { source: error, .. }
+            | Self::MessageContent(MessageContentError::Json { source: error, .. })
             | Self::Event(
                 EventError::Body(error) | EventError::Payload(error) | EventError::Callback(error),
             )
             | Self::DPoPProof(DPoPError::Serialize(error)) => Some(error),
+            _ => None,
+        }
+    }
+
+    /// Inspect a local message decoding failure.
+    pub fn message_content_error(&self) -> Option<&MessageContentError> {
+        match self.cause() {
+            Self::MessageContent(error) => Some(error),
             _ => None,
         }
     }
@@ -511,6 +523,7 @@ impl LarkError {
             Self::Preflight { .. }
             | Self::IllegalParam(_)
             | Self::CardSerialization { .. }
+            | Self::MessageContent(_)
             | Self::DPoPProof(_)
             | Self::Token(_)
             | Self::Io(_)

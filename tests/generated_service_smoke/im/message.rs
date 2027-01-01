@@ -28,7 +28,7 @@ async fn im_get_message_by_query_smoke() {
             .and_then(|data| data.items.as_ref())
             .and_then(|items| items.first())
             .and_then(|message| message.body.as_ref())
-            .and_then(|body| body.content.as_deref()),
+            .and_then(|body| body.content()),
         Some("hello")
     );
     let request = requests.lock().unwrap().join("\n");

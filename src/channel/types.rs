@@ -13,12 +13,10 @@ use crate::id::UserIdentity;
 #[cfg(feature = "channel")]
 use crate::id::{AppId, ChatId, MessageId, PersonId, ReceivedId, ThreadId};
 #[cfg(feature = "channel")]
-use crate::service::im::{Attachment, SyncToChatInfo};
+use crate::service::im::{DecodeOptions, DecodedContent, MessageField, SyncToChatInfo};
 
 #[cfg(feature = "channel")]
 use super::identity::BotIdentity;
-#[cfg(feature = "channel")]
-use super::normalize::parse_content;
 
 #[cfg(feature = "channel")]
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -59,7 +57,7 @@ impl ChannelMention {
         matches!(
             mentioned_type.as_str(),
             "all" | "mention_all" | "at_all" | "user_all"
-        ) || matches!(key.as_str(), "all" | "@all")
+        ) || matches!(key.as_str(), "all" | "@all" | "@_all")
     }
 
     pub(super) fn matches_identity(&self, identity: &BotIdentity) -> bool {
@@ -95,15 +93,14 @@ pub struct NormalizedMessage {
     pub sync_to_chat_info: Option<SyncToChatInfo>,
     pub chat_type: String,
     pub message_type: String,
-    pub content: String,
-    pub text: Option<String>,
+    /// Original encoded body, including invalid fields. Use [Self::decode_content] to read it.
+    pub content: MessageField,
     pub create_time: String,
     pub update_time: String,
     pub sender: ChannelSender,
     pub mentions: Vec<ChannelMention>,
     pub mention_all: bool,
     pub mentioned_bot: bool,
-    pub resources: Vec<Attachment>,
 }
 
 #[cfg(feature = "channel")]
@@ -120,7 +117,6 @@ impl NormalizedMessage {
         let thread_id = ids.thread_id().cloned();
         let chat_id = ids.chat_id().cloned();
         let upper_message_id = ids.upper_message_id().cloned();
-        let normalized = parse_content(&event.message.message_type, &event.message.content);
         let mentions: Vec<_> = event
             .message
             .mentions
@@ -135,11 +131,7 @@ impl NormalizedMessage {
                 is_agent: mention.is_agent,
             })
             .collect();
-        let mention_all = mentions.iter().any(ChannelMention::is_mention_all)
-            || normalized
-                .text
-                .as_deref()
-                .is_some_and(|text| text.contains("@_all") || text.contains("@all"));
+        let mention_all = mentions.iter().any(ChannelMention::is_mention_all);
         Ok(Self {
             message_id,
             root_id,
@@ -151,7 +143,6 @@ impl NormalizedMessage {
             chat_type: event.message.chat_type,
             message_type: event.message.message_type,
             content: event.message.content,
-            text: normalized.text,
             create_time: event.message.create_time,
             update_time: event.message.update_time,
             sender: ChannelSender {
@@ -163,8 +154,17 @@ impl NormalizedMessage {
             mentions,
             mention_all,
             mentioned_bot: false,
-            resources: normalized.resources,
         })
+    }
+
+    /// Decode the original body with the same options as IM history and events.
+    /// A failed conversion leaves the raw message available.
+    pub fn decode_content(&self, options: &DecodeOptions) -> Result<DecodedContent<'_>, LarkError> {
+        let mentions = self
+            .mentions
+            .iter()
+            .map(|entry| (entry.key.as_str(), entry.name.as_str()));
+        DecodedContent::from_event_fields(&self.message_type, &self.content, options, mentions)
     }
 
     pub(super) fn apply_bot_identity(&mut self, identity: Option<&BotIdentity>) {

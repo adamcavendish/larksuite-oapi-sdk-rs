@@ -80,6 +80,20 @@ text, consistent with both pinned implementations. A callback replacement
 must preserve the original JSON version. These rules apply to typed helpers.
 Raw request models deliberately expose the wire fields.
 
+## Received message cards
+
+The [receive inventory](../tests/fixtures/card_protocol/received_cards.json)
+covers the simplified title and element rows documented for inbound IM,
+direct 1.0 and 2.0 documents, and the pinned CLI's `json_card` wrapper.
+The Go SDK models both message bodies as encoded strings. The CLI fixture
+demonstrates one possible representation of raw card content. A particular
+read method or tenant may return a different shape.
+
+The [message decoder](im-chat-and-feed-groups.md#reading-received-messages)
+extracts visible content. It keeps the encoded string, skips unknown tags
+and never constructs an outbound document from unvalidated input. Use the
+version-specific authoring API for replacements and replies.
+
 ## Callback and update coverage
 
 The [callback inventory](../tests/fixtures/card_protocol/card_callbacks.json)

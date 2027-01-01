@@ -7,6 +7,7 @@ use crate::id::{
     AppId, ChatId, MessageId, MessageIds, OpenId, ReceivedId, ThreadId, UnionId, UserId,
 };
 pub use crate::id::{SyncToChatInfo, UserIdentity};
+use crate::service::im::MessageField;
 
 // ── Event payload types ──
 
@@ -253,8 +254,9 @@ pub struct Message {
     pub chat_type: String,
     #[serde(default)]
     pub message_type: String,
-    #[serde(default)]
-    pub content: String,
+    /// Original encoded body. Decode it on demand with [Message::decode].
+    #[serde(default, skip_serializing_if = "MessageField::is_missing")]
+    pub content: MessageField,
     #[serde(default)]
     pub mentions: Vec<Mention>,
     /// Synchronization details when a topic reply is also sent to the chat.

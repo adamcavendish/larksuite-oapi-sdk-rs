@@ -6,8 +6,6 @@ mod handler;
 mod identity;
 mod messaging;
 #[cfg(feature = "channel")]
-mod normalize;
-#[cfg(feature = "channel")]
 mod policy;
 #[cfg(feature = "channel")]
 mod runtime;

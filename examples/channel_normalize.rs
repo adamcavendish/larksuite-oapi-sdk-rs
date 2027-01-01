@@ -1,4 +1,5 @@
 use larksuite_oapi_sdk_rs::channel::{Channel, ChannelPolicy};
+use larksuite_oapi_sdk_rs::service::im::DecodeOptions;
 use larksuite_oapi_sdk_rs::{EventDispatcher, LarkClient, LarkError};
 
 #[tokio::main]
@@ -15,7 +16,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .policy(ChannelPolicy::default().require_mention(false))
         .on_message(|message| async move {
             println!("received {} message", message.message_type);
-            for attachment in &message.resources {
+            let content = message.decode_content(&DecodeOptions::default())?;
+            for attachment in content.attachments() {
                 if attachment.download(&message.message_id).is_some() {
                     println!("downloadable message attachment");
                 }

@@ -233,7 +233,10 @@ fn mentioned_group_event(message_id: &str) -> P2MessageReceiveV1 {
 fn normalizes_text_message_content() {
     let event = message_event("om_1", MessageType::TEXT, r#"{"text":"hello"}"#);
     let message = NormalizedMessage::from_event(event).unwrap();
-    assert_eq!(message.text.as_deref(), Some("hello"));
+    assert_eq!(
+        message.decode_content(&Default::default()).unwrap().text(),
+        "hello"
+    );
 }
 
 #[cfg(feature = "channel")]
@@ -249,13 +252,13 @@ fn normalizes_go_channel_content_cases() {
         (
             MessageType::IMAGE,
             r#"{"image_key":"img_123"}"#,
-            "![image](img_123)",
+            "",
             vec![Attachment::Image("img_123".parse().unwrap())],
         ),
         (
             MessageType::FILE,
             r#"{"file_key":"file_123", "file_name":"test.txt"}"#,
-            r#"<file key="file_123" name="test.txt"/>"#,
+            "",
             vec![Attachment::File {
                 file_key: "file_123".parse().unwrap(),
                 file_name: Some("test.txt".into()),
@@ -264,13 +267,13 @@ fn normalizes_go_channel_content_cases() {
         (
             "folder",
             r#"{"file_key":"folder_123", "file_name":"my_folder"}"#,
-            r#"<folder key="folder_123" name="my_folder"/>"#,
+            "my_folder",
             Vec::new(),
         ),
         (
             MessageType::AUDIO,
             r#"{"file_key":"audio_123", "duration": 120000}"#,
-            r#"<audio key="audio_123" duration="2:00"/>"#,
+            "",
             vec![Attachment::Audio {
                 file_key: "audio_123".parse().unwrap(),
                 duration_ms: Some(120000),
@@ -279,7 +282,7 @@ fn normalizes_go_channel_content_cases() {
         (
             MessageType::MEDIA,
             r#"{"file_key":"video_123", "file_name":"vid.mp4", "duration": 65000, "image_key":"cover_1"}"#,
-            r#"<video key="video_123" name="vid.mp4" duration="1:05"/>"#,
+            "",
             vec![Attachment::Video {
                 file_key: "video_123".parse().unwrap(),
                 file_name: Some("vid.mp4".into()),
@@ -290,31 +293,31 @@ fn normalizes_go_channel_content_cases() {
         (
             MessageType::STICKER,
             r#"{"file_key":"sticker_123"}"#,
-            r#"<sticker key="sticker_123"/>"#,
+            "",
             vec![Attachment::Sticker("sticker_123".parse().unwrap())],
         ),
         (
             "hongbao",
             r#"{"text":"Happy New Year"}"#,
-            r#"<hongbao text="Happy New Year"/>"#,
+            "Happy New Year",
             Vec::new(),
         ),
         (
             "location",
             r#"{"name":"Beijing", "latitude":"39.9042", "longitude":"116.4074"}"#,
-            r#"<location name="Beijing" coords="lat:39.9042,lng:116.4074"/>"#,
+            "Beijing",
             Vec::new(),
         ),
         (
             MessageType::SHARE_CHAT,
             r#"{"chat_id":"chat_123"}"#,
-            r#"<group_card id="chat_123"/>"#,
+            "",
             Vec::new(),
         ),
         (
             MessageType::SHARE_USER,
             r#"{"user_id":"user_123"}"#,
-            r#"<contact_card id="user_123"/>"#,
+            "",
             Vec::new(),
         ),
         (
@@ -326,31 +329,31 @@ fn normalizes_go_channel_content_cases() {
         (
             "vote",
             r#"{"topic":"What's for lunch?", "options":["Pizza", "Burger"]}"#,
-            "<vote>\nWhat's for lunch?\n• Pizza\n• Burger\n</vote>",
+            "What's for lunch?\nPizza\nBurger",
             Vec::new(),
         ),
         (
             "video_chat",
             r#"{"topic":"Daily Sync", "start_time":"1609459200000"}"#,
-            "<meeting>\n📹 Daily Sync\n🕙 2021-01-01 08:00:00\n</meeting>",
+            "Daily Sync",
             Vec::new(),
         ),
         (
             "calendar",
             r#"{"summary":"Meeting", "start_time":"1609459200000", "end_time":"1609462800000"}"#,
-            "<calendar_invite>\n📅 Meeting\n🕙 2021-01-01 08:00:00 ~ 2021-01-01 09:00:00\n</calendar_invite>",
+            "Meeting",
             Vec::new(),
         ),
         (
             "todo",
             r#"{"summary":{"title":"Buy milk", "content":[[{"tag":"text","text":"From the store"}]]}, "due_time":"1609459200000"}"#,
-            "<todo>\nBuy milk\nFrom the store\nDue: 2021-01-01 08:00:00\n</todo>",
+            "Buy milk\nFrom the store",
             Vec::new(),
         ),
         (
             MessageType::INTERACTIVE,
             r#"{"config":{"wide_screen_mode":true}}"#,
-            "[interactive card]",
+            "",
             Vec::new(),
         ),
     ];
@@ -358,13 +361,14 @@ fn normalizes_go_channel_content_cases() {
     for (message_type, content, expected_text, expected_resources) in cases {
         let message =
             NormalizedMessage::from_event(message_event("om_norm", message_type, content)).unwrap();
+        let decoded = message.decode_content(&Default::default()).unwrap();
+        assert_eq!(decoded.text(), expected_text, "{message_type}");
         assert_eq!(
-            message.text.as_deref(),
-            Some(expected_text),
+            decoded.attachments().cloned().collect::<Vec<_>>(),
+            expected_resources,
             "{message_type}"
         );
-        assert_eq!(message.resources, expected_resources, "{message_type}");
-        assert_eq!(message.content, content);
+        assert_eq!(message.content.as_str(), Some(content));
     }
 }
 
@@ -376,12 +380,10 @@ fn normalizes_post_content_v2_and_rich_text_fallback() {
         MessageType::POST,
         r#"{"zh_cn": {"title":"Post Title", "content":[[{"tag":"text","text":"Hello "}, {"tag":"a", "text":"Link", "href":"https://example.com"}], [{"tag":"at", "user_id":"all"}], [{"tag":"img", "image_key":"img_abc"}]]}}"#,
     )).unwrap();
+    let post = post.decode_content(&Default::default()).unwrap();
+    assert_eq!(post.text(), "Post Title\nHello Link\n@all");
     assert_eq!(
-        post.text.as_deref(),
-        Some("**Post Title**\n\nHello [Link](https://example.com)\n@all\n![image](img_abc)")
-    );
-    assert_eq!(
-        post.resources,
+        post.attachments().cloned().collect::<Vec<_>>(),
         vec![Attachment::Image("img_abc".parse().unwrap())]
     );
 
@@ -390,12 +392,10 @@ fn normalizes_post_content_v2_and_rich_text_fallback() {
         MessageType::POST,
         r#"{"zh_cn":{"content_v2":[[{"tag":"md","text":"<at user_id=\"ou_123\">小明</at> hello ![image](img_key_123)"}]]}}"#,
     )).unwrap();
+    let content_v2 = content_v2.decode_content(&Default::default()).unwrap();
+    assert_eq!(content_v2.text(), "@小明 hello ");
     assert_eq!(
-        content_v2.text.as_deref(),
-        Some("@小明 hello ![image](img_key_123)")
-    );
-    assert_eq!(
-        content_v2.resources,
+        content_v2.attachments().cloned().collect::<Vec<_>>(),
         vec![Attachment::Image("img_key_123".parse().unwrap())]
     );
 
@@ -404,11 +404,12 @@ fn normalizes_post_content_v2_and_rich_text_fallback() {
         MessageType::POST,
         "{\"zh_cn\":{\"content_v2\":[[{\"tag\":\"md\",\"text\":\"Before\\n```go\\n<at user_id=\\\"ou_1\\\">name</at>\\n![image](k)\\n```\\nAfter\"}]]}}",
     )).unwrap();
+    let protected = protected.decode_content(&Default::default()).unwrap();
     assert_eq!(
-        protected.text.as_deref(),
-        Some("Before\n```go\n<at user_id=\"ou_1\">name</at>\n![image](k)\n```\nAfter")
+        protected.text(),
+        "Before\n```go\n<at user_id=\"ou_1\">name</at>\n![image](k)\n```\nAfter"
     );
-    assert!(protected.resources.is_empty());
+    assert!(protected.attachments().next().is_none());
 }
 
 #[cfg(feature = "channel")]
@@ -435,12 +436,10 @@ fn normalizes_root_post_content_with_one_image_resource() {
     .unwrap();
     let message = NormalizedMessage::from_event(event).unwrap();
 
+    let message = message.decode_content(&Default::default()).unwrap();
+    assert_eq!(message.text(), "Inspect this image");
     assert_eq!(
-        message.text.as_deref(),
-        Some("Inspect this image![image](img_v2_test)")
-    );
-    assert_eq!(
-        message.resources,
+        message.attachments().cloned().collect::<Vec<_>>(),
         vec![Attachment::Image("img_v2_test".parse().unwrap())]
     );
 }
@@ -503,6 +502,26 @@ fn group_policy_requires_bot_mention_by_default() {
     ));
     let result = state.accept_message(mentioned_group_event("om_mention"));
     assert!(matches!(result, ChannelDecision::Accepted(_)));
+}
+
+#[cfg(feature = "channel")]
+#[test]
+fn displayed_text_does_not_grant_group_admission() {
+    for body in [
+        r#"{"text":"@all"}"#,
+        r#"{"text":"@_all"}"#,
+        r#"{"text":"~~~\n@all\n~~~"}"#,
+    ] {
+        let event = message_event("om_text", MessageType::TEXT, body);
+        let state = ChannelState::new(
+            ChannelPolicy::default().respond_to_mention_all(true),
+            BotIdentityCacheConfig::default(),
+        );
+        assert!(matches!(
+            state.accept_message(event),
+            ChannelDecision::Rejected(_)
+        ));
+    }
 }
 
 #[cfg(feature = "channel")]
@@ -1375,7 +1394,8 @@ fn unusable_resource_keys_do_not_hide_the_raw_content() {
     for content in [r#"{"image_key":"   "}"#, r#"{"image_key":17}"#] {
         let message =
             NormalizedMessage::from_event(message_event("om_image", "image", content)).unwrap();
-        assert!(message.resources.is_empty());
-        assert_eq!(message.content, content);
+        let error = message.decode_content(&Default::default()).unwrap_err();
+        assert!(error.message_content_error().is_some());
+        assert_eq!(message.content.as_str(), Some(content));
     }
 }
