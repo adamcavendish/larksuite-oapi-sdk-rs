@@ -41,7 +41,7 @@ Most examples use this shape:
 | `card_action_handler` | Card callbacks | Verify a synthetic click, queue it once and acknowledge the duplicate | none (offline) | `cargo run --example card_action_handler` |
 | `ws_client` | WebSocket bot | Queue received text events, reply with an idempotency UUID, and optionally attach a trusted user channel | `APP_ID`, `APP_SECRET`, optional `WS_CHANNEL_TAG`, `USER_ACCESS_TOKEN` | `cargo run --features ws --example ws_client` |
 | `channel_send` | Messaging | Plan Markdown delivery and inspect progress after each part | `APP_ID`, `APP_SECRET`, `CHAT_ID`, optional `MESSAGE_UUID` | `cargo run --features messaging --example channel_send` |
-| `channel_normalize` | Channel helpers | Normalize incoming channel messages | `APP_ID`, `APP_SECRET` | `cargo run --features channel --example channel_normalize` |
+| `channel_normalize` | Channel runtime | Apply admission policy and decode messages on a one-minute connection | `APP_ID`, `APP_SECRET` | `cargo run --features channel --example channel_normalize` |
 
 ## Generated service examples
 
@@ -76,7 +76,7 @@ Use this table when translating code from the official Go SDK sample tree.
 | `sample/event/event.go` | `event_handler` | Register typed event callbacks on `EventDispatcher` |
 | `sample/ws/sample.go` | `ws_client` | Build a dispatcher, then start `client.ws_client(dispatcher)` with the `ws` feature |
 | `sample/card/card.go` | `card_send`, `card_template_send`, `card_action_handler` | Use versioned `card::v1` or `card::v2` documents for Card JSON, `TemplateMessage<T>` for published templates, and `EventDispatcher::on_card_action_trigger` for callbacks |
-| `sample/channel/main.go` | `channel_send`, `channel_normalize` | Use `messaging` for outbound operations and `channel` for inbound normalization and runtime policy |
+| `sample/channel/main.go` | `channel_send`, `channel_normalize` | Use `messaging` for ordered delivery and `channel` for inbound admission and runtime policy |
 | `sample/apiall/botv4`, `sample/apiall/okrv2` | `bot_search`, `okr_v2` | Prefer the dedicated typed resources; retain `go_compatibility` for endpoints not promoted to Rust resources |
 
 ## Typed resources vs GoCompatibilityEndpoint

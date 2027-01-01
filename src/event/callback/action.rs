@@ -39,8 +39,8 @@ pub struct CallbackAction(Arc<BTreeMap<String, JsonValue>>);
 
 redacted_debug!(CallbackAction);
 
-// Channel handlers and observers receive owned requests. Share the original
-// controls and form data without requiring serde's global rc feature.
+// Cloned callbacks share the original controls and form data without
+// requiring Serde's global rc feature.
 impl Serialize for CallbackAction {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         self.raw().serialize(serializer)

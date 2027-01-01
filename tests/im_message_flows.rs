@@ -2705,10 +2705,6 @@ mod media {
     #[cfg(feature = "messaging")]
     use std::io::{Seek, SeekFrom};
 
-    #[cfg(feature = "messaging")]
-    use larksuite_oapi_sdk_rs::service::im::{
-        Destination, OutboundContent, Recipient, SendMessage,
-    };
     use larksuite_oapi_sdk_rs::{LarkError, ParameterKind, RequestOption, SubmissionState};
     use serde_json::json;
     use tokio::io::{AsyncWriteExt, BufReader};
@@ -2719,7 +2715,8 @@ mod media {
         http_response_with_headers, mock_server_with_requests, read_request_parts, success,
     };
     use larksuite_oapi_sdk_rs::service::im::{
-        Attachment, MediaDuration, MediaUpload, UploadFileType, UploadSource,
+        Attachment, Destination, MediaDuration, MediaUpload, OutboundContent, Recipient,
+        SendMessage, UploadFileType, UploadSource,
     };
 
     fn part(boundary: &str, key: &str, value: &str) -> String {
@@ -3114,7 +3111,6 @@ mod media {
         server.abort();
     }
 
-    #[cfg(feature = "messaging")]
     #[tokio::test]
     async fn a_failed_send_does_not_consume_or_reupload_the_attachment() {
         for (upload, kind) in uploads()
@@ -3145,7 +3141,7 @@ mod media {
                 OutboundContent::attachment(&attachment),
             )
             .uuid("same-retry");
-            let messaging = client.channel_messaging();
+            let messaging = client.im().message;
             let error = messaging.send(&input, &option).await.unwrap_err();
             assert_eq!(error.submission_state(), SubmissionState::Unconfirmed);
             assert_eq!(sent.lock().unwrap().len(), 2);
@@ -4097,9 +4093,8 @@ async fn encoded_json_limits_include_metadata_unicode_and_both_levels_of_escapin
     server.abort();
 }
 
-#[cfg(feature = "messaging")]
 #[tokio::test]
-async fn a_long_text_is_one_complete_message_even_through_channel_messaging() {
+async fn a_long_text_is_one_complete_message() {
     let (addr, server, requests) =
         mock_server_with_requests(vec![success(json!({"message_id":"om_ok"}))]).await;
     let client = client_for(addr);
@@ -4110,7 +4105,8 @@ async fn a_long_text_is_one_complete_message_even_through_channel_messaging() {
     )
     .uuid("only-once");
     client
-        .channel_messaging()
+        .im()
+        .message
         .send(&request, &batch_tenant())
         .await
         .unwrap();

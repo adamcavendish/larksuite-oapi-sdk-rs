@@ -1,39 +1,24 @@
-#[cfg(feature = "channel")]
+//! Opt-in admission, tenant identity and delivery state for inbound events.
+//! Use the IM service for single messages, uploads and downloads.
+
 mod builder;
-#[cfg(feature = "channel")]
 mod handler;
-#[cfg(feature = "channel")]
 mod identity;
-mod messaging;
-#[cfg(feature = "channel")]
 mod policy;
-#[cfg(feature = "channel")]
 mod runtime;
-#[cfg(feature = "channel")]
 mod state;
 mod types;
-#[cfg(feature = "channel")]
 mod util;
 
-pub use messaging::ChannelMessaging;
-pub use types::ChannelMention;
-
-#[cfg(feature = "channel")]
 pub use builder::ChannelBuilder;
-#[cfg(feature = "channel")]
 pub use identity::{BotIdentity, BotIdentityCacheConfig};
-#[cfg(feature = "channel")]
 pub use policy::{ChannelPolicy, DmMode};
-#[cfg(feature = "channel")]
 pub use runtime::Channel;
-#[cfg(feature = "channel")]
 pub use types::{
-    BotMembership, BotMembershipAction, ChannelDecision, ChannelEvent, ChannelSender,
-    NormalizedCardAction, NormalizedMessage, NormalizedReaction, ReactionAction, RejectEvent,
-    RejectReason,
+    BotMembership, BotMembershipAction, ChannelContext, ChannelDecision, ChannelEvent,
+    ChannelMention, ChannelSender, NormalizedCardAction, NormalizedMessage, NormalizedReaction,
+    ReactionAction, RejectEvent, RejectReason,
 };
 
-#[cfg(test)]
-mod messaging_tests;
 #[cfg(test)]
 mod tests;
