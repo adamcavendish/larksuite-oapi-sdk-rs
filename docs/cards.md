@@ -1,36 +1,82 @@
 # Cards
 
-The SDK keeps Card JSON 1.0, Card JSON 2.0, CardKit, and published Card Builder
-templates as separate protocols. Choose the smallest surface that matches the
-message lifecycle you need.
+Choose the input that matches the operation. A Card JSON draft is editable.
+Validating it produces a read-only document. IM, callbacks and CardKit each
+encode that document for their own wire format.
 
-## Send a Card JSON document
+| Input | IM create or reply | IM PATCH | Callback replacement | CardKit entity |
+| --- | --- | --- | --- | --- |
+| `v1::CardDocument` | Yes | Shared only | `raw` 1.0 | Unsupported |
+| `v2::CardDocument` | Yes | Yes | `raw` 2.0 | Create or replace |
+| `TemplateMessage<T>` | Yes | Shared template | `template` | Create from a new-generation template |
+| `CardEntityMessage` | Send the entity once | Unsupported | Unsupported | Update by entity ID |
 
-Build a versioned Card JSON value, then create a `CardDocument` before passing
-it to IM or channel message helpers. `CardDocument::new` validates the document;
-outbound interactive-card helpers deliberately reject arbitrary serializable
-values.
+## Validate once and reuse a 2.0 card
 
-[`examples/card_send.rs`](../examples/card_send.rs) sends a validated Card JSON
-1.0 document through the IM create-message API:
+```rust
+use larksuite_oapi_sdk_rs::card::{cardkit, v2};
+use larksuite_oapi_sdk_rs::event::CallbackCard;
+use larksuite_oapi_sdk_rs::service::im::v1::{
+    CreateMessageReqBody, PatchMessageReqBody, ReplyMessageReqBody,
+};
 
-```sh
-APP_ID=... APP_SECRET=... CHAT_ID=oc_... cargo run --example card_send
+let body = v2::Body::new().element(v2::Element::Markdown(
+    v2::Markdown::new("Ready").element_id("answer"),
+));
+let document = v2::CardDocument::new(
+    v2::Card::new().config(v2::Config::new().update_multi()).body(body),
+)?;
+
+let send = CreateMessageReqBody::interactive_card("oc_chat", &document)?;
+let reply = ReplyMessageReqBody::interactive_card(&document)?;
+let patch = PatchMessageReqBody::interactive_card(&document)?;
+let callback = CallbackCard::raw(&document);
+let entity = cardkit::CardDocument::from(&document);
+let create = entity.create_request()?;
+
+assert_eq!(send.content, reply.content);
+assert_eq!(send.content, patch.content);
+assert_eq!(send.content, create.data);
+assert_eq!(create.r#type.as_deref(), Some("card_json"));
+assert_eq!(serde_json::to_value(callback)?["data"]["schema"], "2.0");
+assert!(std::ptr::eq(document.card(), entity.card()));
+# Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-Use `card::v1` for Card JSON 1.0. Use `card::v2` for Card JSON 2.0; its root,
-shared-card requirements, and element-identifier rules are incompatible with
-1.0.
+IM create and reply send `msg_type: "interactive"` with a JSON string in
+`content`. PATCH sends only `content`. CardKit create sends `type: "card_json"`
+with a JSON string in `data`. Full replacement nests the same envelope in
+`card` with a sequence and idempotency key. A `raw` callback carries the
+document as a JSON **object** in `data`. Preserve the original card version
+when answering a card action. The callback itself may lack that information.
 
-## Author Card JSON 2.0 layouts safely
+`cardkit::CardDocument::from(document)` consumes the document. Passing a
+reference shares the same immutable card. Use `document.card()` to inspect
+it, or `document.into_card()` to resume editing. The latter copies the tree
+only if another owner still shares it. Validate an edited draft again.
 
-`CardDocument::new` remains the final strict protocol gate. For dynamic
-authoring, `CardDocument::new_with_diagnostic` preserves the original
-`ValidationError` and also returns a stable code, a JSON Pointer, the violated
-constraint, and relevant legal values. Do not parse its display string.
+IM PATCH requires a shared original and replacement, the original sending
+identity, and a message sent within 14 days. The platform also enforces the
+update rate and checks published template settings. Use IM PUT for text or
+rich text. Locally the IM helpers limit encoded content to 30 KiB. The server
+can also count expanded template data and styling. CardKit limits the encoded
+`data` field to 3,000,000 characters on create and 1,000,000 on replacement.
 
-`ColumnSet` has constructors for the three legal width branches. They emit the
-wire shape required by Card JSON 2.0 and leave document validation enabled:
+## Compose controls without handwritten JSON
+
+Run `cargo run --example card_controls` offline. The
+[example](../examples/card_controls.rs) prints three complete cards.
+
+* `ColumnSet::equal_buttons` gives each button a weight of one, sets
+  `flex_mode` to `none` and fills its column. A `CollapsiblePanel` holds details.
+* `Form` combines `StaticSelect`, `MultiStaticSelect`, multiline `Input` and a
+  named submit button. Give every form a unique name. Give every control in
+  a form a nonblank name unique across the card, even across different forms.
+* A streaming Markdown element has the ID `answer` and the separate button
+  row has the ID `actions`. Replace the whole row by ID to change the actions
+  without overwriting the answer.
+
+For unequal widths, use a checked layout constructor.
 
 ```rust
 use larksuite_oapi_sdk_rs::card::v2::{
@@ -41,65 +87,221 @@ use larksuite_oapi_sdk_rs::card::v2::{
 let automatic = Element::ColumnSet(ColumnSet::automatic([
     AutoColumn::new().element(Element::Markdown(Markdown::new("auto"))),
 ]));
-
 let fixed = Element::ColumnSet(ColumnSet::fixed([
     FixedColumn::new(FixedColumnWidth::pixels(160)?)
         .element(Element::Markdown(Markdown::new("fixed"))),
 ]));
-
 let weighted = Element::ColumnSet(ColumnSet::weighted([
     WeightedColumn::new(ColumnWeight::new(3)?)
         .element(Element::Markdown(Markdown::new("weighted"))),
 ]));
-
 let card = Card::new()
     .config(Config::new().update_multi())
     .body(Body::new().element(automatic).element(fixed).element(weighted));
-let _document = CardDocument::new(card)?;
-# Ok::<(), larksuite_oapi_sdk_rs::card::v2::ValidationError>(())
+let document = CardDocument::new(card)?;
+# Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-The `Padding`, `Margin`, `Spacing::pixels`, `FixedColumnWidth`, and
-`ColumnWeight` constructors encode the documented finite pixel/range grammar.
-Existing string-oriented builders remain supported for compatibility and are
-still validated by `CardDocument`.
+An outbound 2.0 callback behavior carries an object. Use
+`Behavior::callback_typed(&action)?` for a serializable application type, or
+`Behavior::callback(value)` for dynamic data checked when the card is
+validated. Buttons and interactive containers also support `open_url`.
+Form buttons use `form_action` instead of `behaviors`. Incoming actions may
+carry legacy strings. Preserve those strings verbatim.
 
-## Stream a CardKit document
+## Validate dynamic input offline
 
-CardKit accepts a validated Card JSON 2.0 `card::cardkit::CardDocument`.
-`LarkClient::cardkit_cards()` creates the entity; send that entity once with a
-`card::cardkit::CardEntityMessage` through IM before beginning ordered updates.
-Keep one update session for full-document, settings, element, and content
-updates; each successful mutation advances its sequence. CardKit entities have
-the documented 14-day lifetime and may be sent only once.
+Select the version explicitly. A 1.0 card has top-level `elements` and may
+omit `schema`. The SDK requires `schema: "2.0"`, `config.update_multi: true`
+and `body.elements` when authoring 2.0 cards. A received payload can contain
+server fields outside this authoring schema.
 
-[`examples/cardkit_stream.rs`](../examples/cardkit_stream.rs) creates a
-streaming CardKit card and replaces a Markdown element's complete content:
+```rust
+use larksuite_oapi_sdk_rs::JsonValue;
+use larksuite_oapi_sdk_rs::card::v2::{CardDocument, ValidationError};
 
-```sh
-APP_ID=... APP_SECRET=... CHAT_ID=oc_... cargo run --example cardkit_stream
+let value: JsonValue = serde_json::from_str(r#"{
+    "schema":"2.0", "config":{"update_multi":true},
+    "body":{"elements":[
+        {"tag":"markdown","content":"First","element_id":"status"},
+        {"tag":"markdown","content":"Second","element_id":"status"}
+    ]}
+}"#)?;
+let failure = CardDocument::from_json(value).unwrap_err();
+assert!(matches!(failure.error, ValidationError::DuplicateElementId(_)));
+assert_eq!(failure.diagnostic.code, "duplicate_element_id");
+assert_eq!(failure.diagnostic.path, "/body/elements/1/element_id");
+# Ok::<(), serde_json::Error>(())
 ```
 
-## Send a published Card Builder template
+`CardDocument::new_with_diagnostic(draft)` returns the same typed failure
+for an editable model. `Card::validate_with_diagnostic()` checks a borrowed
+draft. A pointer identifies the failing field or the closest known container
+when the decoder cannot descend any further. Unknown field names and locale
+keys stop the pointer at their container. An undeclared table column identifies
+its row by index. The empty pointer denotes the root. Use the error variant
+or diagnostic code for control flow. Raw request
+bodies remain available when a platform feature requires its own wire format.
 
-Card Builder's editor and builder-only components are not a Card JSON AST.
-Send a published template with `TemplateMessage<T>`, where `T: Serialize` is
-your application's template-variable object. The SDK requires that it serialize
-to a JSON object; `TemplateMessage<JsonValue>` remains available for dynamic
-bindings.
+## Send a published template
 
-[`examples/card_template_send.rs`](../examples/card_template_send.rs) sends a
-typed published template:
+```rust
+use larksuite_oapi_sdk_rs::card::template::TemplateMessage;
+use larksuite_oapi_sdk_rs::event::CallbackCard;
+use larksuite_oapi_sdk_rs::service::im::v1::CreateMessageReqBody;
+use serde::Serialize;
 
-```sh
-APP_ID=... APP_SECRET=... CHAT_ID=oc_... CARD_TEMPLATE_ID=... \
-  cargo run --example card_template_send
+#[derive(Serialize)]
+struct Values<'a> {
+    title: &'a str,
+    count: u32,
+}
+
+let template = TemplateMessage::with_variables(
+    "template-id", Values { title: "Open items", count: 0 },
+)?.template_version_name("1.0.0")?;
+let send = CreateMessageReqBody::interactive_card("oc_chat", &template)?;
+let replacement = CallbackCard::template(template);
+assert_eq!(serde_json::to_value(replacement)?["data"]["template_variable"]["count"], 0);
+# Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-## Handle callbacks
+Omitting the version selects the latest published version. Template IDs,
+versions and binding names must be nonblank. The SDK serializes the variables
+once and requires a JSON object. Serialization or validation errors propagate
+before a request or callback response exists. Dynamic callers can start with
+`TemplateMessage::new(id)?` and use `template_variables(object)?` or
+`template_variable(name, value)?`.
 
-Card callbacks are inbound events. Use
-[`examples/card_action_handler.rs`](../examples/card_action_handler.rs) for a
-typed `CardActionHandler` that returns a callback response. Application-level
-authorization, routing, deduplication, and state management remain the
-application's responsibility.
+For CardKit, `client.cardkit_cards().create_from_template(&template, &option)`
+creates an entity from a new-generation template. The server checks the
+template generation and permissions.
+
+The SDK also retains separate template instance APIs that take
+`cardkit::CardTemplate` for creation and `TemplateVariables` for updates.
+The current [CardKit resource list](https://open.feishu.cn/document/cardkit-v1/feishu-card-resource-overview)
+omits `card_instances`. Check availability for your deployment before using
+those methods. Their fixtures test the SDK's existing request format only.
+Use `TemplateVariables::from_serializable(values)?` or
+`TemplateVariables::new(json)?` to construct those bindings.
+
+## Migrate 1.0 builders
+
+```rust
+use std::collections::BTreeMap;
+use larksuite_oapi_sdk_rs::card::v1::{
+    Action, ActionComponent, ActionLayout, Button, Card, CardDocument, Config,
+    Element, Header, Markdown, Text, WidthMode,
+};
+use larksuite_oapi_sdk_rs::service::im::v1::CreateMessageReqBody;
+
+let button = Button::new(Text::plain("Approve"))
+    .value_typed(&BTreeMap::from([("action", "approve")]))?;
+let row = Action::new()
+    .layout(ActionLayout::Flow)
+    .action(ActionComponent::Button(button));
+let document = CardDocument::new(
+    Card::new()
+        .config(Config::new().width_mode(WidthMode::Fill).update_multi(true))
+        .header(Header::new("Request"))
+        .element(Element::Markdown(Markdown::new("Ready for review")))
+        .element(Element::Action(row)),
+)?;
+let send = CreateMessageReqBody::interactive_card("oc_chat", &document)?;
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+The retired unversioned builders map to these `card::v1` APIs.
+
+| Previous API | Replacement |
+| --- | --- |
+| `MessageCard`, `card::Card`, arbitrary `.element(impl Serialize)` | `Card` with `Element` variants, then `CardDocument::new`. For complete dynamic cards, use `CardDocument::from_json`. |
+| `MessageCardConfig`, `CardConfig`, `wide_screen_mode` | `Config` with `width_mode(WidthMode::Fill)` for a wide card or `WidthMode::Default` for the client default. |
+| `MessageCardHeader`, `CardHeader`, `TemplateColor` | `Header` with `HeaderText` and `TemplateColor`. |
+| `MessageCardPlainText`, `MessageCardLarkMd`, `TextObject` | `Text::plain` and `Text::lark_md`. Use `TextTag`, `TextAlign` and `lines(u32)`. |
+| `MessageCardI18nElements`, `I18nElements`, localized text structs | `BTreeMap<Locale, Vec<Element>>` or `BTreeMap<Locale, String>`. Use `i18n_elements`, `i18n_content` or `HeaderText::i18n`. |
+| `CardUrl`, `MessageCardURL` | `MultiUrl::new(url)` or `MultiUrl::default()` with all three platform URLs. |
+| `div`, `DivElement`, `md`, `MarkdownElement`, `hr` | `Element::Div(Div::new(text))`, `Element::Markdown(Markdown::new(content))` and `Element::Hr`. Use `DivField::short(true)` for compact fields. |
+| `ImgElement`, `ImageMode`, `NoteElement`, `NoteContent` | `Image::new(key, alt)` with `ImageScale` or the historical `mode: Some(LegacyImageMode::…)` field. Put `NoteElement::Text` and `NoteElement::Image` inside `Note`. |
+| `ColumnSetElement`, `ColumnElement`, `FormElement` | `ColumnSet`, `Column` and `Form`, with versioned `ColumnFlexMode`. |
+| `ChartElement`, `ChartMdElement` | `Chart::new(spec)` with a `JsonValue` chart specification and `ChartColorTheme`. |
+| `ActionElement`, `MessageCardAction`, `MessageCardActionLayout` | `Action::new().action(component)`, `ActionComponent` variants and `ActionLayout`. |
+| `button`, `ButtonComponent`, `MessageCardActionConfirm` | `Button::new(text)`, `ButtonType`, `value_typed(&data)?` and `Confirm::new(title, text)`. |
+| `MessageCardEmbedSelectOption`, `MessageCardEmbedSelectMenuBase` and its static, multi and person variants | `SelectOption`, `StaticSelect`, `MultiStaticSelect`, `PersonSelect` or `MultiPersonSelect`. Use `selected_values` for multiple initial selections. |
+| `OverflowComponent` and date/time picker components | `Overflow`, `DatePicker`, `TimePicker` or `DatetimePicker` with `PickerBase`. |
+| `TemplateCard`, arbitrary `CallbackCard::raw` values | `CallbackCard::template(template)` or `CallbackCard::raw(&document)`. |
+
+## Operations rejected at compile time
+
+The positive examples above construct each input before using it. These
+counterexamples illustrate the type boundaries.
+
+An editable draft cannot be sent directly.
+
+```compile_fail
+use larksuite_oapi_sdk_rs::card::v2::Card;
+use larksuite_oapi_sdk_rs::service::im::v1::ReplyMessageReqBody;
+
+let _ = ReplyMessageReqBody::interactive_card(&Card::new());
+```
+
+CardKit document creation and replacement require a validated 2.0 card.
+
+```compile_fail
+use larksuite_oapi_sdk_rs::card::{cardkit, v1};
+
+let old = v1::CardDocument::new(v1::Card::new()).unwrap();
+let _ = cardkit::CardDocument::from(&old);
+```
+
+A published template has its own creation operation.
+
+```compile_fail
+use larksuite_oapi_sdk_rs::card::{cardkit, template::TemplateMessage};
+
+let template = TemplateMessage::new("template-id").unwrap();
+let _ = cardkit::CardDocument::from(&template);
+```
+
+An existing entity goes through IM creation or reply, then CardKit updates.
+
+```rust
+use larksuite_oapi_sdk_rs::card::cardkit::CardEntityMessage;
+use larksuite_oapi_sdk_rs::service::im::v1::CreateMessageReqBody;
+
+let entity = CardEntityMessage::new("card-id")?;
+let send = CreateMessageReqBody::interactive_card("oc_chat", &entity)?;
+# Ok::<(), larksuite_oapi_sdk_rs::LarkError>(())
+```
+
+```compile_fail
+use larksuite_oapi_sdk_rs::card::cardkit::CardEntityMessage;
+use larksuite_oapi_sdk_rs::service::im::v1::PatchMessageReqBody;
+
+let entity = CardEntityMessage::new("card-id").unwrap();
+let _ = PatchMessageReqBody::interactive_card(&entity);
+```
+
+```compile_fail
+use larksuite_oapi_sdk_rs::card::cardkit::CardEntityMessage;
+use larksuite_oapi_sdk_rs::event::CallbackCard;
+
+let entity = CardEntityMessage::new("card-id").unwrap();
+let _ = CallbackCard::raw(&entity);
+```
+
+## Run a live example
+
+The following examples use application credentials and send real requests.
+Set `APP_ID`, `APP_SECRET` and `CHAT_ID` in the environment first.
+
+* [card_send](../examples/card_send.rs) sends a validated 1.0 card.
+* [cardkit_stream](../examples/cardkit_stream.rs) creates a 2.0 entity,
+  sends it once and replaces the complete content of a Markdown element.
+  Keep a single update session per entity. CardKit entities expire after 14 days.
+* [card_template_send](../examples/card_template_send.rs) sends a published
+  template and additionally requires `CARD_TEMPLATE_ID`.
+
+For inbound interactions, see the
+[card action handler](../examples/card_action_handler.rs). Authorization,
+deduplication and application state remain the caller's responsibility.

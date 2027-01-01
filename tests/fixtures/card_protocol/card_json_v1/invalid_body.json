@@ -1,0 +1,4 @@
+{
+  "schema": "1.0",
+  "body": {"elements": [{"tag": "markdown", "content": "Wrong root"}]}
+}

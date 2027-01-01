@@ -1,0 +1,12 @@
+{
+  "schema": "2.0",
+  "config": {"streaming_mode": true, "update_multi": true},
+  "body": {"elements": [
+    {"tag": "markdown", "element_id": "answer", "content": "Preparing"},
+    {"tag": "column_set", "element_id": "actions", "flex_mode": "none", "columns": [
+      {"tag": "column", "width": "weighted", "weight": 1, "elements": [
+        {"tag": "button", "text": {"tag": "plain_text", "content": "Stop"}, "width": "fill", "behaviors": [{"type": "callback", "value": {"action": "stop"}}]}
+      ]}
+    ]}
+  ]}
+}

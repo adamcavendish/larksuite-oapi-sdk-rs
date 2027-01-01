@@ -1,19 +1,35 @@
 //! Typed Card JSON 1.0 composition.
 //!
-//! This module is the modern Card JSON 1.0 root. It deliberately does not add
-//! new fields to the historical [`crate::card::Card`] builder, so a future
-//! `card::v2` root can model its incompatible structure directly.
+//! Card JSON 1.0 uses top-level elements and direct action fields. Use
+//! [`crate::card::v2`] for a 2.0 body and behavior arrays.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
-use crate::{JsonValue, LarkError};
 use serde::{Deserialize, Serialize};
 
-pub use super::TemplateColor;
+use crate::{JsonValue, LarkError};
+
+pub use super::{TemplateColor, ValidationDiagnostic};
+
+/// A validation failure and a JSON Pointer into a Card JSON 1.0 document.
+pub type CardValidationError = super::CardValidationError<ValidationError>;
+
+/// Optional explicit discriminator for a Card JSON 1.0 document.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SchemaVersion {
+    /// The explicit 1.0 wire value. Omission also selects this version.
+    #[serde(rename = "1.0")]
+    V1,
+}
 
 /// Card JSON 1.0 root.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Card {
+    /// Omit for the default Card JSON 1.0 format.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub schema: Option<SchemaVersion>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub config: Option<Config>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -68,17 +84,50 @@ impl Card {
     }
 }
 
-/// An immutable Card JSON 1.0 document that has passed protocol validation.
+/// An immutable, validated Card JSON 1.0 document.
+///
+/// Clones share the card. Only [`Self::into_card`] returns an editable draft.
 #[derive(Debug, Clone)]
 pub struct CardDocument {
-    card: Card,
+    card: Arc<Card>,
 }
 
 impl CardDocument {
-    /// Validate a Card JSON 1.0 document before an outbound Card transport uses it.
+    /// Validate and retain a draft for the supported card transports.
     pub fn new(card: Card) -> Result<Self, ValidationError> {
         card.validate()?;
-        Ok(Self { card })
+        Ok(Self {
+            card: Arc::new(card),
+        })
+    }
+
+    /// Validate a draft while preserving the concrete location of a failure.
+    pub fn new_with_diagnostic(card: Card) -> Result<Self, Box<CardValidationError>> {
+        card.check()?;
+        Ok(Self {
+            card: Arc::new(card),
+        })
+    }
+
+    /// Decode and validate dynamic input. The closest known JSON Pointer is
+    /// returned for a schema mismatch, without echoing the original payload.
+    pub fn from_json(value: JsonValue) -> Result<Self, Box<CardValidationError>> {
+        if !value.is_object() {
+            return Err(ValidationError::InvalidDocument.at(""));
+        }
+        if value.get("schema").is_some_and(|schema| schema != "1.0") {
+            return Err(ValidationError::InvalidSchema.at("/schema"));
+        }
+        if value
+            .get("config")
+            .is_some_and(|config| !config.is_object())
+        {
+            return Err(ValidationError::InvalidDocument.at("/config"));
+        }
+        let error = ValidationError::InvalidDocument;
+        let code = error.code();
+        let card = super::diagnostic::decode(value, error, code)?;
+        Self::new_with_diagnostic(card)
     }
 
     /// Inspect the validated Card JSON 1.0 document.
@@ -86,15 +135,16 @@ impl CardDocument {
         &self.card
     }
 
-    /// Return to an editable Card JSON 1.0 document.
-    ///
-    /// The returned Card must be validated again before it can be sent.
+    /// Return to an editable draft, copying only if this document is shared.
+    /// The draft must be validated again before sending.
     pub fn into_card(self) -> Card {
-        self.card
+        Arc::unwrap_or_clone(self.card)
     }
+}
 
-    pub(crate) fn encoded_content(&self) -> Result<String, LarkError> {
-        serde_json::to_string(&self.card).map_err(LarkError::Json)
+impl Serialize for CardDocument {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.card().serialize(serializer)
     }
 }
 
@@ -108,6 +158,7 @@ impl TryFrom<Card> for CardDocument {
 
 /// Card JSON 1.0 configuration supported by the modern root.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Config {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub enable_forward: Option<bool>,
@@ -169,6 +220,7 @@ impl Config {
 
 /// Named font-size and color definitions available to Card JSON 1.0 elements.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CardStyle {
     #[serde(skip_serializing_if = "BTreeMap::is_empty", default)]
     pub text_size: BTreeMap<String, CustomTextSize>,
@@ -194,6 +246,7 @@ impl CardStyle {
 
 /// Desktop, mobile, and compatibility font-size token values.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CustomTextSize {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default: Option<String>,
@@ -226,6 +279,7 @@ impl CustomTextSize {
 
 /// Per-theme RGBA color definition.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CustomColor {
     pub light_mode: String,
     pub dark_mode: String,
@@ -242,6 +296,7 @@ impl CustomColor {
 
 /// Global Card JSON 1.0 fallback configuration.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Fallback {
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub trigger_conditions: Vec<FallbackCondition>,
@@ -260,7 +315,12 @@ impl Fallback {
 
 /// One condition that triggers the client-wide fallback display.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "type", content = "value", rename_all = "snake_case")]
+#[serde(
+    tag = "type",
+    content = "value",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
 pub enum FallbackCondition {
     MinClientVersion(String),
     ElementTags(Vec<String>),
@@ -277,6 +337,7 @@ pub enum WidthMode {
 
 /// Platform-specific navigation target.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MultiUrl {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
@@ -314,6 +375,7 @@ impl MultiUrl {
 
 /// Full Card JSON 1.0 header baseline.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Header {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<HeaderText>,
@@ -377,6 +439,7 @@ impl Header {
 
 /// Header text uses the `i18n` field defined for header title and subtitle.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct HeaderText {
     pub tag: TextTag,
     pub content: String,
@@ -427,6 +490,7 @@ impl HeaderIcon {
 
 /// Standard icon token and optional semantic color.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct StandardIcon {
     pub token: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -457,6 +521,7 @@ impl StandardIcon {
 
 /// Uploaded icon reference.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CustomIcon {
     pub img_key: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -475,6 +540,7 @@ impl CustomIcon {
 /// A newer icon-library reference used by headers and person lists. Unlike a
 /// `standard_icon`, this object intentionally has no `tag` member on the wire.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UdIcon {
     pub token: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -491,6 +557,7 @@ impl UdIcon {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct IconStyle {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub color: Option<Color>,
@@ -498,6 +565,7 @@ pub struct IconStyle {
 
 /// Header suffix tag.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct HeaderTag {
     pub tag: HeaderTagKind,
     pub text: HeaderText,
@@ -677,6 +745,7 @@ pub enum Locale {
 
 /// Card text object with a closed text tag.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Text {
     pub tag: TextTag,
     pub content: String,
@@ -767,6 +836,7 @@ pub enum TextAlign {
 pub enum Element {
     Div(Div),
     Markdown(Markdown),
+    #[serde(deserialize_with = "deserialize_divider")]
     Hr,
     Img(Image),
     ImgCombination(ImageCombination),
@@ -794,8 +864,18 @@ pub enum Element {
     Checker(Checker),
 }
 
+// Serde's unit-variant visitor otherwise discards every field after the tag.
+fn deserialize_divider<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<(), D::Error> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Divider {}
+
+    Divider::deserialize(deserializer).map(|_| ())
+}
+
 /// Ordinary text block.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Div {
     pub text: Text,
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
@@ -834,6 +914,7 @@ impl Div {
 
 /// Secondary text field in a [`Div`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DivField {
     pub is_short: bool,
     pub text: Text,
@@ -855,6 +936,7 @@ impl DivField {
 
 /// Markdown block.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Markdown {
     pub content: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -901,6 +983,7 @@ impl Markdown {
 
 /// Image display element.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Image {
     pub img_key: String,
     pub alt: Text,
@@ -1009,6 +1092,7 @@ pub enum ChartColorTheme {
 
 /// Native VChart display element.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Chart {
     pub chart_spec: JsonValue,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1055,6 +1139,7 @@ impl Chart {
 
 /// A compact multi-image layout.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ImageCombination {
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub img_list: Vec<ImageReference>,
@@ -1088,6 +1173,7 @@ pub enum ImageCombinationMode {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ImageReference {
     pub img_key: String,
 }
@@ -1101,6 +1187,7 @@ impl ImageReference {
 
 /// A person identity displayed by a card.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Person {
     pub user_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1142,6 +1229,7 @@ pub enum PersonStyle {
 
 /// A horizontal list of card users.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PersonList {
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub persons: Vec<PersonReference>,
@@ -1172,6 +1260,7 @@ impl PersonList {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PersonReference {
     pub id: String,
 }
@@ -1184,6 +1273,7 @@ impl PersonReference {
 /// A data table. Rows are intentionally JSON objects because their keys are
 /// defined by the caller's [`TableColumn::name`] values.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Table {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub page_size: Option<u8>,
@@ -1214,6 +1304,7 @@ impl Table {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TableHeaderStyle {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text_align: Option<TextAlign>,
@@ -1241,6 +1332,7 @@ impl TableHeaderStyle {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TableColumn {
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1291,6 +1383,7 @@ pub enum TableDataType {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct NumberFormat {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub precision: Option<u8>,
@@ -1302,6 +1395,7 @@ pub struct NumberFormat {
 
 /// Inline note content permits text and images only.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Note {
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub elements: Vec<NoteElement>,
@@ -1319,14 +1413,19 @@ impl Note {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[allow(clippy::large_enum_variant)] // `note` has a deliberately richer image form.
-#[serde(untagged)]
+#[serde(tag = "tag")]
 pub enum NoteElement {
-    Text(Text),
+    /// A note image includes its own `img` discriminator.
+    #[serde(rename = "img")]
     Image(Image),
+    /// The text object already carries its `plain_text` or `lark_md` tag.
+    #[serde(untagged)]
+    Text(Text),
 }
 
 /// Click action supported by display containers in Card JSON 1.0.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct OpenUrl {
     pub multi_url: MultiUrl,
 }
@@ -1339,6 +1438,7 @@ impl OpenUrl {
 
 /// A responsive group of columns.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ColumnSet {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub horizontal_spacing: Option<String>,
@@ -1385,7 +1485,11 @@ pub enum VerticalAlign {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Column {
+    /// The discriminator for a column inside a 1.0 column set.
+    #[serde(default)]
+    pub tag: ColumnTag,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub background_style: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1404,6 +1508,15 @@ pub struct Column {
     pub elements: Vec<Element>,
 }
 
+/// The wire discriminator of a Card JSON 1.0 column.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ColumnTag {
+    /// A column in a column set.
+    #[default]
+    #[serde(rename = "column")]
+    Column,
+}
+
 impl Column {
     pub fn new() -> Self {
         Self::default()
@@ -1416,6 +1529,7 @@ impl Column {
 
 /// A card container whose contents have one shared link action.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct InteractiveContainer {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub width: Option<String>,
@@ -1464,6 +1578,7 @@ impl InteractiveContainer {
 /// A collapsible section. The header is a normal text object and the body is
 /// a list of v1 card elements.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CollapsiblePanel {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub background_color: Option<String>,
@@ -1497,6 +1612,7 @@ impl CollapsiblePanel {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CollapsiblePanelHeader {
     pub title: Text,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1534,6 +1650,7 @@ pub enum PanelIconPosition {
     FollowText,
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PanelBorder {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
@@ -1543,6 +1660,7 @@ pub struct PanelBorder {
 
 /// Collects a group of form controls for one callback submission.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Form {
     pub name: String,
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
@@ -1564,9 +1682,11 @@ impl Form {
 
 /// An action row, including all Card JSON 1.0 controls that can appear there.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Action {
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub actions: Vec<ActionComponent>,
+    /// The arrangement of actions in this row.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub layout: Option<ActionLayout>,
 }
@@ -1575,17 +1695,27 @@ impl Action {
     pub fn new() -> Self {
         Self::default()
     }
+    /// Choose the layout of the 1.0 action row.
+    pub fn layout(mut self, layout: ActionLayout) -> Self {
+        self.layout = Some(layout);
+        self
+    }
+
     pub fn action(mut self, action: ActionComponent) -> Self {
         self.actions.push(action);
         self
     }
 }
 
+/// Layout options for Card JSON 1.0 action rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ActionLayout {
+    /// Arrange two actions per row.
     Bisected,
+    /// Arrange three actions per row.
     Trisection,
+    /// Flow actions according to the available width.
     Flow,
 }
 
@@ -1606,23 +1736,11 @@ pub enum ActionComponent {
 }
 
 /// Components that may be placed in a `div.extra` slot.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[allow(clippy::large_enum_variant)] // `div.extra` shares the action-component ergonomics.
-#[serde(tag = "tag", rename_all = "snake_case")]
-pub enum Extra {
-    Button(Button),
-    Overflow(Overflow),
-    SelectStatic(StaticSelect),
-    MultiSelectStatic(MultiStaticSelect),
-    SelectPerson(PersonSelect),
-    MultiSelectPerson(MultiPersonSelect),
-    DatePicker(DatePicker),
-    PickerTime(TimePicker),
-    PickerDatetime(DatetimePicker),
-}
+pub type Extra = ActionComponent;
 
 /// The confirmation dialog used by callback-capable controls.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Confirm {
     pub title: Text,
     pub text: Text,
@@ -1660,6 +1778,7 @@ pub enum ControlSize {
 /// A direct URL or callback button. Card JSON 1.0 uses `url`, `multi_url`,
 /// and `value` directly; it intentionally has no Card JSON 2.0 `behaviors`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Button {
     pub text: Text,
     #[serde(skip_serializing_if = "Option::is_none", rename = "type")]
@@ -1716,6 +1835,19 @@ impl Button {
         self.button_type = Some(value);
         self
     }
+    /// Serialize v1 callback data as a string or object without interpreting strings as JSON.
+    pub fn value_typed(self, value: &impl Serialize) -> Result<Self, LarkError> {
+        let value = JsonValue::from_serializable(value)
+            .map_err(|_| LarkError::CardSerialization { field: "value" })?;
+        if !value.is_object() && !value.is_string() {
+            return Err(LarkError::InvalidParameter {
+                field: "value",
+                requirement: "expected a string or an object",
+            });
+        }
+        Ok(self.value(value))
+    }
+
     pub fn value(mut self, value: JsonValue) -> Self {
         self.value = Some(value);
         self
@@ -1750,6 +1882,7 @@ pub enum FormActionType {
 
 /// A selectable option shared by static selects and overflow controls.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SelectOption {
     pub text: Text,
     pub value: String,
@@ -1774,6 +1907,7 @@ impl SelectOption {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Overflow {
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub options: Vec<SelectOption>,
@@ -1794,6 +1928,7 @@ impl Overflow {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct StaticSelect {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub placeholder: Option<Text>,
@@ -1824,6 +1959,7 @@ impl StaticSelect {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MultiStaticSelect {
     #[serde(flatten)]
     pub select: StaticSelect,
@@ -1832,6 +1968,7 @@ pub struct MultiStaticSelect {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PersonSelect {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub placeholder: Option<Text>,
@@ -1850,6 +1987,7 @@ pub struct PersonSelect {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MultiPersonSelect {
     #[serde(flatten)]
     pub select: PersonSelect,
@@ -1859,6 +1997,7 @@ pub struct MultiPersonSelect {
 
 /// Common fields of the three Card JSON 1.0 date/time pickers.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PickerBase {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub placeholder: Option<Text>,
@@ -1875,6 +2014,7 @@ pub struct PickerBase {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DatePicker {
     #[serde(flatten)]
     pub base: PickerBase,
@@ -1885,6 +2025,7 @@ pub struct DatePicker {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TimePicker {
     #[serde(flatten)]
     pub base: PickerBase,
@@ -1893,6 +2034,7 @@ pub struct TimePicker {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DatetimePicker {
     #[serde(flatten)]
     pub base: PickerBase,
@@ -1903,6 +2045,7 @@ pub struct DatetimePicker {
 /// A free-text input. It is an element because it may be displayed outside an
 /// action row; `name` and `required` become meaningful inside a form.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Input {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
@@ -1952,6 +2095,7 @@ pub enum ImageSelectLayout {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ImageSelectOption {
     pub img_key: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1977,6 +2121,7 @@ impl ImageSelectOption {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ImageSelect {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub style: Option<ImageSelectStyle>,
@@ -2013,6 +2158,7 @@ impl ImageSelect {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CheckerButtonArea {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pc_display_rule: Option<CheckerButtonDisplayRule>,
@@ -2028,6 +2174,7 @@ pub enum CheckerButtonDisplayRule {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CheckedStyle {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub show_strikethrough: Option<bool>,
@@ -2038,6 +2185,7 @@ pub struct CheckedStyle {
 /// Checkbox-like task control. Unlike Card JSON 2.0 this v1 model exposes its
 /// callback payload through `value` and does not serialize `behaviors`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Checker {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
@@ -2068,174 +2216,249 @@ pub struct Checker {
 }
 
 /// Validation errors for constraints that cannot be represented by Rust types.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum ValidationError {
+    /// The JSON shape cannot be decoded as this version of the card schema.
+    #[error("invalid Card JSON 1.0 document")]
+    InvalidDocument,
+    /// A v1 card may omit its schema or specify 1.0.
+    #[error("expected Card JSON 1.0")]
+    InvalidSchema,
+    /// Direct callback values in 1.0 accept strings and objects.
+    #[error("v1 callback value must be a string or an object")]
+    InvalidCallbackValue,
+    #[error("card_link needs url or all platform-specific URL fields")]
     InvalidCardLink,
+    #[error("fallback.trigger_conditions must not be empty")]
     EmptyFallback,
-    #[deprecated(note = "both header tag lists are valid; localized tags take precedence")]
-    HeaderTagLocalizationConflict,
+    #[error("column_set.columns must not be empty")]
     EmptyColumns,
+    #[error("action.actions must not be empty")]
     EmptyActionRow,
-    EmptyForm {
-        name: String,
-    },
+    #[error("form {name:?} must contain at least one element")]
+    EmptyForm { name: String },
+    #[error("select_img.options must not be empty")]
     EmptyImageSelect,
+    #[error("img_combination.img_list must not be empty")]
     EmptyImageCombination,
+    #[error("img_combination.combination_mode is required")]
     MissingImageCombinationMode,
+    #[error("img_combination has too many images for its combination_mode")]
     InvalidImageCombinationCount,
+    #[error("person.user_id must not be empty")]
     EmptyPersonId,
+    #[error("person_list.persons must not be empty")]
     EmptyPersonList,
+    #[error("collapsible_panel.header is required")]
     MissingPanelHeader,
+    #[error("overflow.options must not be empty")]
     EmptyOverflow,
+    #[error("select_static.options must not be empty")]
     EmptyStaticSelect,
+    #[error("table.page_size {0} is outside 1..=10")]
     InvalidTablePageSize(u8),
+    #[error("table.columns must not be empty")]
     TableHasNoColumns,
+    #[error("table row {row} contains an undeclared column")]
     UnknownTableRowColumn {
-        column: String,
+        /// Zero-based index of the affected row.
+        row: usize,
     },
 }
 
-#[allow(deprecated)] // Formats the retained, deprecated compatibility variant.
-impl std::fmt::Display for ValidationError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl ValidationError {
+    /// A stable identifier for this Card JSON 1.0 validation rule.
+    pub fn code(&self) -> &'static str {
         match self {
-            Self::InvalidCardLink => {
-                formatter.write_str("card_link needs url or all platform-specific URL fields")
-            }
-            Self::EmptyFallback => {
-                formatter.write_str("fallback.trigger_conditions must not be empty")
-            }
-            Self::HeaderTagLocalizationConflict => formatter
-                .write_str("both header tag lists are valid; localized tags take precedence"),
-            Self::EmptyColumns => formatter.write_str("column_set.columns must not be empty"),
-            Self::EmptyActionRow => formatter.write_str("action.actions must not be empty"),
-            Self::EmptyForm { name } => {
-                write!(formatter, "form {name:?} must contain at least one element")
-            }
-            Self::EmptyImageSelect => formatter.write_str("select_img.options must not be empty"),
-            Self::EmptyImageCombination => {
-                formatter.write_str("img_combination.img_list must not be empty")
-            }
-            Self::MissingImageCombinationMode => {
-                formatter.write_str("img_combination.combination_mode is required")
-            }
-            Self::InvalidImageCombinationCount => {
-                formatter.write_str("img_combination has too many images for its combination_mode")
-            }
-            Self::EmptyPersonId => formatter.write_str("person.user_id must not be empty"),
-            Self::EmptyPersonList => formatter.write_str("person_list.persons must not be empty"),
-            Self::MissingPanelHeader => formatter.write_str("collapsible_panel.header is required"),
-            Self::EmptyOverflow => formatter.write_str("overflow.options must not be empty"),
-            Self::EmptyStaticSelect => {
-                formatter.write_str("select_static.options must not be empty")
-            }
-            Self::InvalidTablePageSize(size) => {
-                write!(formatter, "table.page_size {size} is outside 1..=10")
-            }
-            Self::TableHasNoColumns => formatter.write_str("table.columns must not be empty"),
-            Self::UnknownTableRowColumn { column } => {
-                write!(formatter, "table row contains undeclared column {column:?}")
-            }
+            Self::InvalidDocument => "invalid_document",
+            Self::InvalidSchema => "invalid_schema",
+            Self::InvalidCallbackValue => "invalid_callback_value",
+            Self::InvalidCardLink => "invalid_card_link",
+            Self::EmptyFallback => "empty_fallback",
+            Self::EmptyColumns => "empty_columns",
+            Self::EmptyActionRow => "empty_action_row",
+            Self::EmptyForm { .. } => "empty_form",
+            Self::EmptyImageSelect => "empty_image_select",
+            Self::EmptyImageCombination => "empty_image_combination",
+            Self::MissingImageCombinationMode => "missing_image_combination_mode",
+            Self::InvalidImageCombinationCount => "invalid_image_combination_count",
+            Self::EmptyPersonId => "empty_person_id",
+            Self::EmptyPersonList => "empty_person_list",
+            Self::MissingPanelHeader => "missing_panel_header",
+            Self::EmptyOverflow => "empty_overflow",
+            Self::EmptyStaticSelect => "empty_static_select",
+            Self::InvalidTablePageSize(_) => "invalid_table_page_size",
+            Self::TableHasNoColumns => "table_has_no_columns",
+            Self::UnknownTableRowColumn { .. } => "unknown_table_row_column",
         }
+    }
+
+    fn at(self, path: &str) -> Box<CardValidationError> {
+        let code = self.code();
+        CardValidationError::at(self, code, path.to_owned())
+    }
+
+    fn location(self) -> Box<CardValidationError> {
+        let field = match self {
+            Self::EmptyActionRow => "/actions",
+            Self::EmptyColumns | Self::TableHasNoColumns => "/columns",
+            Self::EmptyForm { .. } => "/elements",
+            Self::EmptyImageCombination | Self::InvalidImageCombinationCount => "/img_list",
+            Self::MissingImageCombinationMode => "/combination_mode",
+            Self::EmptyPersonId => "/user_id",
+            Self::EmptyPersonList => "/persons",
+            Self::MissingPanelHeader => "/header",
+            Self::EmptyImageSelect | Self::EmptyOverflow | Self::EmptyStaticSelect => "/options",
+            Self::InvalidTablePageSize(_) => "/page_size",
+            Self::UnknownTableRowColumn { row } => return self.at(&format!("/rows/{row}")),
+            Self::InvalidCallbackValue => "/value",
+            _ => "",
+        };
+        self.at(field)
     }
 }
 
-impl std::error::Error for ValidationError {}
-
 impl Card {
-    /// Check the v1 cross-field constraints before serializing or sending a card.
+    /// Check Card JSON 1.0 cross-field constraints.
     pub fn validate(&self) -> Result<(), ValidationError> {
+        self.check().map_err(|failure| failure.error)
+    }
+
+    /// Return a stable code and a pointer to the invalid field.
+    pub fn validate_with_diagnostic(&self) -> Result<(), ValidationDiagnostic> {
+        self.check().map_err(|failure| failure.diagnostic)
+    }
+
+    fn check(&self) -> Result<(), Box<CardValidationError>> {
         if self.card_link.as_ref().is_some_and(|link| {
-            link.url.is_none()
-                && (link.android_url.is_none() || link.ios_url.is_none() || link.pc_url.is_none())
+            !super::valid_link(
+                link.url.as_deref(),
+                link.android_url.as_deref(),
+                link.ios_url.as_deref(),
+                link.pc_url.as_deref(),
+            )
         }) {
-            return Err(ValidationError::InvalidCardLink);
+            return Err(ValidationError::InvalidCardLink.at("/card_link"));
         }
         if self
             .fallback
             .as_ref()
             .is_some_and(|fallback| fallback.trigger_conditions.is_empty())
         {
-            return Err(ValidationError::EmptyFallback);
+            return Err(ValidationError::EmptyFallback.at("/fallback/trigger_conditions"));
         }
-        for element in &self.elements {
-            validate_element(element)?;
-        }
+        check_elements(&self.elements)?;
         if let Some(localized) = &self.i18n_elements {
-            for elements in localized.values() {
-                for element in elements {
-                    validate_element(element)?;
-                }
+            for (locale, elements) in localized {
+                check_elements(elements).map_err(|mut failure| {
+                    let locale = super::diagnostic::locale_name(locale);
+                    failure.diagnostic.path = failure.diagnostic.path.replacen(
+                        "/elements",
+                        &format!("/i18n_elements/{locale}"),
+                        1,
+                    );
+                    failure
+                })?;
             }
         }
         Ok(())
     }
 }
 
-fn validate_element(element: &Element) -> Result<(), ValidationError> {
+fn check_elements(elements: &[Element]) -> Result<(), Box<CardValidationError>> {
+    for (index, element) in elements.iter().enumerate() {
+        check_element(element)
+            .map_err(|failure| failure.prefixed(&format!("/elements/{index}")))?;
+    }
+    Ok(())
+}
+
+fn check_element(element: &Element) -> Result<(), Box<CardValidationError>> {
     match element {
-        Element::ColumnSet(set) if set.columns.is_empty() => Err(ValidationError::EmptyColumns),
         Element::ColumnSet(set) => {
-            for column in &set.columns {
-                for element in &column.elements {
-                    validate_element(element)?;
-                }
+            if set.columns.is_empty() {
+                return Err(ValidationError::EmptyColumns.location());
+            }
+            for (index, column) in set.columns.iter().enumerate() {
+                check_elements(&column.elements)
+                    .map_err(|failure| failure.prefixed(&format!("/columns/{index}")))?;
             }
             Ok(())
         }
-        Element::InteractiveContainer(container) => {
-            for element in &container.elements {
-                validate_element(element)?;
-            }
-            Ok(())
-        }
+        Element::InteractiveContainer(container) => check_elements(&container.elements),
         Element::CollapsiblePanel(panel) if panel.header.is_none() => {
-            Err(ValidationError::MissingPanelHeader)
+            Err(ValidationError::MissingPanelHeader.location())
         }
-        Element::CollapsiblePanel(panel) => {
-            for element in &panel.elements {
-                validate_element(element)?;
-            }
-            Ok(())
-        }
+        Element::CollapsiblePanel(panel) => check_elements(&panel.elements),
         Element::Form(form) if form.elements.is_empty() => Err(ValidationError::EmptyForm {
             name: form.name.clone(),
-        }),
-        Element::Form(form) => {
-            for element in &form.elements {
-                validate_element(element)?;
-            }
-            Ok(())
         }
-        Element::Action(action) if action.actions.is_empty() => {
-            Err(ValidationError::EmptyActionRow)
-        }
+        .location()),
+        Element::Form(form) => check_elements(&form.elements),
         Element::Action(action) => {
-            for action in &action.actions {
-                validate_action(action)?;
+            if action.actions.is_empty() {
+                return Err(ValidationError::EmptyActionRow.location());
+            }
+            for (index, action) in action.actions.iter().enumerate() {
+                validate_action(action)
+                    .map_err(|error| error.location().prefixed(&format!("/actions/{index}")))?;
             }
             Ok(())
         }
+        Element::Div(div) => div
+            .extra
+            .as_ref()
+            .map_or(Ok(()), validate_action)
+            .map_err(|error| error.location().prefixed("/extra")),
+        _ => validate_leaf(element).map_err(ValidationError::location),
+    }
+}
+
+fn validate_leaf(element: &Element) -> Result<(), ValidationError> {
+    let value = match element {
         Element::SelectImg(select) if select.options.is_empty() => {
-            Err(ValidationError::EmptyImageSelect)
+            return Err(ValidationError::EmptyImageSelect);
         }
-        Element::ImgCombination(combination) => validate_image_combination(combination),
-        Element::Person(person) if person.user_id.is_empty() => Err(ValidationError::EmptyPersonId),
+        Element::ImgCombination(combination) => return validate_image_combination(combination),
+        Element::Person(person) if person.user_id.trim().is_empty() => {
+            return Err(ValidationError::EmptyPersonId);
+        }
         Element::PersonList(list) if list.persons.is_empty() => {
-            Err(ValidationError::EmptyPersonList)
+            return Err(ValidationError::EmptyPersonList);
         }
         Element::Overflow(overflow) if overflow.options.is_empty() => {
-            Err(ValidationError::EmptyOverflow)
+            return Err(ValidationError::EmptyOverflow);
         }
         Element::SelectStatic(select) if select.options.is_empty() => {
-            Err(ValidationError::EmptyStaticSelect)
+            return Err(ValidationError::EmptyStaticSelect);
         }
         Element::MultiSelectStatic(select) if select.select.options.is_empty() => {
-            Err(ValidationError::EmptyStaticSelect)
+            return Err(ValidationError::EmptyStaticSelect);
         }
-        Element::Table(table) => validate_table(table),
-        _ => Ok(()),
+        Element::Table(table) => return validate_table(table),
+        Element::Button(button) => &button.value,
+        Element::Overflow(overflow) => &overflow.value,
+        Element::SelectStatic(select) => &select.value,
+        Element::MultiSelectStatic(select) => &select.select.value,
+        Element::SelectPerson(select) => &select.value,
+        Element::MultiSelectPerson(select) => &select.select.value,
+        Element::DatePicker(picker) => &picker.base.value,
+        Element::PickerTime(picker) => &picker.base.value,
+        Element::PickerDatetime(picker) => &picker.base.value,
+        Element::Input(input) => &input.value,
+        Element::SelectImg(select) => &select.value,
+        Element::Checker(checker) => &checker.value,
+        _ => return Ok(()),
+    };
+    validate_callback(value.as_ref())
+}
+
+fn validate_callback(value: Option<&JsonValue>) -> Result<(), ValidationError> {
+    if value.is_some_and(|value| !value.is_string() && !value.is_object()) {
+        return Err(ValidationError::InvalidCallbackValue);
     }
+    Ok(())
 }
 
 fn validate_image_combination(combination: &ImageCombination) -> Result<(), ValidationError> {
@@ -2268,7 +2491,19 @@ fn validate_action(action: &ActionComponent) -> Result<(), ValidationError> {
         ActionComponent::MultiSelectStatic(select) if select.select.options.is_empty() => {
             Err(ValidationError::EmptyStaticSelect)
         }
-        _ => Ok(()),
+        ActionComponent::Button(button) => validate_callback(button.value.as_ref()),
+        ActionComponent::Overflow(overflow) => validate_callback(overflow.value.as_ref()),
+        ActionComponent::SelectStatic(select) => validate_callback(select.value.as_ref()),
+        ActionComponent::MultiSelectStatic(select) => {
+            validate_callback(select.select.value.as_ref())
+        }
+        ActionComponent::SelectPerson(select) => validate_callback(select.value.as_ref()),
+        ActionComponent::MultiSelectPerson(select) => {
+            validate_callback(select.select.value.as_ref())
+        }
+        ActionComponent::DatePicker(picker) => validate_callback(picker.base.value.as_ref()),
+        ActionComponent::PickerTime(picker) => validate_callback(picker.base.value.as_ref()),
+        ActionComponent::PickerDatetime(picker) => validate_callback(picker.base.value.as_ref()),
     }
 }
 
@@ -2281,12 +2516,10 @@ fn validate_table(table: &Table) -> Result<(), ValidationError> {
     {
         return Err(ValidationError::InvalidTablePageSize(size));
     }
-    for row in &table.rows {
+    for (index, row) in table.rows.iter().enumerate() {
         for name in row.keys() {
             if !table.columns.iter().any(|column| column.name == *name) {
-                return Err(ValidationError::UnknownTableRowColumn {
-                    column: name.clone(),
-                });
+                return Err(ValidationError::UnknownTableRowColumn { row: index });
             }
         }
     }

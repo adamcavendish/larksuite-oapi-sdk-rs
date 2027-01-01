@@ -1,0 +1,14 @@
+{
+  "schema": "2.0",
+  "config": {"update_multi": true},
+  "body": {"elements": [
+    {"tag": "form", "name": "first", "elements": [
+      {"tag": "input", "name": "action"},
+      {"tag": "button", "name": "submit1", "form_action_type": "submit"}
+    ]},
+    {"tag": "form", "name": "second", "elements": [
+      {"tag": "input", "name": "action"},
+      {"tag": "button", "name": "submit2", "form_action_type": "submit"}
+    ]}
+  ]}
+}

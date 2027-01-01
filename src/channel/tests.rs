@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::card::v1::{Card, CardDocument, Header};
+use crate::card::v1::{Card, CardDocument, Config, Header};
 #[cfg(feature = "channel")]
 use crate::event::{CardActionTriggerResponse, EventDispatcher, EventReq};
 use crate::events::common::UserId;
@@ -62,7 +62,8 @@ async fn deprecated_channel_messaging_methods_compile(
     let _ = channel
         .edit_card(
             "om_message",
-            &CardDocument::new(Card::new()).expect("empty Card JSON 1.0 is valid"),
+            &CardDocument::new(Card::new().config(Config::new().update_multi(true)))
+                .expect("shared card"),
             option,
         )
         .await;
@@ -1142,8 +1143,12 @@ async fn channel_edit_card_uses_message_patch_contract() {
     let response = messaging
         .edit_card(
             "om_card",
-            &CardDocument::new(Card::new().header(Header::new("Updated")))
-                .expect("test Card JSON 1.0 document must be valid"),
+            &CardDocument::new(
+                Card::new()
+                    .config(Config::new().update_multi(true))
+                    .header(Header::new("Updated")),
+            )
+            .expect("test Card JSON 1.0 document must be valid"),
             &RequestOption::default(),
         )
         .await

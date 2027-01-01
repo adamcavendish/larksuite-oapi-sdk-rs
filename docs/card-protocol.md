@@ -53,6 +53,33 @@ Before implementing or accepting an embedded-protocol change:
    new card feature cannot merge with only a builder unit test that asserts the
    implementation's own JSON.
 
+## Document and transport boundaries
+
+The [1.0](../tests/fixtures/card_protocol/card_json_v1.json),
+[2.0](../tests/fixtures/card_protocol/card_json_v2.json),
+[Card Builder](../tests/fixtures/card_protocol/card_builder.json) and
+[CardKit](../tests/fixtures/card_protocol/cardkit_v1.json) inventories
+record the official URLs, access dates, implementation revisions and
+observed discrepancies. See [Cards](cards.md) for the operation matrix and
+migration examples.
+
+A 1.0 document may omit its schema or use the explicit `"1.0"` discriminator.
+The 2.0 schema describes a shared default and allows an omitted body in some
+contexts. The SDK retains its stricter authoring contract of explicit
+`config.update_multi: true` and `body.elements`. Both versions support a
+default card link or all three platform-specific links. Button callback
+values in 1.0 support strings and objects. In 2.0, authored callback
+behaviors carry objects. Received callbacks can still contain strings.
+
+IM create and reply accept documents, published templates and CardKit
+entity references. The IM PATCH preconditions require shared cards before
+and after replacement, even though a short request example omits the flag.
+A 1.0 replacement must explicitly opt in. For published templates the
+server determines the shared setting. IM PUT only supports text and rich
+text, consistent with both pinned implementations. A callback replacement
+must preserve the original JSON version. These rules apply to typed helpers.
+Raw request models deliberately expose the wire fields.
+
 ## Callback and update coverage
 
 For callback-bearing Card JSON 1.0 components, the inventory and fixtures must
@@ -103,10 +130,13 @@ surfaces are complete.
 ## CardKit document, mutation, and instance coverage
 
 `card::cardkit::CardDocument` accepts only a locally validated Card JSON 2.0
-document and emits CardKit's escaped `type: "card_json"` payload. The typed
-`LarkClient::cardkit_cards()` helper covers entity creation and creates an
-ordered update session for full replacement and full-content updates on one
-text or Markdown element.
+document and emits CardKit's escaped `type: "card_json"` payload. Both the
+borrowing and consuming conversions reuse a versioned 2.0 document without
+revalidating its component tree. The typed `LarkClient::cardkit_cards()`
+helper also creates an entity from a new-generation template using
+`create_from_template`. Its `type: "template"` envelope encodes just the
+inner template data as a JSON string. Full document replacement accepts
+`card_json` only.
 
 Creation returns a CardKit entity ID, not an IM message. Send it through an IM
 `interactive` request with `card::cardkit::CardEntityMessage`, which emits the
@@ -125,8 +155,8 @@ The typed mutation surface retains Card JSON 2.0 settings and full elements,
 validates partial-element and insertion constraints, and encodes the nested
 objects required by CardKit batch actions exactly once. It also covers template
 instance creation and variable updates (a name-keyed object with open JSON
-values). The pinned Go CardKit source does not expose Card Instance resources,
-so those endpoints are normatively tracked against the official documentation
-rather than unrelated Go template models. The raw generated resource methods
+values). The public CardKit resource overview, pinned Go SDK and CLI omit
+`card_instances`. Its fixtures document the SDK's existing requests only.
+Confirm availability separately. The raw generated resource methods
 remain available for any future CardKit endpoint not yet given a typed
 composition layer.

@@ -21,6 +21,13 @@ pub enum LarkError {
         requirement: &'static str,
     },
 
+    /// An application-provided card value could not be serialized.
+    #[error("failed to serialize card field {field}")]
+    CardSerialization {
+        /// Field name without the application data or the serializer's error text.
+        field: &'static str,
+    },
+
     /// The HTTP client's configured timeout was exceeded.
     #[error("client timeout: {0}")]
     ClientTimeout(String),

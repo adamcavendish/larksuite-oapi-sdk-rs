@@ -1,0 +1,7 @@
+{
+  "schema": "2.0",
+  "config": {"update_multi": true},
+  "body": {"elements": [
+    {"tag": "button", "text": {"tag": "plain_text", "content": "Cancel"}, "behaviors": [{"type": "callback", "value": ["cancel"]}]}
+  ]}
+}

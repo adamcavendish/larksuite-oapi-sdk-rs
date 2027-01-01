@@ -1,0 +1,18 @@
+{
+  "schema": "2.0",
+  "config": {"update_multi": true},
+  "body": {"elements": [
+    {"tag": "form", "name": "feedback", "elements": [
+      {"tag": "select_static", "name": "rating", "required": true, "placeholder": {"tag": "plain_text", "content": "Rate this answer"}, "initial_index": 0, "options": [
+        {"text": {"tag": "plain_text", "content": "Helpful"}, "value": "yes"},
+        {"text": {"tag": "plain_text", "content": "Needs work"}, "value": "no"}
+      ]},
+      {"tag": "multi_select_static", "name": "topics", "required": false, "selected_values": ["details"], "options": [
+        {"text": {"tag": "plain_text", "content": "Details"}, "value": "details"},
+        {"text": {"tag": "plain_text", "content": "Examples"}, "value": "examples"}
+      ]},
+      {"tag": "input", "name": "comment", "required": false, "placeholder": {"tag": "plain_text", "content": "Add context"}, "input_type": "multiline_text", "max_length": 500},
+      {"tag": "button", "text": {"tag": "plain_text", "content": "Send"}, "name": "submit", "form_action_type": "submit"}
+    ]}
+  ]}
+}

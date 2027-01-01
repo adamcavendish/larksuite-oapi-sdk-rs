@@ -31,8 +31,8 @@ mod card_action;
 
 pub use callback::{
     CallbackAction, CallbackCard, CallbackContext, CallbackOperator, CardActionTriggerRequest,
-    CardActionTriggerResponse, InlinePreview, PreviewUrl, TemplateCard, Toast, ToastI18n,
-    URLPreviewGetRequest, URLPreviewGetResponse,
+    CardActionTriggerResponse, InlinePreview, PreviewUrl, Toast, ToastI18n, URLPreviewGetRequest,
+    URLPreviewGetResponse,
 };
 pub use card_action::{
     CardAction, CardActionHandler, CardHandlerFn, CardHandlerResult, CustomResp,

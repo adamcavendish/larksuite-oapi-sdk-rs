@@ -1,7 +1,7 @@
 use std::io;
 
-use larksuite_oapi_sdk_rs::card::cardkit::{CardDocument, CardEntityMessage, IdempotencyKey};
-use larksuite_oapi_sdk_rs::card::v2::{Body, Card, Config, Element, Markdown};
+use larksuite_oapi_sdk_rs::card::cardkit::{self, CardEntityMessage, IdempotencyKey};
+use larksuite_oapi_sdk_rs::card::v2::{Body, Card, CardDocument, Config, Element, Markdown};
 use larksuite_oapi_sdk_rs::service::im::v1::CreateMessageReqBody;
 use larksuite_oapi_sdk_rs::{LarkClient, RequestOption};
 
@@ -20,7 +20,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     let client = LarkClient::builder(app_id, app_secret).build()?;
     let option = RequestOption::default();
-    let created = client.cardkit_cards().create(&document, &option).await?;
+    let cardkit_document = cardkit::CardDocument::from(&document);
+    let created = client
+        .cardkit_cards()
+        .create(&cardkit_document, &option)
+        .await?;
     let card_id = created
         .data
         .and_then(|data| data.card_id)

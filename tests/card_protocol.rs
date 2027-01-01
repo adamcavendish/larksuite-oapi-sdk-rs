@@ -1,9 +1,7 @@
-#![allow(deprecated)] // Verifies the deprecated facade's frozen wire baseline.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
-use std::path::Path;
+use std::path::{Component, Path};
 use std::process::Command;
 
 use larksuite_oapi_sdk_rs::card::v1::{
@@ -12,16 +10,10 @@ use larksuite_oapi_sdk_rs::card::v1::{
     Header as HeaderV1, HeaderIcon, HeaderTag, HeaderTagColor, HeaderText, Image as ImageV1,
     ImageScale, Locale, Markdown as MarkdownV1, MultiUrl, StandardIcon, Text as TextV1, WidthMode,
 };
-use larksuite_oapi_sdk_rs::card::{
-    ActionComponent, ActionElement, ButtonComponent, ButtonType, Card, CardConfig, CardHeader,
-    Element, ImageMode, ImgElement, TemplateColor, TextObject,
-};
+use larksuite_oapi_sdk_rs::card::{TemplateColor, v1, v2};
 use larksuite_oapi_sdk_rs::event::{CallbackCard, CardActionTriggerRequest};
 use serde::Deserialize;
 use serde_json::Value;
-
-#[path = "card_protocol_support.rs"]
-mod support;
 
 const V1_MANIFEST: &str = include_str!("fixtures/card_protocol/card_json_v1.json");
 const V2_MANIFEST: &str = include_str!("fixtures/card_protocol/card_json_v2.json");
@@ -407,23 +399,40 @@ struct ProtocolField {
 }
 
 fn v1_manifest() -> Manifest {
-    support::manifest(V1_MANIFEST, "Card JSON 1.0")
+    manifest(V1_MANIFEST, "Card JSON 1.0")
 }
 
 fn v2_manifest() -> Manifest {
-    support::manifest(V2_MANIFEST, "Card JSON 2.0")
+    manifest(V2_MANIFEST, "Card JSON 2.0")
 }
 
 fn cardkit_v1_manifest() -> Manifest {
-    support::manifest(CARDKIT_V1_MANIFEST, "CardKit v1")
+    manifest(CARDKIT_V1_MANIFEST, "CardKit v1")
 }
 
 fn card_builder_manifest() -> Manifest {
-    support::manifest(CARD_BUILDER_MANIFEST, "Card Builder")
+    manifest(CARD_BUILDER_MANIFEST, "Card Builder")
+}
+
+fn manifest(source: &str, name: &str) -> Manifest {
+    serde_json::from_str(source).unwrap_or_else(|error| panic!("{name} protocol manifest: {error}"))
 }
 
 fn fixture(path: &str) -> Value {
-    support::fixture(FIXTURE_ROOT, path)
+    let relative = Path::new(path);
+    assert!(
+        relative.is_relative()
+            && !relative
+                .components()
+                .any(|part| matches!(part, Component::ParentDir)),
+        "unsafe fixture path {path}"
+    );
+    let full_path = Path::new(FIXTURE_ROOT).join(relative);
+    serde_json::from_str(
+        &fs::read_to_string(&full_path)
+            .unwrap_or_else(|error| panic!("read fixture {}: {error}", full_path.display())),
+    )
+    .unwrap_or_else(|error| panic!("parse fixture {}: {error}", full_path.display()))
 }
 
 fn assert_reference_revision(environment: &str, expected_revision: &str) {
@@ -484,16 +493,12 @@ fn card_json_v1_inventory_is_complete_and_traceable() {
     assert_eq!(manifest.version, "1.0");
 
     assert_eq!(manifest.sources.official_docs.role, "normative");
-    assert_eq!(manifest.sources.official_docs.accessed_on, "2026-08-24");
+    assert_eq!(manifest.sources.official_docs.accessed_on, "2027-01-01");
     assert!(manifest.sources.official_docs.urls.len() >= 4);
-    assert!(
-        manifest
-            .sources
-            .official_docs
-            .urls
-            .iter()
-            .all(|url| url.starts_with("https://open.larksuite.com/"))
-    );
+    assert!(manifest.sources.official_docs.urls.iter().all(|url| {
+        url.starts_with("https://open.larksuite.com/document/")
+            || url.starts_with("https://open.feishu.cn/document/")
+    }));
     for source in [&manifest.sources.go_sdk, &manifest.sources.lark_cli] {
         assert_eq!(source.role, "implementation_cross_check");
         assert!(
@@ -586,6 +591,14 @@ fn card_json_v1_fixtures_are_complete_json_examples() {
         assert!(value.is_object(), "{} must be a JSON object", entry.id);
         match entry.kind.as_str() {
             "outbound_card" => {
+                let document = v1::CardDocument::from_json(value.clone().into())
+                    .unwrap_or_else(|failure| panic!("invalid fixture {}: {failure}", entry.id));
+                assert_eq!(
+                    serde_json::to_value(document).unwrap(),
+                    value,
+                    "{}",
+                    entry.id
+                );
                 let tags: Vec<_> = value["elements"]
                     .as_array()
                     .expect("outbound card fixture must have elements")
@@ -594,7 +607,19 @@ fn card_json_v1_fixtures_are_complete_json_examples() {
                     .collect();
                 assert_eq!(tags, entry.expected_tags);
             }
+            "invalid_card" => {
+                let failure = v1::CardDocument::from_json(value.into()).unwrap_err();
+                assert_eq!(failure.error, v1::ValidationError::InvalidDocument);
+                assert_eq!(entry.expected_constraints, [failure.diagnostic.code]);
+                assert_eq!(failure.diagnostic.path, "/body");
+            }
             "outbound_element" => {
+                let element: ElementV1 = serde_json::from_value(value.clone()).unwrap();
+                let document = v1::CardDocument::new(CardV1::new().element(element)).unwrap();
+                assert_eq!(
+                    serde_json::to_value(document).unwrap()["elements"][0],
+                    value
+                );
                 assert_eq!(value["tag"], entry.expected_tags[0]);
                 assert_eq!(value["actions"][0]["tag"], entry.expected_tags[1]);
             }
@@ -612,16 +637,12 @@ fn card_json_v2_inventory_is_complete_and_traceable() {
     assert_eq!(manifest.version, "2.0");
 
     assert_eq!(manifest.sources.official_docs.role, "normative");
-    assert_eq!(manifest.sources.official_docs.accessed_on, "2026-08-25");
+    assert_eq!(manifest.sources.official_docs.accessed_on, "2027-01-01");
     assert!(manifest.sources.official_docs.urls.len() >= 4);
-    assert!(
-        manifest
-            .sources
-            .official_docs
-            .urls
-            .iter()
-            .all(|url| url.starts_with("https://open.larksuite.com/"))
-    );
+    assert!(manifest.sources.official_docs.urls.iter().all(|url| {
+        url.starts_with("https://open.larksuite.com/document/")
+            || url.starts_with("https://open.feishu.cn/document/")
+    }));
     for source in [&manifest.sources.go_sdk, &manifest.sources.lark_cli] {
         assert_eq!(source.role, "implementation_cross_check");
         assert!(
@@ -714,7 +735,7 @@ fn cardkit_v1_document_and_content_stream_are_traceable() {
     assert_eq!(manifest.protocol, "cardkit");
     assert_eq!(manifest.version, "v1");
     assert_eq!(manifest.sources.official_docs.role, "normative");
-    assert_eq!(manifest.sources.official_docs.accessed_on, "2026-08-25");
+    assert_eq!(manifest.sources.official_docs.accessed_on, "2027-01-01");
     assert!(manifest.sources.official_docs.urls.len() >= 2);
     for source in [&manifest.sources.go_sdk, &manifest.sources.lark_cli] {
         assert_eq!(source.role, "implementation_cross_check");
@@ -746,6 +767,7 @@ fn cardkit_v1_document_and_content_stream_are_traceable() {
             "element_patch",
             "element_update",
             "settings",
+            "template_entity",
             "template_instance",
         ])
     );
@@ -760,7 +782,7 @@ fn cardkit_v1_document_and_content_stream_are_traceable() {
         .iter()
         .find(|surface| surface.id == "template_instance")
         .expect("template instance surface");
-    assert_eq!(template_instance.sources, ["official_docs"]);
+    assert_eq!(template_instance.sources, ["rust_regression"]);
     assert!(
         template_instance
             .cross_check_note
@@ -772,6 +794,13 @@ fn cardkit_v1_document_and_content_stream_are_traceable() {
         assert!(entry.path.starts_with("cardkit_v1/"));
         let value = fixture(&entry.path);
         match entry.kind.as_str() {
+            "template_entity" => {
+                assert_eq!(value["type"], "template");
+                let template: Value =
+                    serde_json::from_str(value["data"].as_str().unwrap()).unwrap();
+                assert!(template["template_id"].is_string());
+                assert!(template["template_variable"].is_object());
+            }
             "card_json_document" => {
                 assert_eq!(value["type"], "card_json");
                 let document: Value = serde_json::from_str(
@@ -885,15 +914,11 @@ fn card_builder_templates_are_traceable_through_im_delivery() {
     assert_eq!(manifest.protocol, "card-builder");
     assert_eq!(manifest.version, "published-template");
     assert_eq!(manifest.sources.official_docs.role, "normative");
-    assert_eq!(manifest.sources.official_docs.accessed_on, "2026-08-26");
-    assert!(
-        manifest
-            .sources
-            .official_docs
-            .urls
-            .iter()
-            .all(|url| url.starts_with("https://open.larksuite.com/"))
-    );
+    assert_eq!(manifest.sources.official_docs.accessed_on, "2027-01-01");
+    assert!(manifest.sources.official_docs.urls.iter().all(|url| {
+        url.starts_with("https://open.larksuite.com/document/")
+            || url.starts_with("https://open.feishu.cn/document/")
+    }));
     for source in [&manifest.sources.go_sdk, &manifest.sources.lark_cli] {
         assert_eq!(source.role, "implementation_cross_check");
         assert_eq!(source.revision.len(), 40);
@@ -1008,6 +1033,16 @@ fn card_json_v2_fixtures_are_exact_protocol_contracts() {
                 assert!(!entry.expected_constraints.is_empty());
                 for constraint in &entry.expected_constraints {
                     match constraint.as_str() {
+                        "invalid_callback_value" => {
+                            let failure =
+                                v2::CardDocument::from_json(value.clone().into()).unwrap_err();
+                            assert_eq!(failure.error, v2::ValidationError::InvalidCallbackValue);
+                            assert_eq!(failure.diagnostic.code, constraint);
+                            assert_eq!(
+                                failure.diagnostic.path,
+                                "/body/elements/0/behaviors/0/value"
+                            );
+                        }
                         "shared_only" => assert_ne!(value["config"]["update_multi"], true),
                         "required_shared_config" => {
                             use larksuite_oapi_sdk_rs::card::v2 as card;
@@ -1478,6 +1513,15 @@ fn modern_v2_validation_error_codes_cover_the_public_error_vocabulary() {
     use larksuite_oapi_sdk_rs::card::v2 as card;
 
     let cases = [
+        (card::ValidationError::InvalidDocument, "invalid_document"),
+        (
+            card::ValidationError::InvalidCallbackValue,
+            "invalid_callback_value",
+        ),
+        (
+            card::ValidationError::UnsupportedOpenUrl,
+            "unsupported_open_url",
+        ),
         (card::ValidationError::InvalidSchema, "invalid_schema"),
         (
             card::ValidationError::V2RequiresSharedCard,
@@ -1684,7 +1728,7 @@ fn modern_v2_validation_error_codes_cover_the_public_error_vocabulary() {
             "table_row_max_height_requires_auto_row_height",
         ),
         (
-            card::ValidationError::UnknownTableRowColumn("column".into()),
+            card::ValidationError::UnknownTableRowColumn { row: 0 },
             "unknown_table_row_column",
         ),
         (
@@ -2183,7 +2227,7 @@ fn modern_v2_callback_behavior_and_raw_response_match_protocol() {
         request.action.expect("callback action").value["operation"].as_str(),
         Some("approve")
     );
-    let response = CallbackCard::raw(card).expect("serialize v2 raw callback response");
+    let response = CallbackCard::raw(&v2::CardDocument::new(card).unwrap());
     let response = serde_json::to_value(response).expect("serialize response");
     assert_eq!(response["data"]["schema"], "2.0");
 }
@@ -2388,8 +2432,12 @@ fn modern_v2_form_action_controls_fixture_round_trips_and_validates() {
                         )),
                 )),
         );
-    card.validate()
-        .expect("form controls may reuse names in separate forms");
+    let failure = card::CardDocument::new_with_diagnostic(card).unwrap_err();
+    assert_eq!(
+        failure.error,
+        card::ValidationError::DuplicateFormControlName("reason".into())
+    );
+    assert_eq!(failure.diagnostic.path, "/body/elements/1/elements/0/name");
 
     let overflow = || {
         let mut overflow = card::Overflow::new();
@@ -2468,7 +2516,7 @@ fn modern_v2_form_controls_require_unique_nonempty_names_across_control_types() 
                 .validate()
         };
         assert_eq!(validate(Some("choice")), Ok(()), "{tag}");
-        for name in [None, Some("")] {
+        for name in [None, Some(""), Some("  ")] {
             assert_eq!(
                 validate(name),
                 Err(card::ValidationError::MissingFormControlName(tag)),
@@ -2831,35 +2879,29 @@ fn modern_v2_validation_rejects_documented_component_placement_errors() {
 }
 
 #[test]
-fn current_card_builder_matches_baseline_protocol_fixtures() {
-    let card = Card::new()
-        .config(CardConfig::new().enable_forward(true).update_multi(true))
-        .header(CardHeader::new("Protocol baseline").template(TemplateColor::Default))
-        .element(Element::Div(
-            larksuite_oapi_sdk_rs::card::DivElement::new()
-                .text(TextObject::plain("A display block")),
-        ))
-        .element(Element::Markdown(
-            larksuite_oapi_sdk_rs::card::MarkdownElement::new("**A markdown block**"),
-        ))
-        .element(larksuite_oapi_sdk_rs::card::hr())
-        .element(Element::Img(
-            ImgElement::new("img_protocol_baseline")
-                .alt(TextObject::plain("Protocol image"))
-                .mode(ImageMode::FitHorizontal),
-        ));
+fn versioned_card_builder_matches_baseline_protocol_fixtures() {
+    let mut image = ImageV1::new("img_protocol_baseline", TextV1::plain("Protocol image"));
+    image.mode = Some(v1::LegacyImageMode::FitHorizontal);
+    let card = CardV1::new()
+        .config(ConfigV1::new().enable_forward(true).update_multi(true))
+        .header(HeaderV1::new("Protocol baseline").template(TemplateColor::Default))
+        .element(ElementV1::Div(DivV1::new(TextV1::plain("A display block"))))
+        .element(ElementV1::Markdown(MarkdownV1::new("**A markdown block**")))
+        .element(ElementV1::Hr)
+        .element(ElementV1::Img(image));
     assert_eq!(
-        card.to_json(),
-        fixture("card_json_v1/basic_card.json").into()
+        serde_json::to_value(v1::CardDocument::new(card).unwrap()).unwrap(),
+        fixture("card_json_v1/basic_card.json")
     );
 
-    let action = ActionElement::new().action(ActionComponent::Button(
-        ButtonComponent::new(TextObject::plain("Approve"))
-            .button_type(ButtonType::Primary)
-            .value(serde_json::json!({"operation": "approve"}).into()),
+    let action = v1::Action::new().action(v1::ActionComponent::Button(
+        v1::Button::new(TextV1::plain("Approve"))
+            .button_type(v1::ButtonType::Primary)
+            .value_typed(&BTreeMap::from([("operation", "approve")]))
+            .unwrap(),
     ));
     assert_eq!(
-        serde_json::to_value(Element::Action(action)).expect("serialize button action"),
+        serde_json::to_value(ElementV1::Action(action)).expect("serialize button action"),
         fixture("card_json_v1/callback_button.json")
     );
 }
@@ -2994,10 +3036,11 @@ fn card_action_trigger_preserves_string_callback_values() {
 
 #[test]
 fn card_action_callback_can_return_typed_raw_v1_card() {
-    let raw = CallbackCard::raw(
+    let document = v1::CardDocument::new(
         CardV1::new().element(ElementV1::Div(DivV1::new(TextV1::plain("Updated")))),
     )
-    .expect("serialize typed Card JSON 1.0 callback response");
+    .unwrap();
+    let raw = CallbackCard::raw(&document);
     let value = serde_json::to_value(raw).expect("serialize callback card");
     assert_eq!(value["type"], "raw");
     assert_eq!(value["data"]["elements"][0]["tag"], "div");
@@ -3393,9 +3436,7 @@ fn modern_v1_serializes_color_domains_and_validation_errors() {
         card::ValidationError::EmptyStaticSelect,
         card::ValidationError::InvalidTablePageSize(0),
         card::ValidationError::TableHasNoColumns,
-        card::ValidationError::UnknownTableRowColumn {
-            column: "unknown".to_string(),
-        },
+        card::ValidationError::UnknownTableRowColumn { row: 0 },
     ] {
         assert!(!error.to_string().is_empty());
     }

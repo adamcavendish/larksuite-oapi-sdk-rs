@@ -5,8 +5,25 @@
   "sources": {
     "official_docs": {
       "role": "normative",
-      "accessed_on": "2026-08-25",
+      "accessed_on": "2027-01-01",
       "urls": [
+        "https://open.feishu.cn/document/uAjLw4CM/ukzMukzMukzM/feishu-cards/card-json-v2-structure.md",
+        "https://open.feishu.cn/document/uAjLw4CM/ukzMukzMukzM/feishu-cards/configuring-card-interactions.md",
+        "https://open.feishu.cn/document/uAjLw4CM/ukzMukzMukzM/feishu-cards/card-json-v2-components/component-json-v2-overview.md",
+        "https://open.feishu.cn/document/uAjLw4CM/ukzMukzMukzM/feishu-cards/card-json-v2-components/containers/column-set.md",
+        "https://open.feishu.cn/document/uAjLw4CM/ukzMukzMukzM/feishu-cards/card-json-v2-components/containers/form-container.md",
+        "https://open.feishu.cn/document/uAjLw4CM/ukzMukzMukzM/feishu-cards/card-json-v2-components/containers/collapsible-panel.md",
+        "https://open.feishu.cn/document/uAjLw4CM/ukzMukzMukzM/feishu-cards/card-json-v2-components/interactive-components/button.md",
+        "https://open.feishu.cn/document/uAjLw4CM/ukzMukzMukzM/feishu-cards/card-json-v2-components/interactive-components/checker.md",
+        "https://open.feishu.cn/document/uAjLw4CM/ukzMukzMukzM/feishu-cards/card-json-v2-components/interactive-components/input.md",
+        "https://open.feishu.cn/document/uAjLw4CM/ukzMukzMukzM/feishu-cards/card-json-v2-components/interactive-components/single-select-dropdown-menu.md",
+        "https://open.feishu.cn/document/uAjLw4CM/ukzMukzMukzM/feishu-cards/card-json-v2-components/interactive-components/multi-select-dropdown-menu.md",
+        "https://open.feishu.cn/document/server-docs/im-v1/message-content-description/create_json.md",
+        "https://open.feishu.cn/document/server-docs/im-v1/message/create.md",
+        "https://open.feishu.cn/document/server-docs/im-v1/message/reply.md",
+        "https://open.feishu.cn/document/server-docs/im-v1/message-card/patch.md",
+        "https://open.feishu.cn/document/server-docs/im-v1/message/update.md",
+        "https://open.feishu.cn/document/feishu-cards/card-callback-communication.md",
         "https://open.larksuite.com/document/uAjLw4CM/ukzMukzMukzM/feishu-cards/card-json-v2-structure",
         "https://open.larksuite.com/document/uAjLw4CM/ukzMukzMukzM/feishu-cards/card-json-v2-breaking-changes-release-notes",
         "https://open.larksuite.com/document/uAjLw4CM/ukzMukzMukzM/feishu-cards/card-components/component-overview",
@@ -19,6 +36,7 @@
       "repository": "https://github.com/larksuite/oapi-sdk-go.git",
       "revision": "99927aa13e271ea9fe03591204aad7bc6a2d869c",
       "artifacts": [
+        {"path": "service/im/v1/model.go", "required_snippets": ["PatchMessageReqBody", "UpdateMessageReqBody", "text：文本;- post：富文本"]},
         {
           "path": "service/cardkit/v1/model.go",
           "required_snippets": [
@@ -34,6 +52,7 @@
       "repository": "https://github.com/larksuite/cli.git",
       "revision": "7beffb086d7fa3c5b843d8affa7c089f49cfc65e",
       "artifacts": [
+        {"path": "skills/lark-im/references/lark-im-messages-edit.md", "required_snippets": ["PUT on the message edit endpoint", "`text` / `post`"]},
         {
           "path": "skills/lark-im/references/card/card-2.0-schema.md",
           "required_snippets": ["\"schema\": \"2.0\"", "element_id", "200", "7.20"]
@@ -69,6 +88,7 @@
       ]
     }
   },
+  "transport_notes": "The SDK requires explicit update_multi true and body.elements on authored cards, including for PATCH. The general schema documents a shared default and permits an omitted body. A globally unique name is required for every form control. Callback behaviors send an object. The event may also deliver legacy strings. The CLI omits behaviors on form controls and standalone selectors, consistent with the documented default callback. The Go SDK transports opaque JSON without a typed 2.0 component model.",
   "surfaces": [
     {"id": "card", "kind": "root", "status": "implemented", "sources": ["official_docs", "lark_cli"]},
     {"id": "config", "kind": "root_field", "status": "implemented", "sources": ["official_docs", "lark_cli", "go_sdk"]},
@@ -108,7 +128,7 @@
   "fields": [
     {"surface": "card", "name": "schema", "domain": "literal 2.0", "constraints": ["required and explicit"], "sources": ["official_docs", "lark_cli"]},
     {"surface": "card", "name": "config", "domain": "object", "constraints": ["requires update_multi true for shared cards"], "sources": ["official_docs", "lark_cli"]},
-    {"surface": "card", "name": "card_link", "domain": "multi-url object", "constraints": ["url required when present"], "sources": ["official_docs", "lark_cli"]},
+    {"surface": "card", "name": "card_link", "domain": "multi-url object", "constraints": ["requires url or all three platform links"], "sources": ["official_docs", "lark_cli"]},
     {"surface": "card", "name": "header", "domain": "object", "constraints": ["title is required when header is present"], "sources": ["official_docs", "lark_cli"]},
     {"surface": "card", "name": "body", "domain": "object", "constraints": ["required body.elements carries at most 200 components"], "sources": ["official_docs", "lark_cli"]},
     {"surface": "config", "name": "streaming_mode", "domain": "boolean", "constraints": ["defaults false"], "sources": ["official_docs", "lark_cli", "go_sdk"]},
@@ -121,7 +141,7 @@
     {"surface": "config", "name": "use_custom_translation", "domain": "boolean", "constraints": ["uses i18n as translation source when true"], "sources": ["official_docs", "lark_cli"]},
     {"surface": "config", "name": "enable_forward_interaction", "domain": "boolean", "constraints": ["defaults false"], "sources": ["official_docs", "lark_cli"]},
     {"surface": "config", "name": "style", "domain": "custom token object", "constraints": ["text_size and color token names remain caller-defined"], "sources": ["official_docs", "lark_cli"]},
-    {"surface": "card_link", "name": "url", "domain": "URL", "constraints": ["required when card_link is present"], "sources": ["official_docs", "lark_cli"]},
+    {"surface": "card_link", "name": "url", "domain": "URL", "constraints": ["required unless all platform-specific links are present"], "sources": ["official_docs", "lark_cli"]},
     {"surface": "card_link", "name": "android_url", "domain": "platform URL", "constraints": ["optional Android override"], "sources": ["official_docs", "lark_cli"]},
     {"surface": "card_link", "name": "ios_url", "domain": "platform URL", "constraints": ["optional iOS override"], "sources": ["official_docs", "lark_cli"]},
     {"surface": "card_link", "name": "pc_url", "domain": "platform URL", "constraints": ["optional desktop override"], "sources": ["official_docs", "lark_cli"]},
@@ -158,7 +178,7 @@
     {"surface": "header.icon", "name": "color", "domain": "closed tag color enum", "constraints": ["optional standard icon color"], "sources": ["official_docs", "lark_cli"]},
     {"surface": "header.icon", "name": "size", "domain": "pixel string", "constraints": ["optional standard icon size"], "sources": ["official_docs", "lark_cli"]},
     {"surface": "behavior", "name": "type", "domain": "closed enum callback/open_url", "constraints": ["component-specific behavior support"], "sources": ["official_docs", "lark_cli"]},
-    {"surface": "behavior", "name": "value", "domain": "JSON value", "constraints": ["preserved by card.action.trigger"], "sources": ["official_docs", "lark_cli"]},
+    {"surface": "behavior", "name": "value", "domain": "object", "constraints": ["required for callback behaviors, preserved by card.action.trigger"], "sources": ["official_docs", "lark_cli"]},
     {"surface": "behavior", "name": "default_url", "domain": "URL", "constraints": ["required and non-empty for open_url"], "sources": ["official_docs", "lark_cli"]},
     {"surface": "behavior", "name": "pc_url", "domain": "platform URL", "constraints": ["optional desktop override for open_url"], "sources": ["official_docs", "lark_cli"]},
     {"surface": "behavior", "name": "ios_url", "domain": "platform URL", "constraints": ["optional iOS override for open_url"], "sources": ["official_docs", "lark_cli"]},
@@ -268,7 +288,7 @@
     {"surface": "checker", "name": "checked", "domain": "boolean", "constraints": ["defaults false"], "sources": ["official_docs", "lark_cli"]},
     {"surface": "checker", "name": "text", "domain": "plain_text or lark_md object", "constraints": ["optional label"], "sources": ["official_docs", "lark_cli"]},
     {"surface": "checker", "name": "overall_checkable", "domain": "boolean", "constraints": ["defaults true"], "sources": ["official_docs", "lark_cli"]},
-    {"surface": "checker", "name": "button_area", "domain": "button-area object", "constraints": ["at most three buttons"], "sources": ["official_docs", "lark_cli"]},
+    {"surface": "checker", "name": "button_area", "domain": "button-area object", "constraints": ["at most three buttons", "nested button element IDs share the global namespace", "the checker example uses an empty behaviors array even though the standalone button requires behaviors"], "sources": ["official_docs", "lark_cli"]},
     {"surface": "checker", "name": "checked_style", "domain": "checked style object", "constraints": ["supports strikethrough and opacity"], "sources": ["official_docs", "lark_cli"]},
     {"surface": "checker", "name": "padding", "domain": "CSS pixel spacing", "constraints": ["each value is -99 through 99px"], "sources": ["official_docs", "lark_cli"]},
     {"surface": "checker", "name": "behaviors", "domain": "behavior array", "constraints": ["optional; absent means client-local state"], "sources": ["official_docs", "lark_cli"]},
@@ -335,6 +355,11 @@
     {"surface": "table", "name": "header_style", "domain": "header style object", "constraints": ["supports documented header presentation fields"], "sources": ["official_docs", "lark_cli"]}
   ],
   "fixtures": [
+    {"id": "action_panel", "path": "card_json_v2/action_panel.json", "kind": "outbound_card", "expected_tags": ["column_set", "collapsible_panel"]},
+    {"id": "choice_form", "path": "card_json_v2/choice_form.json", "kind": "outbound_card", "expected_tags": ["form"]},
+    {"id": "stream_controls", "path": "card_json_v2/stream_controls.json", "kind": "outbound_card", "expected_tags": ["markdown", "column_set"]},
+    {"id": "invalid_behavior_value", "path": "card_json_v2/invalid_behavior_value.json", "kind": "invalid_card", "expected_tags": ["button"], "expected_constraints": ["invalid_callback_value"]},
+    {"id": "invalid_duplicate_controls", "path": "card_json_v2/invalid_duplicate_controls.json", "kind": "invalid_card", "expected_tags": ["form", "form"], "expected_constraints": ["duplicate_form_control_name"]},
     {"id": "complete_root", "path": "card_json_v2/complete_root.json", "kind": "outbound_card", "expected_tags": ["markdown", "column_set", "form"]},
     {"id": "callback_button", "path": "card_json_v2/callback_button.json", "kind": "outbound_card", "expected_tags": ["button"]},
     {"id": "controls", "path": "card_json_v2/controls.json", "kind": "outbound_card", "expected_tags": ["input", "select_static", "checker"]},

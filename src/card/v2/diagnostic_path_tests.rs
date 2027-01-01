@@ -5,163 +5,49 @@ fn plain_text() -> Text {
 }
 
 fn callback() -> Behavior {
-    Behavior::callback(JsonValue::from(serde_json::json!("ok")))
-}
-
-fn all_element_kinds() -> Vec<Element> {
-    vec![
-        Element::Div(Div::new(plain_text())),
-        Element::Markdown(Markdown::new("markdown")),
-        Element::Img(Image::new("img", plain_text())),
-        Element::ImgCombination(ImageCombination::new(ImageCombinationMode::Double)),
-        Element::Person(Person::new("user")),
-        Element::PersonList(PersonList::new()),
-        Element::Chart(Chart::new(serde_json::json!({}).into())),
-        Element::Table(Table::new()),
-        Element::Hr(Hr::new()),
-        Element::ColumnSet(ColumnSet::new()),
-        Element::CollapsiblePanel(CollapsiblePanel::new(CollapsiblePanelHeader::new(
-            plain_text(),
-        ))),
-        Element::Form(Form::new("form")),
-        Element::InteractiveContainer(InteractiveContainer::new(callback())),
-        Element::Button(Button::new(plain_text())),
-        Element::Input(Input::new("input")),
-        Element::Overflow(Overflow::new()),
-        Element::SelectStatic(StaticSelect::new()),
-        Element::MultiSelectStatic(MultiStaticSelect::new()),
-        Element::SelectPerson(PersonSelect::new()),
-        Element::MultiSelectPerson(MultiPersonSelect::new()),
-        Element::DatePicker(DatePicker::new()),
-        Element::PickerTime(TimePicker::new()),
-        Element::PickerDatetime(DatetimePicker::new()),
-        Element::SelectImg(ImageSelect::new(vec![], callback())),
-        Element::Checker(Checker::new()),
-    ]
-}
-
-#[test]
-fn diagnostic_metadata_covers_all_element_discriminators() {
-    let tags = [
-        "div",
-        "markdown",
-        "img",
-        "img_combination",
-        "person",
-        "person_list",
-        "chart",
-        "table",
-        "hr",
-        "column_set",
-        "collapsible_panel",
-        "form",
-        "interactive_container",
-        "button",
-        "input",
-        "overflow",
-        "select_static",
-        "multi_select_static",
-        "select_person",
-        "multi_select_person",
-        "date_picker",
-        "picker_time",
-        "picker_datetime",
-        "select_img",
-        "checker",
-    ];
-    let elements = all_element_kinds();
-    assert_eq!(elements.len(), tags.len());
-    for (element, tag) in elements.iter().zip(tags) {
-        assert_eq!(element_wire_tag(element), tag);
-    }
-
-    for tag in ["multi_select_static", "multi_select_person"] {
-        assert_eq!(initial_option_field(tag), "selected_values");
-    }
-    assert_eq!(initial_option_field("select_static"), "initial_option");
-    assert_eq!(initial_picker_field("date_picker"), "initial_date");
-    assert_eq!(initial_picker_field("picker_time"), "initial_time");
-    assert_eq!(initial_picker_field("picker_datetime"), "initial_datetime");
-    assert_eq!(initial_picker_field("unknown"), "value");
-
-    let option_tags = [
-        "overflow",
-        "select_static",
-        "multi_select_static",
-        "select_person",
-        "multi_select_person",
-        "select_img",
-    ];
-    let behavior_tags = [
-        "button",
-        "input",
-        "overflow",
-        "select_static",
-        "multi_select_static",
-        "select_person",
-        "multi_select_person",
-        "date_picker",
-        "picker_time",
-        "picker_datetime",
-        "select_img",
-        "checker",
-        "interactive_container",
-    ];
-    for element in &elements {
-        let tag = element_wire_tag(element);
-        assert_eq!(element_has_options(element), option_tags.contains(&tag));
-        assert_eq!(element_has_behaviors(element), behavior_tags.contains(&tag));
-    }
+    Behavior::callback(JsonValue::from(serde_json::json!({"action": "ok"})))
 }
 
 #[test]
 fn diagnostic_paths_follow_nested_columns_and_containers() {
-    let invalid_width = ValidationError::InvalidColumnWidth("15px".into());
-    let invalid_weight = ValidationError::InvalidColumnWeight(0);
-    let invalid_flex_mode = ValidationError::ColumnWidthRequiresFixedFlexMode;
-    let elements = [Element::Form(
-        Form::new("form").element(Element::ColumnSet(
-            ColumnSet::new().column(
-                Column::new().element(Element::ColumnSet(
-                    ColumnSet::new()
-                        .flex_mode(ColumnFlexMode::Stretch)
-                        .column(Column::new().width(ColumnWidth::Pixels("15px".into())))
-                        .column(Column::new().weight(0)),
-                )),
-            ),
-        )),
-    )];
-    assert_eq!(
-        find_column_path(&elements, &invalid_width, "/body/elements"),
-        Some("/body/elements/0/elements/0/columns/0/elements/0/columns/0/width".into())
-    );
-    assert_eq!(
-        find_column_path(&elements, &invalid_weight, "/body/elements"),
-        Some("/body/elements/0/elements/0/columns/0/elements/0/columns/1/weight".into())
-    );
-    assert_eq!(
-        find_column_set_flex_mode_path(&elements, "/body/elements"),
-        Some("/body/elements/0/elements/0/columns/0/elements/0/flex_mode".into())
-    );
-    assert_eq!(
-        find_element_error_path(&elements, &invalid_flex_mode, "/body/elements"),
-        None
-    );
+    fn nested(set: ColumnSet) -> Box<CardValidationError> {
+        let element = Element::Form(Form::new("form").element(Element::ColumnSet(
+            ColumnSet::new().column(Column::new().element(Element::ColumnSet(set))),
+        )));
+        CardDocument::new_with_diagnostic(
+            Card::new()
+                .config(Config::new().update_multi())
+                .body(Body::new().element(element)),
+        )
+        .unwrap_err()
+    }
 
-    let nested = [Element::InteractiveContainer(
-        InteractiveContainer::new(callback()).element(Element::Form(
-            Form::new("form").element(Element::Div(Div::new(plain_text()))),
-        )),
-    )];
-    assert_eq!(
-        find_element_error_path(
-            &nested,
-            &ValidationError::InvalidDivWidth("bad".into()),
-            "/body/elements",
+    let base = "/body/elements/0/elements/0/columns/0/elements/0";
+    for (set, code, path) in [
+        (
+            ColumnSet::new().column(Column::new().width(ColumnWidth::Pixels("15px".into()))),
+            "invalid_column_width",
+            "columns/0/width",
         ),
-        Some("/body/elements/0/elements/0/elements/0/width".into())
-    );
-    assert!(matches!(element_children(&nested[0]), Some(children) if children.len() == 1));
+        (
+            ColumnSet::new()
+                .column(Column::new())
+                .column(Column::new().weight(0)),
+            "invalid_column_weight",
+            "columns/1/weight",
+        ),
+        (
+            ColumnSet::new()
+                .flex_mode(ColumnFlexMode::Stretch)
+                .column(Column::new().width(ColumnWidth::Pixels("16px".into()))),
+            "column_layout_requires_fixed_flex_mode",
+            "flex_mode",
+        ),
+    ] {
+        let failure = nested(set);
+        assert_eq!(failure.error.code(), code);
+        assert_eq!(failure.diagnostic.path, format!("{base}/{path}"));
+    }
 }
 
 #[test]
@@ -248,17 +134,12 @@ fn diagnostic_field_mappings_are_stable_for_each_validation_family() {
         (
             Element::Form(Form::new("form")),
             ValidationError::EmptyForm("form".into()),
-            "name",
+            "elements",
         ),
         (
             Element::Form(Form::new("form")),
             ValidationError::FormNestedOutsideBody,
             "tag",
-        ),
-        (
-            Element::Form(Form::new("form")),
-            ValidationError::MissingFormSubmit("form".into()),
-            "elements",
         ),
         (
             Element::InteractiveContainer(InteractiveContainer::new(callback())),
@@ -353,11 +234,6 @@ fn diagnostic_field_mappings_are_stable_for_each_validation_family() {
             "placeholder",
         ),
         (
-            Element::DatePicker(DatePicker::new()),
-            ValidationError::MissingFormControlName("date_picker"),
-            "name",
-        ),
-        (
             Element::MultiSelectStatic(MultiStaticSelect::new()),
             ValidationError::InvalidInitialOption("multi_select_static", "bad".into()),
             "selected_values",
@@ -390,23 +266,8 @@ fn diagnostic_field_mappings_are_stable_for_each_validation_family() {
             },
             "placeholder",
         ),
-        (
-            Element::Checker(Checker::new()),
-            ValidationError::InvalidOpenUrl("bad".into()),
-            "behaviors",
-        ),
-        (
-            Element::Form(Form::new("form")),
-            ValidationError::DuplicateFormControlName("name".into()),
-            "elements",
-        ),
-        (
-            Element::ColumnSet(ColumnSet::new()),
-            ValidationError::TooDeeplyNestedContainer(6),
-            "elements",
-        ),
     ];
     for (element, error, field) in cases {
-        assert_eq!(element_error_field(&element, &error), Some(field));
+        assert_eq!(element_error_field(&element, &error), field);
     }
 }

@@ -32,6 +32,7 @@ Most examples use this shape:
 | `slides_ai_render` | Slides AI v1 | Render an XML slide fragment and decode the returned image bytes | `APP_ID`, `APP_SECRET`, `USER_ACCESS_TOKEN`, optional `SLIDES_AI_RENDER_CONTENT` | `cargo run --example slides_ai_render` |
 | `app_registration` | OAuth app registration | Create or update an app through the device-code registration flow | optional `APP_AVATAR_URL`, `CREATE_ONLY`, `EXISTING_APP_ID`, `REGISTRATION_DOMAIN`, `REGISTRATION_LARK_DOMAIN` | `cargo run --example app_registration` |
 | `send_message` | IM v1 | Send a text IM message through the generated IM service | `APP_ID`, `APP_SECRET`, `CHAT_ID` | `cargo run --example send_message` |
+| `card_controls` | Card JSON 2.0 | Print validated action, form, and streaming layouts offline | none | `cargo run --example card_controls` |
 | `card_send` | Card JSON 1.0 | Validate and send an interactive card through IM v1 | `APP_ID`, `APP_SECRET`, `CHAT_ID` | `cargo run --example card_send` |
 | `cardkit_stream` | CardKit | Create, send, and stream a Card JSON 2.0 card entity | `APP_ID`, `APP_SECRET`, `CHAT_ID` | `cargo run --example cardkit_stream` |
 | `card_template_send` | Card Builder | Send a published template with typed variables through IM v1 | `APP_ID`, `APP_SECRET`, `CHAT_ID`, `CARD_TEMPLATE_ID`, optional `CARD_TEMPLATE_TITLE` | `cargo run --example card_template_send` |

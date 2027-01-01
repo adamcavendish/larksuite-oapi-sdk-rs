@@ -5,8 +5,16 @@
   "sources": {
     "official_docs": {
       "role": "normative",
-      "accessed_on": "2026-08-24",
+      "accessed_on": "2027-01-01",
       "urls": [
+        "https://open.feishu.cn/document/uAjLw4CM/ukzMukzMukzM/feishu-cards/card-json-structure.md",
+        "https://open.feishu.cn/document/uAjLw4CM/ukzMukzMukzM/feishu-cards/card-components/component-overview.md",
+        "https://open.feishu.cn/document/server-docs/im-v1/message-content-description/create_json.md",
+        "https://open.feishu.cn/document/server-docs/im-v1/message/create.md",
+        "https://open.feishu.cn/document/server-docs/im-v1/message/reply.md",
+        "https://open.feishu.cn/document/server-docs/im-v1/message-card/patch.md",
+        "https://open.feishu.cn/document/server-docs/im-v1/message/update.md",
+        "https://open.feishu.cn/document/feishu-cards/card-callback-communication.md",
         "https://open.larksuite.com/document/uAjLw4CM/ukzMukzMukzM/feishu-cards/card-json-structure",
         "https://open.larksuite.com/document/uAjLw4CM/ukzMukzMukzM/feishu-cards/card-components/component-overview",
         "https://open.larksuite.com/document/common-capabilities/message-card/add-card-interaction/interaction-module",
@@ -18,12 +26,15 @@
       "repository": "https://github.com/larksuite/oapi-sdk-go.git",
       "revision": "99927aa13e271ea9fe03591204aad7bc6a2d869c",
       "artifacts": [
+        {"path": "service/im/v1/model.go", "required_snippets": ["PatchMessageReqBody", "UpdateMessageReqBody", "text：文本;- post：富文本"]},
         {
           "path": "card/model.go",
           "required_snippets": [
             "TemplateBlue      = \"blue\"",
             "TemplateWathet    = \"wathet\"",
             "TemplateGrey      = \"grey\"",
+            "func (m *MessageCardEmbedImage) Tag() string",
+            "func (m *MessageCardEmbedImage) IsNote()",
             "func (m *MessageCardDiv) Tag() string",
             "return \"div\""
           ]
@@ -35,6 +46,7 @@
       "repository": "https://github.com/larksuite/cli.git",
       "revision": "7beffb086d7fa3c5b843d8affa7c089f49cfc65e",
       "artifacts": [
+        {"path": "skills/lark-im/references/lark-im-messages-edit.md", "required_snippets": ["PUT on the message edit endpoint", "`text` / `post`"]},
         {
           "path": "events/im/card_action.go",
           "required_snippets": [
@@ -56,6 +68,7 @@
       ]
     }
   },
+  "transport_notes": "The 1.0 root permits an empty object and an omitted schema. A 2.0 body or any template/entity envelope is a different input. IM PATCH requires explicit update_multi true on the original and replacement, even though the short example omits it. Replies to raw card actions must preserve the original version.",
   "surfaces": [
     {"id": "card", "kind": "root", "status": "implemented", "sources": ["official_docs", "go_sdk", "lark_cli"]},
     {"id": "config", "kind": "root_field", "status": "implemented", "sources": ["official_docs", "go_sdk", "lark_cli"]},
@@ -72,7 +85,7 @@
     {"id": "chart", "kind": "component", "wire_tag": "chart", "status": "implemented", "sources": ["official_docs"]},
     {"id": "table", "kind": "component", "wire_tag": "table", "status": "implemented", "sources": ["official_docs", "lark_cli"]},
     {"id": "hr", "kind": "component", "wire_tag": "hr", "status": "implemented", "sources": ["official_docs", "go_sdk", "lark_cli"]},
-    {"id": "note", "kind": "component", "wire_tag": "note", "status": "implemented", "sources": ["official_docs", "go_sdk", "lark_cli"]},
+    {"id": "note", "kind": "component", "wire_tag": "note", "status": "implemented", "sources": ["go_sdk"], "cross_check_note": "The pinned Go 1.0 model uses tagged text and img children. The current component overview and the CLI 2.0 reference omit this historical component."},
     {"id": "column_set", "kind": "container", "wire_tag": "column_set", "status": "implemented", "sources": ["official_docs", "go_sdk", "lark_cli"]},
     {"id": "column", "kind": "nested_object", "wire_tag": "column", "status": "implemented", "sources": ["official_docs", "go_sdk", "lark_cli"]},
     {"id": "collapsible_panel", "kind": "container", "wire_tag": "collapsible_panel", "status": "implemented", "sources": ["official_docs", "lark_cli"]},
@@ -96,6 +109,8 @@
     {"id": "card.action.trigger", "kind": "callback", "status": "implemented", "sources": ["official_docs", "go_sdk", "lark_cli"]}
   ],
   "fixtures": [
+    {"id": "explicit_schema", "path": "card_json_v1/explicit_schema.json", "kind": "outbound_card", "expected_tags": ["markdown"]},
+    {"id": "invalid_body", "path": "card_json_v1/invalid_body.json", "kind": "invalid_card", "expected_tags": [], "expected_constraints": ["invalid_document"]},
     {"id": "basic_card", "path": "card_json_v1/basic_card.json", "kind": "outbound_card", "expected_tags": ["div", "markdown", "hr", "img"]},
     {"id": "callback_button", "path": "card_json_v1/callback_button.json", "kind": "outbound_element", "expected_tags": ["action", "button"]},
     {"id": "card_action_trigger", "path": "card_json_v1/card_action_trigger.json", "kind": "callback_payload", "expected_tags": []},
