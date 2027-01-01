@@ -1,13 +1,13 @@
-use std::sync::{Arc, Mutex, Once};
+use std::sync::{Arc, Mutex};
 
 use larksuite_oapi_sdk_rs::{AccessTokenType, ApiReq, ReqBody};
-use tracing_subscriber::fmt::MakeWriter;
 
 use super::{
     AppendTaskStepsReqBody, CreateNodesReqBody, LarkClient, LarkError, MindnoteElement,
     MindnoteImage, MindnoteNode, RequestOption, TaskStep, check, client_for, http_response,
     http_response_with_headers, json, mock_server_with_requests, success, tenant, user,
 };
+use crate::common::capture_debug_logs;
 
 async fn rejected_writes(client: &LarkClient, option: &RequestOption) -> [LarkError; 4] {
     let mut child = MindnoteNode::child("private-parent");
@@ -103,22 +103,6 @@ async fn writes_never_replay_redirect_or_refresh_a_rejected_tenant_token() {
     }
 }
 
-fn capture_logs(logs: &'static Mutex<Vec<u8>>) -> tracing::subscriber::DefaultGuard {
-    // A parallel test can register shared callsites before this thread emits
-    // anything. Keep them enabled globally and record only this thread's events.
-    static INIT: Once = Once::new();
-    INIT.call_once(|| {
-        tracing::subscriber::set_global_default(tracing_subscriber::registry()).unwrap();
-    });
-    tracing::subscriber::set_default(
-        tracing_subscriber::fmt()
-            .with_ansi(false)
-            .with_max_level(tracing::Level::DEBUG)
-            .with_writer(move || logs.make_writer())
-            .finish(),
-    )
-}
-
 fn assert_redacted_rejection(err: LarkError) {
     assert!(!format!("{err:?}").contains("private-"));
     let LarkError::Api(error) = err else {
@@ -131,7 +115,7 @@ fn assert_redacted_rejection(err: LarkError) {
 #[tokio::test]
 async fn typed_and_raw_diagnostics_keep_private_values_out_of_tracing_and_errors() {
     static LOGS: Mutex<Vec<u8>> = Mutex::new(Vec::new());
-    let _guard = capture_logs(&LOGS);
+    let _guard = capture_debug_logs(&LOGS);
     let (addr, server, requests) = mock_server_with_requests(vec![
         success(json!({"nodes":[{"node_id":"private-result"}]})),
         http_response_with_headers(
@@ -198,7 +182,7 @@ async fn typed_and_raw_diagnostics_keep_private_values_out_of_tracing_and_errors
 #[tokio::test]
 async fn raw_diagnostics_protect_routes_normalized_by_the_resolver() {
     static LOGS: Mutex<Vec<u8>> = Mutex::new(Vec::new());
-    let _guard = capture_logs(&LOGS);
+    let _guard = capture_debug_logs(&LOGS);
     let (addr, server, requests) = mock_server_with_requests(vec![http_response_with_headers(
         200,
         "Content-Type: application/json\r\nX-Request-Id: safe-id\r\n",

@@ -1,8 +1,27 @@
-use serde_json::{Value, json};
 use std::io::{self, ErrorKind};
-use std::sync::Arc;
-use std::sync::Mutex;
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, BufReader};
+use std::sync::{Arc, Mutex, Once};
+
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tracing_subscriber::fmt::MakeWriter;
+
+/// Capture diagnostics on a current-thread runtime until the guard drops.
+#[allow(dead_code)]
+pub fn capture_debug_logs(logs: &'static Mutex<Vec<u8>>) -> tracing::subscriber::DefaultGuard {
+    // A parallel test can register shared callsites before this thread emits
+    // anything. Keep them enabled globally and record only this thread's events.
+    static INIT: Once = Once::new();
+    INIT.call_once(|| {
+        tracing::subscriber::set_global_default(tracing_subscriber::registry()).unwrap();
+    });
+    tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(move || logs.make_writer())
+            .finish(),
+    )
+}
 
 /// Explicit identity for loopback clients with managed tokens disabled.
 #[allow(dead_code)]
@@ -68,8 +87,6 @@ pub async fn mock_server(
             let responses = Arc::clone(&responses);
             let counter = Arc::clone(&counter);
             tokio::spawn(async move {
-                use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
                 let mut buf = vec![0u8; 8192];
                 let _ = stream.read(&mut buf).await;
 
@@ -120,8 +137,6 @@ pub async fn mock_server_with_binary_responses(
                 let counter = Arc::clone(&counter);
                 let requests = Arc::clone(&requests);
                 tokio::spawn(async move {
-                    use tokio::io::AsyncWriteExt;
-
                     let Ok(request) = read_request(&mut BufReader::new(&mut stream)).await else {
                         return;
                     };
@@ -207,17 +222,13 @@ impl GatedBodyFraming {
         chunk: &[u8],
     ) -> std::io::Result<()> {
         match self {
-            Self::ContentLength => {
-                use tokio::io::AsyncWriteExt;
-                stream.write_all(chunk).await
-            }
+            Self::ContentLength => stream.write_all(chunk).await,
             Self::Chunked => write_chunk(stream, chunk).await,
         }
     }
 
     async fn finish(self, stream: &mut tokio::net::TcpStream) -> std::io::Result<()> {
         if matches!(self, Self::Chunked) {
-            use tokio::io::AsyncWriteExt;
             stream.write_all(b"0\r\n\r\n").await?;
         }
         Ok(())
@@ -251,8 +262,6 @@ async fn mock_server_with_gated_body_framing(
     let handle = tokio::spawn({
         let requests = Arc::clone(&requests);
         async move {
-            use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
             let Ok((mut stream, _)) = listener.accept().await else {
                 return;
             };
@@ -283,8 +292,6 @@ async fn mock_server_with_gated_body_framing(
 }
 
 async fn write_chunk(stream: &mut tokio::net::TcpStream, chunk: &[u8]) -> std::io::Result<()> {
-    use tokio::io::AsyncWriteExt;
-
     let size = format!("{:X}\r\n", chunk.len());
     stream.write_all(size.as_bytes()).await?;
     stream.write_all(chunk).await?;
