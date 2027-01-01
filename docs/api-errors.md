@@ -132,6 +132,21 @@ Treat a timeout or disconnect after submission as an unknown result.
 Reconcile the write before choosing another operation. Apply a separate
 deadline around multi-step work such as an upload followed by a send.
 
+## IM media transfers
+
+[Uploading an attachment](im-chat-and-feed-groups.md#uploading-files-and-images)
+and sending it are independent operations. A source failure leaves the upload
+`NotSubmitted`. Local file errors retain the I/O kind without the path.
+With `messaging`, `UploadReaderStopped` reports a worker panic or cancellation,
+and `UploadSourceRequest` identifies an external URL request. Its HTTP status
+describes the external server. A successful upload with a missing or invalid
+image or file key yields `InvalidReceipt`. Save a valid key before sending.
+
+On a complete download, use `message_resource_download_failure()` for
+protocol and collection failures. `ByteLimit { max_bytes }` indicates that
+the declared or observed size exceeded the caller's cap. `AllocationFailed`
+means that the buffer could not grow. Discard partial data on any failure.
+
 ## Agent and Coworker conversations
 
 [Agent v1](agent-conversations.md) and

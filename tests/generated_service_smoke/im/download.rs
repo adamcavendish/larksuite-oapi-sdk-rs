@@ -993,3 +993,156 @@ async fn complete_stops_reading_oversized_error_bodies() {
         matches!(error, LarkError::MessageResourceDownload {reason: Failure::UnexpectedStatus, status: 403, log_id: Some(id)} if id == "diagnostic-id")
     );
 }
+
+#[tokio::test]
+async fn complete_collects_the_original_bytes_and_headers_across_ranges() {
+    let (addr,_server,requests)=mock_server_with_requests(vec![
+        part("0-1/5","Content-Type: text/plain; charset=utf-8\r\nContent-Disposition: attachment; filename=\"private.txt\"\r\nETag: \"one\"\r\n","ab"),
+        part("2-4/5","Content-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"later.bin\"\r\nETag: \"one\"\r\n","cde"),
+    ]).await;
+    let client = client_for(addr);
+    let file = open_file(&client, &download_user())
+        .await
+        .unwrap()
+        .collect_limited(5)
+        .await
+        .unwrap();
+    assert_eq!(file.file_name.as_deref(), Some("private.txt"));
+    assert_eq!(
+        file.content_type.as_deref(),
+        Some("text/plain; charset=utf-8")
+    );
+    assert_eq!(file.content_length, Some(5));
+    assert_eq!(file.data, b"abcde");
+    assert!(!format!("{file:?}").contains("private"));
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[1].contains("if-range: \"one\"\r\n"));
+}
+
+#[tokio::test]
+async fn complete_collection_rejects_declared_length_before_reading_or_resuming() {
+    for (status, headers) in [
+        (200, "X-Tt-Logid: known-total\r\n"),
+        (
+            206,
+            "Content-Range: bytes 0-3/100\r\nX-Tt-Logid: known-total\r\n",
+        ),
+    ] {
+        let (addr, _server, requests, _release) =
+            mock_server_with_gated_body(status, headers, "", vec!["abcd"]).await;
+        let client = client_for(addr);
+        let stream = open_file(&client, &download_user()).await.unwrap();
+        let error = tokio::time::timeout(Duration::from_secs(2), stream.collect_limited(3))
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(
+            error.message_resource_download_failure(),
+            Some(&Failure::ByteLimit { max_bytes: 3 })
+        );
+        assert_eq!(error.status(), Some(status));
+        assert_eq!(error.log_id(), Some("known-total"));
+        assert_eq!(error.clone(), error);
+        assert_ne!(
+            error.message_resource_download_failure(),
+            Some(&Failure::ByteLimit { max_bytes: 4 })
+        );
+        assert_ne!(
+            error.message_resource_download_failure(),
+            Some(&Failure::AllocationFailed)
+        );
+        assert_eq!(requests.lock().unwrap().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn complete_collection_waits_for_chunked_eof_and_checks_each_chunk() {
+    for limit in [3, 4] {
+        let (addr, _server, requests, release) = mock_server_with_gated_chunked_body(
+            200,
+            "Content-Type: application/json\r\n",
+            "abc",
+            vec!["d"],
+        )
+        .await;
+        let client = client_for(addr);
+        let stream = open_file(&client, &download_user()).await.unwrap();
+        assert_eq!(stream.content_length(), None);
+        let collect = stream.collect_limited(limit);
+        tokio::pin!(collect);
+        tokio::select! {
+            biased;
+            result=&mut collect=>panic!("collection completed before EOF: {result:?}"),
+            _=tokio::task::yield_now()=>{}
+        }
+        release.send(()).unwrap();
+        let result = collect.await;
+        if limit == 3 {
+            assert_eq!(
+                result.unwrap_err().message_resource_download_failure(),
+                Some(&Failure::ByteLimit { max_bytes: 3 })
+            );
+        } else {
+            let file = result.unwrap();
+            assert_eq!(file.content_length, None);
+            assert_eq!(file.data, b"abcd");
+        }
+        assert_eq!(requests.lock().unwrap().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn complete_collection_never_returns_partial_or_previously_consumed_bytes() {
+    let (addr, _server, requests) = mock_server_with_requests(vec![
+        part("0-1/4", "ETag: \"original\"\r\n", "ab"),
+        part("2-3/4", "ETag: \"different\"\r\n", "cd"),
+        part("0-1/4", "", "ab"),
+    ])
+    .await;
+    let client = client_for(addr);
+    let error = open_file(&client, &download_user())
+        .await
+        .unwrap()
+        .collect_limited(4)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.message_resource_download_failure(),
+        Some(&Failure::RepresentationChanged)
+    );
+    let mut stream = open_file(&client, &download_user()).await.unwrap();
+    assert_eq!(stream.next_chunk().await.unwrap().unwrap(), "ab");
+    let error = stream.collect_limited(4).await.unwrap_err();
+    assert!(matches!(error,LarkError::IllegalParam(field) if field.field=="stream"));
+    assert_eq!(requests.lock().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn successful_json_attachment_with_a_token_error_code_remains_a_file() {
+    let body = r#"{"code":99991663,"msg":"contents of a file"}"#;
+    let (addr, _server, requests) = mock_server_with_requests(vec![http_response_with_headers(
+        200,
+        "Content-Type: application/json\r\n",
+        body,
+    )])
+    .await;
+    let client = client_for(addr);
+    let query = file_query();
+    let option = download_user();
+    let buffered = client
+        .im()
+        .message_resource
+        .get_by_query(&query, &option)
+        .await
+        .unwrap();
+    assert_eq!(buffered.data, body.as_bytes());
+    let complete = open_file(&client, &option)
+        .await
+        .unwrap()
+        .collect_limited(body.len())
+        .await
+        .unwrap();
+    assert_eq!(complete.data, body.as_bytes());
+    assert_eq!(requests.lock().unwrap().len(), 2);
+}

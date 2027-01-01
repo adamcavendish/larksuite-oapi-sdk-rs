@@ -120,6 +120,20 @@ pub enum LarkError {
     /// An SDK-owned local file or compression operation failed.
     #[error("I/O failed: {0}")]
     Io(#[from] IoError),
+    /// A blocking IM file reader stopped before the upload could begin.
+    #[cfg(feature = "messaging")]
+    #[error("IM upload reader stopped (panicked: {panicked})")]
+    UploadReaderStopped {
+        /// True for a worker panic, false for cancellation.
+        panicked: bool,
+    },
+    /// Fetching the external URL failed before submitting the IM upload.
+    #[cfg(feature = "messaging")]
+    #[error("IM upload source request failed: {source}")]
+    UploadSourceRequest {
+        /// Failure of the external HTTP request, without the source URL.
+        source: Box<LarkError>,
+    },
     /// A Base64 value could not be decoded.
     #[error("invalid Base64 ({0:?})")]
     InvalidBase64(Base64Failure),
@@ -238,6 +252,8 @@ impl LarkError {
     /// Borrow the original failure through request and reconnect context.
     pub fn cause(&self) -> &Self {
         match self {
+            #[cfg(feature = "messaging")]
+            Self::UploadSourceRequest { source } => source.cause(),
             Self::Preflight { source }
             | Self::Refresh { source, .. }
             | Self::Unconfirmed { source, .. } => source.cause(),
@@ -486,6 +502,10 @@ impl LarkError {
     /// alone does not prove that a write had no effect.
     pub fn submission_state(&self) -> SubmissionState {
         match self {
+            #[cfg(feature = "messaging")]
+            Self::UploadReaderStopped { .. } | Self::UploadSourceRequest { .. } => {
+                SubmissionState::NotSubmitted
+            }
             Self::Preflight { .. }
             | Self::IllegalParam(_)
             | Self::CardSerialization { .. }

@@ -12,7 +12,7 @@ categories = ["api-bindings", "web-programming::http-client"]
 
 [features]
 axum = ["dep:axum"]
-messaging = []
+messaging = ["dep:libc"]
 channel = ["messaging", "ws"]
 ws = ["dep:tokio-tungstenite", "dep:prost", "dep:futures-util"]
 
@@ -48,14 +48,20 @@ tracing = "0.1"
 url = "2"
 uuid = { version = "1", features = ["v4"] }
 
+[target.'cfg(unix)'.dependencies]
+libc = { version = "0.2", optional = true }
 
 [dev-dependencies]
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "test-util"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "test-util", "fs", "io-util"] }
 tracing-subscriber = "0.3"
 
 [[example]]
 name = "ws_client"
 required-features = ["ws"]
+
+[[example]]
+name = "im_upload_download"
+required-features = ["messaging"]
 
 [[example]]
 name = "channel_send"

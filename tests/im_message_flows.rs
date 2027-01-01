@@ -2585,3 +2585,483 @@ async fn urgent_notifications_derive_their_namespace_from_a_nonempty_user_list()
         );
     }
 }
+
+mod media {
+    #[cfg(feature = "messaging")]
+    use std::io::{Seek, SeekFrom};
+
+    #[cfg(feature = "messaging")]
+    use larksuite_oapi_sdk_rs::channel::SendInput;
+    #[cfg(feature = "messaging")]
+    use larksuite_oapi_sdk_rs::service::im::Recipient;
+    use larksuite_oapi_sdk_rs::service::im::{
+        Attachment, MediaDuration, MediaUpload, UploadFileType, UploadSource,
+    };
+    use larksuite_oapi_sdk_rs::{LarkError, ParameterKind, RequestOption, SubmissionState};
+    use serde_json::json;
+    use tokio::io::{AsyncWriteExt, BufReader};
+    use tokio::net::TcpListener;
+
+    use super::{batch_tenant, batch_user, client_for};
+    use crate::common::{
+        http_response_with_headers, mock_server_with_requests, read_request_parts, success,
+    };
+
+    fn part(boundary: &str, key: &str, value: &str) -> String {
+        format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{key}\"\r\n\r\n{value}\r\n")
+    }
+
+    fn upload_bytes() -> Vec<u8> {
+        vec![0, 255, 254, 13, 10, 127]
+    }
+
+    #[tokio::test]
+    async fn media_upload_preserves_file_bytes_utf8_name_and_duration() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = client_for(listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let mut requests = Vec::new();
+            for _ in 0..3 {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut reader = BufReader::new(stream);
+                requests.push(read_request_parts(&mut reader).await.unwrap());
+                let response = success(json!({"file_key":"private-key"}));
+                reader
+                    .get_mut()
+                    .write_all(response.as_bytes())
+                    .await
+                    .unwrap();
+            }
+            requests
+        });
+        let im = client.im();
+        let file = MediaUpload::file(
+            UploadSource::Bytes(upload_bytes()),
+            "报告.pdf",
+            UploadFileType::Pdf,
+        );
+        let audio = MediaUpload::audio(
+            UploadSource::Bytes(upload_bytes()),
+            "声音.opus",
+            MediaDuration::Milliseconds(1250),
+        );
+        let video = MediaUpload::video(
+            UploadSource::Bytes(upload_bytes()),
+            "影像.mp4",
+            MediaDuration::Omit,
+        );
+        let result = im.upload(file, &batch_user()).await.unwrap();
+        assert!(!format!("{result:?}").contains("private-"));
+        assert!(
+            matches!(result,Attachment::File{ref file_key, ref file_name} if file_key.as_str()=="private-key" && file_name.as_deref()==Some("报告.pdf"))
+        );
+        let result = im.upload(audio, &batch_user()).await.unwrap();
+        assert!(
+            matches!(result,Attachment::Audio{ref file_key,duration_ms:Some(1250)} if file_key.as_str()=="private-key")
+        );
+        let result = im.upload(video, &batch_user()).await.unwrap();
+        assert!(
+            matches!(result,Attachment::Video{ref file_key, duration_ms:None, cover_image_key:None, ..} if file_key.as_str()=="private-key")
+        );
+        let sent = server.await.unwrap();
+        for ((headers, bytes), (kind, name, duration)) in sent.iter().zip([
+            ("pdf", "报告.pdf", None),
+            ("opus", "声音.opus", Some("1250")),
+            ("mp4", "影像.mp4", None),
+        ]) {
+            assert!(headers.starts_with("POST /open-apis/im/v1/files HTTP/"));
+            assert!(headers.contains("authorization: Bearer batch-user\r\n"));
+            let boundary = headers
+                .lines()
+                .find_map(|line| line.strip_prefix("content-type: multipart/form-data; boundary="))
+                .unwrap()
+                .trim_matches('"');
+            assert!(!boundary.is_empty());
+            let mut expected = part(boundary, "file_type", kind).into_bytes();
+            expected.extend(part(boundary, "file_name", name).into_bytes());
+            expected.extend(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\nContent-Type: application/octet-stream\r\n\r\n").into_bytes());
+            expected.extend(upload_bytes());
+            expected.extend(b"\r\n");
+            if let Some(value) = duration {
+                expected.extend(part(boundary, "duration", value).into_bytes());
+            }
+            expected.extend(format!("--{boundary}--\r\n").into_bytes());
+            assert_eq!(bytes, &expected);
+        }
+    }
+
+    fn uploads() -> [MediaUpload; 4] {
+        let bytes = || UploadSource::Bytes(b"data".to_vec());
+        [
+            MediaUpload::image(bytes()),
+            MediaUpload::file(bytes(), "报告.txt", UploadFileType::Stream),
+            MediaUpload::audio(bytes(), "音频.opus", MediaDuration::Milliseconds(900)),
+            MediaUpload::video(bytes(), "视频.mp4", MediaDuration::Milliseconds(2200)),
+        ]
+    }
+
+    #[tokio::test]
+    async fn upload_reports_incomplete_receipts_without_sending_messages() {
+        for (response, field, malformed) in [
+            (json!({}), "data", false),
+            (json!({"data":{}}), "key", false),
+            (
+                json!({"data":{"image_key":"","file_key":{"other":"private-key"}}}),
+                "key",
+                true,
+            ),
+        ] {
+            let mut body = response;
+            body["code"] = json!(0);
+            let (addr, server, sent) = mock_server_with_requests(vec![http_response_with_headers(
+                200,
+                "Content-Type: application/json\r\nX-Tt-Logid: media-safe-id\r\n",
+                &body.to_string(),
+            )])
+            .await;
+            let client = client_for(addr);
+            for (index, upload) in uploads().into_iter().enumerate() {
+                let error = client
+                    .im()
+                    .upload(upload, &batch_tenant())
+                    .await
+                    .unwrap_err();
+                let expected = match field {
+                    "data" => "data",
+                    _ if index == 0 => "data.image_key",
+                    _ => "data.file_key",
+                };
+                assert_eq!(error.submission_state(), SubmissionState::InvalidReceipt);
+                assert_eq!(error.status(), Some(200));
+                assert_eq!(error.log_id(), Some("media-safe-id"));
+                assert!(!format!("{error:?} {error}").contains("private-"));
+                if malformed {
+                    assert!(
+                        matches!(error,LarkError::InvalidResponseField{field,..} if field==expected)
+                    );
+                } else {
+                    assert!(
+                        matches!(error,LarkError::MissingResponseField{field,..} if field==expected)
+                    );
+                }
+            }
+            server.abort();
+            let sent = sent.lock().unwrap();
+            assert_eq!(sent.len(), 4);
+            assert!(sent[0].starts_with("POST /open-apis/im/v1/images HTTP/"));
+            assert!(sent[0].contains("name=\"image_type\"\r\n\r\nmessage\r\n"));
+            assert!(
+                sent[1..]
+                    .iter()
+                    .all(|r| r.starts_with("POST /open-apis/im/v1/files HTTP/"))
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn upload_validates_source_name_and_duration_before_io() {
+        let (addr, server, sent) = mock_server_with_requests(vec![success(json!({}))]).await;
+        let client = client_for(addr);
+        let bytes = || UploadSource::Bytes(b"abcd".to_vec());
+        for upload in [
+            MediaUpload::image(UploadSource::Bytes(vec![])),
+            MediaUpload::image(bytes()).max_bytes(3),
+            MediaUpload::file(bytes(), "", UploadFileType::Stream),
+            MediaUpload::file(bytes(), "dir/private-id.pdf", UploadFileType::Pdf),
+            MediaUpload::file(bytes(), "private-name\r\nfield.txt", UploadFileType::Stream),
+            MediaUpload::video(bytes(), "clip.mp4", MediaDuration::Milliseconds(-1)),
+            MediaUpload::audio(bytes(), "clip.opus", MediaDuration::Milliseconds(0)),
+        ] {
+            let error = client
+                .im()
+                .upload(upload, &batch_tenant())
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(error,LarkError::IllegalParam(ref field) if matches!(field.kind,ParameterKind::Invalid | ParameterKind::Missing | ParameterKind::OutOfRange))
+            );
+            assert!(!format!("{error:?} {error}").contains("private-"));
+        }
+        for option in [
+            RequestOption::default(),
+            RequestOption {
+                file_download: true,
+                ..batch_user()
+            },
+        ] {
+            assert!(
+                client
+                    .im()
+                    .upload(MediaUpload::image(bytes()), &option)
+                    .await
+                    .is_err()
+            );
+        }
+        assert!(sent.lock().unwrap().is_empty());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn uploads_use_one_submission_even_for_redirect_timeout_or_token_rejection() {
+        for response in [
+            http_response_with_headers(307, "Location: /redirected\r\n", ""),
+            http_response_with_headers(504, "Content-Type: application/json\r\n", "{}"),
+            http_response_with_headers(
+                401,
+                "Content-Type: application/json\r\n",
+                r#"{"code":99991663,"msg":"private-token"}"#,
+            ),
+        ] {
+            let (addr, server, sent) = mock_server_with_requests(vec![response]).await;
+            let client = client_for(addr);
+            for upload in uploads() {
+                let error = client
+                    .im()
+                    .upload(upload, &batch_tenant())
+                    .await
+                    .unwrap_err();
+                assert!(!format!("{error:?} {error}").contains("private-"));
+            }
+            server.abort();
+            assert_eq!(sent.lock().unwrap().len(), 4);
+        }
+    }
+
+    #[cfg(feature = "messaging")]
+    #[tokio::test]
+    async fn file_upload_checks_regular_file_size_and_uses_the_authorized_handle() {
+        let path = std::env::temp_dir().join(format!("upload-private-{}", uuid::Uuid::new_v4()));
+        std::fs::write(&path, b"abcd").unwrap();
+        let (addr, server, sent) =
+            mock_server_with_requests(vec![success(json!({"image_key":"img_ok"}))]).await;
+        let client = client_for(addr);
+        let im = client.im();
+        for upload in [
+            MediaUpload::image(UploadSource::Path(path.clone())).max_bytes(3),
+            MediaUpload::image(UploadSource::Path(std::env::temp_dir())),
+        ] {
+            assert!(im.upload(upload, &batch_tenant()).await.is_err());
+        }
+        assert!(sent.lock().unwrap().is_empty());
+        let mut file = std::fs::File::open(&path).unwrap();
+        file.seek(SeekFrom::End(0)).unwrap();
+        for source in [UploadSource::Path(path.clone()), UploadSource::File(file)] {
+            let attachment = im
+                .upload(MediaUpload::image(source).max_bytes(4), &batch_tenant())
+                .await
+                .unwrap();
+            assert!(matches!(attachment,Attachment::Image(key) if key.as_str()=="img_ok"));
+        }
+        std::fs::write(&path, b"").unwrap();
+        assert!(
+            im.upload(
+                MediaUpload::image(UploadSource::Path(path.clone())),
+                &batch_tenant()
+            )
+            .await
+            .is_err()
+        );
+        std::fs::remove_file(&path).unwrap();
+        let error = im
+            .upload(
+                MediaUpload::image(UploadSource::Path(path)),
+                &batch_tenant(),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(error, LarkError::Io(_)));
+        assert!(!format!("{error:?} {error}").contains("private-"));
+        let sent = sent.lock().unwrap();
+        assert_eq!(sent.len(), 2);
+        assert!(
+            sent.iter()
+                .all(|request| request.contains("\r\n\r\nabcd\r\n"))
+        );
+        server.abort();
+    }
+
+    #[cfg(feature = "messaging")]
+    #[tokio::test]
+    async fn uploads_infer_opus_and_mp4_durations_before_submitting() {
+        let (addr, server, sent) =
+            mock_server_with_requests(vec![success(json!({"file_key":"file-ok"}))]).await;
+        let client = client_for(addr);
+        let im = client.im();
+        let mut audio = Vec::from(*b"OggS");
+        audio.extend([0, 6]);
+        audio.extend(48_312i64.to_le_bytes());
+        audio.extend([0; 12]);
+        audio.extend([1, 19]);
+        audio.extend(b"OpusHead\x01\x01\x38\x01\x80\xbb\x00\x00\x00\x00\x00");
+        let mut video = Vec::from(36u32.to_be_bytes());
+        video.extend(b"moov");
+        video.extend(28u32.to_be_bytes());
+        video.extend(b"mvhd");
+        video.extend([0; 12]);
+        video.extend(1000u32.to_be_bytes());
+        video.extend(1550u32.to_be_bytes());
+        for upload in [
+            MediaUpload::audio(
+                UploadSource::Bytes(vec![0; 32]),
+                "broken.opus",
+                MediaDuration::Infer,
+            ),
+            MediaUpload::video(
+                UploadSource::Bytes(vec![0; 32]),
+                "broken.mp4",
+                MediaDuration::Infer,
+            ),
+        ] {
+            let error = im.upload(upload, &batch_tenant()).await.unwrap_err();
+            assert!(
+                matches!(error,LarkError::IllegalParam(ref field) if field.field=="duration" && field.kind==ParameterKind::Invalid)
+            );
+            assert_eq!(error.submission_state(), SubmissionState::NotSubmitted);
+        }
+        assert!(sent.lock().unwrap().is_empty());
+        let clip = im
+            .upload(
+                MediaUpload::audio(
+                    UploadSource::Bytes(audio),
+                    "voice.opus",
+                    MediaDuration::Infer,
+                ),
+                &batch_tenant(),
+            )
+            .await
+            .unwrap();
+        let movie = im
+            .upload(
+                MediaUpload::video(
+                    UploadSource::Bytes(video),
+                    "movie.mp4",
+                    MediaDuration::Infer,
+                ),
+                &batch_tenant(),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            clip,
+            Attachment::Audio {
+                duration_ms: Some(1000),
+                ..
+            }
+        ));
+        assert!(matches!(
+            movie,
+            Attachment::Video {
+                duration_ms: Some(1550),
+                ..
+            }
+        ));
+        let sent = sent.lock().unwrap();
+        assert_eq!(sent.len(), 2);
+        assert!(sent[0].contains("name=\"duration\"\r\n\r\n1000\r\n"));
+        assert!(sent[1].contains("name=\"duration\"\r\n\r\n1550\r\n"));
+        server.abort();
+    }
+
+    #[cfg(feature = "messaging")]
+    #[tokio::test]
+    async fn source_io_waits_for_local_validation_and_rejects_nonpublic_urls() {
+        let (addr, server, sent) = mock_server_with_requests(vec![success(json!({}))]).await;
+        let client = client_for(addr);
+        let source =
+            || UploadSource::Path(std::env::temp_dir().join("not-an-existing-source-private"));
+        let error = client
+            .im()
+            .upload(MediaUpload::image(source()), &RequestOption::default())
+            .await
+            .unwrap_err();
+        assert!(matches!(error,LarkError::IllegalParam(field) if field.field=="access_token"));
+        let error = client
+            .im()
+            .upload(
+                MediaUpload::audio(source(), "voice.opus", MediaDuration::Milliseconds(0)),
+                &batch_user(),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(error,LarkError::IllegalParam(field) if field.field=="duration"));
+        let error = client
+            .im()
+            .upload(
+                MediaUpload::image(UploadSource::Url(format!("http://{addr}/private-file"))),
+                &batch_user(),
+            )
+            .await
+            .unwrap_err();
+        assert!(!format!("{error:?} {error}").contains("private-"));
+        assert_eq!(error.submission_state(), SubmissionState::NotSubmitted);
+        assert!(matches!(error,LarkError::IllegalParam(field) if field.field=="source_url"));
+        assert!(sent.lock().unwrap().is_empty());
+        server.abort();
+    }
+
+    #[cfg(feature = "messaging")]
+    #[tokio::test]
+    async fn a_failed_send_does_not_consume_or_reupload_the_attachment() {
+        for (upload, kind) in uploads()
+            .into_iter()
+            .zip(["image", "file", "audio", "media"])
+        {
+            let key = if kind == "image" {
+                "image_key"
+            } else {
+                "file_key"
+            };
+            let (addr, server, sent) = mock_server_with_requests(vec![
+                success(json!({(key):"uploaded-once"})),
+                http_response_with_headers(504, "", ""),
+                success(json!({"message_id":"om_accepted"})),
+            ])
+            .await;
+            let client = larksuite_oapi_sdk_rs::LarkClient::builder("app", "secret")
+                .base_url(format!("http://{addr}"))
+                .max_attempts(1)
+                .disable_token_cache()
+                .build()
+                .unwrap();
+            let option = batch_tenant();
+            let attachment = client.im().upload(upload, &option).await.unwrap();
+            let mut input = SendInput {
+                uuid: Some("same-retry".to_owned()),
+                recipient: Some(Recipient::Chat("oc_destination".parse().unwrap())),
+                ..Default::default()
+            };
+            match &attachment {
+                Attachment::Image(key) => input.image_key = Some(key.clone()),
+                Attachment::File { file_key, .. } => input.file_key = Some(file_key.clone()),
+                Attachment::Audio { file_key, .. } => input.audio_key = Some(file_key.clone()),
+                Attachment::Video { file_key, .. } => input.video_key = Some(file_key.clone()),
+                other => panic!("unexpected attachment: {other:?}"),
+            }
+            let messaging = client.channel_messaging();
+            let error = messaging.send(&input, &option).await.unwrap_err();
+            assert_eq!(error.submission_state(), SubmissionState::Unconfirmed);
+            assert_eq!(sent.lock().unwrap().len(), 2);
+            let response = messaging.send(&input, &option).await.unwrap();
+            assert_eq!(response.message_id.as_str(), "om_accepted");
+            let sent = sent.lock().unwrap();
+            assert_eq!(sent.len(), 3);
+            for request in &sent[1..] {
+                assert!(
+                    request.starts_with(
+                        "POST /open-apis/im/v1/messages?receive_id_type=chat_id HTTP/"
+                    )
+                );
+                let body: serde_json::Value =
+                    serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+                assert_eq!(body["msg_type"], kind);
+                assert_eq!(body["receive_id"], "oc_destination");
+                assert_eq!(
+                    serde_json::from_str::<serde_json::Value>(body["content"].as_str().unwrap())
+                        .unwrap(),
+                    json!({(key):"uploaded-once"})
+                );
+            }
+            server.abort();
+        }
+    }
+}

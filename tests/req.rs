@@ -1,5 +1,5 @@
-use larksuite_oapi_sdk_rs::FormDataBuilder;
 use larksuite_oapi_sdk_rs::req::{PathParams, QueryParams, ReqBody};
+use larksuite_oapi_sdk_rs::{FormDataBuilder, FormDataValue};
 
 #[test]
 fn query_params_encode_empty() {
@@ -136,7 +136,7 @@ fn form_data_builder_file_without_content_type() {
         .build();
     assert_eq!(fields.len(), 1);
     match &fields[0].value {
-        larksuite_oapi_sdk_rs::FormDataValue::File {
+        FormDataValue::File {
             content_type,
             filename,
             ..
@@ -164,15 +164,32 @@ fn form_data_builder_file_by_path_uses_file_name_and_contents() {
 
     assert_eq!(fields.len(), 1);
     match &fields[0].value {
-        larksuite_oapi_sdk_rs::FormDataValue::File {
+        FormDataValue::File {
             content_type,
             filename,
             data,
         } => {
             assert_eq!(content_type.as_deref(), Some("text/plain"));
             assert_eq!(filename, path.file_name().unwrap().to_str().unwrap());
-            assert_eq!(data, b"path content");
+            assert_eq!(data.as_ref(), b"path content");
         }
         _ => panic!("expected File variant"),
+    }
+}
+
+#[test]
+fn multipart_fields_share_the_original_binary_allocation() {
+    let bytes = vec![0xff, 0, 0x81];
+    let original = bytes.as_ptr();
+    let fields = FormDataBuilder::new()
+        .file("file", "binary.dat", bytes, None::<String>)
+        .build();
+    let cloned = fields.clone();
+    for field in [&fields[0], &cloned[0]] {
+        let FormDataValue::File { data, .. } = &field.value else {
+            panic!("expected binary file")
+        };
+        assert_eq!(data.as_ptr(), original);
+        assert_eq!(data.as_ref(), [0xff, 0, 0x81]);
     }
 }

@@ -308,16 +308,27 @@ pub(crate) fn uses_managed_tokens(config: &Config) -> bool {
     config.enable_token_cache || config.client_assertion_provider.is_some()
 }
 
+/// Validate the same request options before a caller opens an upload source.
+pub(crate) fn validate_options(
+    config: &Config,
+    req: &ApiReq,
+    option: &RequestOption,
+    policy: RequestPolicy,
+) -> Result<(), LarkError> {
+    validate(config, req, option)?;
+    if let Some(SensitiveResource::Messaging(route)) = policy.sensitive {
+        route.validate(config, req, option)?;
+    }
+    Ok(())
+}
+
 fn prepare_request<'a>(
     config: &Config,
     api_req: &ApiReq,
     option: &'a RequestOption,
     policy: RequestPolicy,
 ) -> Result<CredentialSource<'a>, LarkError> {
-    validate(config, api_req, option)?;
-    if let Some(SensitiveResource::Messaging(route)) = policy.sensitive {
-        route.validate(config, api_req, option)?;
-    }
+    validate_options(config, api_req, option, policy)?;
     let supported = &api_req.supported_access_token_types;
     if supported.is_empty() || supported.contains(&AccessTokenType::None) {
         return Ok(CredentialSource::Anonymous);
@@ -494,6 +505,12 @@ async fn do_request(
                 mode,
             )
             .await?;
+            // A successful IM download can itself be a JSON file containing
+            // a token rejection code. Keep its bytes out of token refresh.
+            if matches!(policy.sensitive, Some(SensitiveResource::Messaging(route)) if route.is_download())
+                && (200..300).contains(&resp.status_code) {
+                return Ok(AttemptOutcome::Done(resp));
+            }
             let Some(error) = token_rejection(config, &resp, mode).await else {
                 return Ok(AttemptOutcome::Done(resp));
             };

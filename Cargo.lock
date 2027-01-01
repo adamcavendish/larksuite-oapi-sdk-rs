@@ -966,6 +966,7 @@ dependencies = [
  "hex",
  "http",
  "httpdate",
+ "libc",
  "mime",
  "p256",
  "percent-encoding",

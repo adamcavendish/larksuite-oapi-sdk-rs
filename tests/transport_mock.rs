@@ -1221,7 +1221,7 @@ async fn transport_formdata_file_upload() {
             name: "file".to_string(),
             value: FormDataValue::File {
                 filename: "report.pdf".to_string(),
-                data: b"PDF_CONTENT".to_vec(),
+                data: b"PDF_CONTENT".to_vec().into(),
                 content_type: Some("application/pdf".to_string()),
             },
         },
@@ -1246,7 +1246,7 @@ async fn transport_formdata_file_no_content_type() {
         name: "image".to_string(),
         value: FormDataValue::File {
             filename: "photo.png".to_string(),
-            data: vec![0x89, 0x50, 0x4E, 0x47],
+            data: vec![0x89, 0x50, 0x4E, 0x47].into(),
             content_type: None,
         },
     }]));

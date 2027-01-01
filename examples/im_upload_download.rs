@@ -1,12 +1,13 @@
 use larksuite_oapi_sdk_rs::id::{FileKey, ImageKey};
+use larksuite_oapi_sdk_rs::service::im::{Attachment, MediaUpload, UploadFileType, UploadSource};
 use larksuite_oapi_sdk_rs::{LarkClient, RequestOption};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let app_id = std::env::var("APP_ID").expect("APP_ID env var required");
-    let app_secret = std::env::var("APP_SECRET").expect("APP_SECRET env var required");
-    let image_path = std::env::var("IMAGE_PATH").ok();
-    let file_path = std::env::var("FILE_PATH").ok();
+    let app_id = std::env::var("APP_ID")?;
+    let app_secret = std::env::var("APP_SECRET")?;
+    let image_path = std::env::var_os("IMAGE_PATH").map(std::path::PathBuf::from);
+    let file_path = std::env::var_os("FILE_PATH").map(std::path::PathBuf::from);
     let image_key = std::env::var("IMAGE_KEY")
         .ok()
         .map(ImageKey::try_from)
@@ -19,54 +20,40 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let client = LarkClient::builder(app_id, app_secret).build()?;
     let option = RequestOption::default();
 
-    if let Some(image_path) = image_path {
-        let data = std::fs::read(&image_path)?;
-        let resp = client.im().image.create("message", data, &option).await?;
-        resp.data
-            .as_ref()
-            .ok_or("missing upload data")?
-            .image_key
-            .require()?;
+    let im = client.im();
+
+    if let Some(path) = image_path {
+        let upload = MediaUpload::image(UploadSource::Path(path));
+        let Attachment::Image(_key) = im.upload(upload, &option).await? else {
+            return Err("expected an image upload receipt".into());
+        };
+        // Save the key before sending a separate message.
         println!("Image uploaded");
     }
 
-    if let Some(file_path) = file_path {
-        let data = std::fs::read(&file_path)?;
-        let file_name = std::path::Path::new(&file_path)
+    if let Some(path) = file_path {
+        let name = path
             .file_name()
             .and_then(|name| name.to_str())
-            .unwrap_or("upload.bin");
-        let resp = client
-            .im()
-            .file
-            .create("stream", file_name, None, data, &option)
-            .await?;
-        resp.data
-            .as_ref()
-            .ok_or("missing upload data")?
-            .file_key
-            .require()?;
+            .ok_or("expected a UTF-8 file name")?
+            .to_owned();
+        let upload = MediaUpload::file(UploadSource::Path(path), name, UploadFileType::Stream);
+        let Attachment::File { file_key: _key, .. } = im.upload(upload, &option).await? else {
+            return Err("expected a file upload receipt".into());
+        };
         println!("File uploaded");
     }
 
     if let Some(image_key) = image_key {
-        let resp = client.im().image.get(&image_key, &option).await?;
+        let resp = im.image.get(&image_key, &option).await?;
         resp.api_resp.check_status()?;
-        println!(
-            "downloaded image: file_name={:?}, bytes={}",
-            resp.file_name,
-            resp.data.len()
-        );
+        println!("Downloaded {} image bytes", resp.data.len());
     }
 
     if let Some(file_key) = file_key {
-        let resp = client.im().file.get(&file_key, &option).await?;
+        let resp = im.file.get(&file_key, &option).await?;
         resp.api_resp.check_status()?;
-        println!(
-            "downloaded file: file_name={:?}, bytes={}",
-            resp.file_name,
-            resp.data.len()
-        );
+        println!("Downloaded {} file bytes", resp.data.len());
     }
 
     Ok(())

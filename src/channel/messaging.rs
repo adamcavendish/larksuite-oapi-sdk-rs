@@ -1,5 +1,3 @@
-use std::path::Path;
-
 use crate::card::PatchableCard;
 use crate::id::{FileKey, MessageId};
 use crate::service::common::{DownloadResp, EmptyResp};
@@ -12,10 +10,8 @@ use crate::service::im::{MessageResourceKey, Recipient};
 use crate::{LarkClient, LarkError, RequestOption};
 
 use super::composition::{compose_mentions_text_prefix, markdown_to_post};
-use super::duration::{infer_audio_duration_ms, infer_video_duration_ms};
-use super::safety::{fetch_source_url, file_name_from_url};
 use super::stream::{StreamUpdate, split_markdown, text_content};
-use super::types::{MediaKind, SendInput, SendResult, UploadInput};
+use super::types::{SendInput, SendResult};
 
 const DEFAULT_TEXT_CHUNK_LIMIT: usize = 20_000;
 
@@ -58,28 +54,39 @@ impl<'a> ChannelMessaging<'a> {
             .as_ref()
             .ok_or_else(|| LarkError::missing_parameter("recipient"))?;
         recipient.validate()?;
-        let mut input = input.clone();
         validate_uuid(input.uuid.as_deref())?;
-        self.prepare_uploads(&mut input, option).await?;
         let route = SendRoute {
             recipient,
             reply_message_id: input.reply_message_id.as_ref(),
         };
 
-        match build_payloads(&input)? {
+        match build_payloads(input)? {
             SendPayloads::Single { msg_type, content } => {
-                self.send_one_with_fallback(route, &msg_type, &content, &input, option)
-                    .await
+                self.send_one_with_fallback(
+                    route,
+                    &msg_type,
+                    &content,
+                    input,
+                    input.uuid.as_deref(),
+                    option,
+                )
+                .await
             }
             SendPayloads::Chunks(chunks) => {
                 let total = chunks.len();
                 let mut chunk_ids = Vec::new();
                 let mut chat_id = None;
                 for (index, (msg_type, content)) in chunks.into_iter().enumerate() {
-                    let mut chunk_input = input.clone();
-                    chunk_input.uuid = payload_uuid(input.uuid.as_deref(), index, total, false)?;
+                    let uuid = payload_uuid(input.uuid.as_deref(), index, total, false)?;
                     let result = self
-                        .send_one_with_fallback(route, &msg_type, &content, &chunk_input, option)
+                        .send_one_with_fallback(
+                            route,
+                            &msg_type,
+                            &content,
+                            input,
+                            uuid.as_deref(),
+                            option,
+                        )
                         .await?;
                     if chat_id.is_none() {
                         chat_id = result.chat_id.clone();
@@ -286,11 +293,9 @@ impl<'a> ChannelMessaging<'a> {
         option: &RequestOption,
     ) -> Result<SendResult, LarkError> {
         validate_strict_reply_input(input)?;
-        let mut input = input.clone();
         validate_uuid(input.uuid.as_deref())?;
-        self.prepare_uploads(&mut input, option).await?;
 
-        match build_payloads(&input)? {
+        match build_payloads(input)? {
             SendPayloads::Single { msg_type, content } => {
                 self.send_reply_one(
                     message_id,
@@ -339,169 +344,20 @@ impl<'a> ChannelMessaging<'a> {
         }
     }
 
-    async fn prepare_uploads(
-        &self,
-        input: &mut SendInput,
-        option: &RequestOption,
-    ) -> Result<(), LarkError> {
-        if input
-            .image_path
-            .as_deref()
-            .is_some_and(|path| !path.is_empty())
-            && input.image_key.is_none()
-        {
-            let path = input.image_path.as_deref().unwrap();
-            let data = std::fs::read(path)?;
-            let resp = self.upload_image("message", data, option).await?;
-            if !resp.success() {
-                return Err(LarkError::Api(Box::new(resp.code_error)));
-            }
-            input.image_key = Some(
-                resp.data
-                    .ok_or_else(|| resp.api_resp.missing_field("data"))?
-                    .image_key
-                    .into_response_field(&resp.api_resp, "data.image_key")?,
-            );
-        }
-
-        if input
-            .file_path
-            .as_deref()
-            .is_some_and(|path| !path.is_empty())
-            && input.file_key.is_none()
-        {
-            let path = input.file_path.as_deref().unwrap();
-            let data = std::fs::read(path)?;
-            let file_name = file_name_from_path(path);
-            let resp = self
-                .upload_file("stream", &file_name, None, data, option)
-                .await?;
-            if !resp.success() {
-                return Err(LarkError::Api(Box::new(resp.code_error)));
-            }
-            input.file_key = Some(
-                resp.data
-                    .ok_or_else(|| resp.api_resp.missing_field("data"))?
-                    .file_key
-                    .into_response_field(&resp.api_resp, "data.file_key")?,
-            );
-        }
-
-        if input.audio_key.is_none()
-            && input.video_key.is_none()
-            && input.file_key.is_none()
-            && input.image_key.is_none()
-            && let Some(media) = input.media.take()
-        {
-            self.upload_media(media, input, option).await?;
-        }
-        Ok(())
-    }
-
-    async fn upload_media(
-        &self,
-        input: UploadInput,
-        message: &mut SendInput,
-        option: &RequestOption,
-    ) -> Result<(), LarkError> {
-        let kind = input
-            .kind
-            .ok_or_else(|| LarkError::missing_parameter("kind"))?;
-        let data = if let Some(bytes) = input.source_bytes {
-            bytes
-        } else if let Some(path) = input.source_path.as_deref().filter(|path| !path.is_empty()) {
-            std::fs::read(path)?
-        } else if let Some(url) = input.source_url.as_deref().filter(|url| !url.is_empty()) {
-            fetch_source_url(url).await?
-        } else {
-            return Err(LarkError::missing(
-                "source",
-                "media source_bytes, source_path, or source_url is required",
-            ));
-        };
-
-        if kind == MediaKind::Image {
-            let resp = self.upload_image("message", data, option).await?;
-            if !resp.success() {
-                return Err(LarkError::Api(Box::new(resp.code_error)));
-            }
-            message.image_key = Some(
-                resp.data
-                    .ok_or_else(|| resp.api_resp.missing_field("data"))?
-                    .image_key
-                    .into_response_field(&resp.api_resp, "data.image_key")?,
-            );
-            return Ok(());
-        }
-
-        let duration = match kind {
-            MediaKind::Audio if input.duration.is_none_or(|duration| duration <= 0) => {
-                Some(infer_audio_duration_ms(&data)?)
-            }
-            MediaKind::Video if input.duration.is_none_or(|duration| duration <= 0) => {
-                Some(infer_video_duration_ms(&data)?)
-            }
-            _ => input.duration,
-        };
-        let file_type = match kind {
-            MediaKind::Audio => "opus",
-            MediaKind::Video => "mp4",
-            MediaKind::File | MediaKind::Image => "stream",
-        };
-        let file_name = input
-            .file_name
-            .clone()
-            .or_else(|| input.source_path.as_deref().map(file_name_from_path))
-            .or_else(|| input.source_url.as_deref().and_then(file_name_from_url))
-            .unwrap_or_else(|| match kind {
-                MediaKind::Audio => "voice.opus".into(),
-                MediaKind::Video => "video.mp4".into(),
-                _ => "upload.bin".into(),
-            });
-        let resp = self
-            .upload_file(file_type, &file_name, duration, data, option)
-            .await?;
-        if !resp.success() {
-            return Err(LarkError::Api(Box::new(resp.code_error)));
-        }
-        let key = resp
-            .data
-            .ok_or_else(|| resp.api_resp.missing_field("data"))?
-            .file_key
-            .into_response_field(&resp.api_resp, "data.file_key")?;
-        match kind {
-            MediaKind::Audio => message.audio_key = Some(key),
-            MediaKind::Video => message.video_key = Some(key),
-            MediaKind::File => message.file_key = Some(key),
-            MediaKind::Image => {
-                return Err(LarkError::invalid_parameter("kind"));
-            }
-        }
-        Ok(())
-    }
-
     async fn send_one_with_fallback(
         &self,
         route: SendRoute<'_>,
         msg_type: &str,
         content: &str,
         input: &SendInput,
+        uuid: Option<&str>,
         option: &RequestOption,
     ) -> Result<SendResult, LarkError> {
-        match self
-            .send_one(route, msg_type, content, input.uuid.as_deref(), option)
-            .await
-        {
+        match self.send_one(route, msg_type, content, uuid, option).await {
             Ok(result) => Ok(result),
             Err(err) if is_reply_target_gone(&err) && route.reply_message_id.is_some() => {
-                self.send_one(
-                    route.without_reply(),
-                    msg_type,
-                    content,
-                    input.uuid.as_deref(),
-                    option,
-                )
-                .await
+                self.send_one(route.without_reply(), msg_type, content, uuid, option)
+                    .await
             }
             Err(err) if is_format_error(&err) && msg_type != MessageType::TEXT => {
                 let fallback = input.markdown.as_deref().or(input.text.as_deref());
@@ -512,7 +368,7 @@ impl<'a> ChannelMessaging<'a> {
                         fallback
                     );
                     let content = text_content(&fallback_text)?;
-                    let fallback_uuid = fallback_uuid(input.uuid.as_deref())?;
+                    let fallback_uuid = fallback_uuid(uuid)?;
                     self.send_one(
                         route,
                         MessageType::TEXT,
@@ -819,14 +675,6 @@ fn single_json(msg_type: &str, content: crate::JsonValue) -> Result<SendPayloads
 
 fn non_empty(value: Option<&str>) -> Option<&str> {
     value.filter(|value| !value.is_empty())
-}
-
-fn file_name_from_path(path: &str) -> String {
-    Path::new(path)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("upload.bin")
-        .to_string()
 }
 
 fn is_reply_target_gone(err: &LarkError) -> bool {

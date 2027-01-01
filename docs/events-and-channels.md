@@ -897,6 +897,16 @@ Make side effects idempotent. An earlier handler can run again if a later
 handler or observer fails. Deduplication is local to the channel and bounded
 by its cache capacity. A failure ACK does not guarantee platform redelivery.
 
+## Message attachments
+
+Use [IM uploads](im-chat-and-feed-groups.md#uploading-files-and-images)
+to obtain a reusable `Attachment`. The old `UploadInput` and implicit path
+uploads have been removed. Submit the resulting key separately and keep it
+until delivery is confirmed. For an inbound resource, call
+`attachment.download(&message.message_id)` and choose a
+[complete stream or bounded buffer](im-chat-and-feed-groups.md#downloading-message-attachments).
+Constructing a query performs no I/O.
+
 ## Replies
 
 `ChannelMessaging::send` preserves convenience behavior: a reply whose target has

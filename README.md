@@ -196,6 +196,8 @@ requests connect directly. WebSocket connections use their separate connector.
 | Send a published Card Builder template | [`examples/card_template_send.rs`](examples/card_template_send.rs) and [Cards guide](docs/cards.md) |
 | Handle interactive card callbacks | [`examples/card_action_handler.rs`](examples/card_action_handler.rs) |
 | Run a WebSocket event client | [`examples/ws_client.rs`](examples/ws_client.rs) with `ws` enabled |
+| Upload an IM attachment | [`examples/im_upload_download.rs`](examples/im_upload_download.rs) with `messaging` for local files. Byte uploads work with default features. |
+| Save a complete IM attachment | [`examples/im_stream_download.rs`](examples/im_stream_download.rs) and the [IM guide](docs/im-chat-and-feed-groups.md#downloading-message-attachments) |
 | Send channel messages | [`examples/channel_send.rs`](examples/channel_send.rs) with `messaging` enabled |
 | Normalize channel messages | [`examples/channel_normalize.rs`](examples/channel_normalize.rs) with `channel` enabled |
 | Search bots or work with OKRs | [`examples/bot_search.rs`](examples/bot_search.rs) and [`examples/okr_v2.rs`](examples/okr_v2.rs) |
@@ -317,7 +319,7 @@ literals to create server-owned values.
 | Feature | Description |
 | --- | --- |
 | `ws` | WebSocket long-connection event client with protobuf framing built in Rust. |
-| `messaging` | High-level outbound messaging and resource operations without WebSocket dependencies. |
+| `messaging` | High-level outbound messaging, IM file and URL sources, and playback duration inference without WebSocket dependencies. |
 | `channel` | Inbound normalization and runtime policy helpers; enables `messaging` and `ws`. |
 | `axum` | Axum adapters for webhook and card-action handlers. |
 

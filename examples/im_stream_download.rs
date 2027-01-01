@@ -1,17 +1,16 @@
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use larksuite_oapi_sdk_rs::id::{FileKey, ImageKey, MessageId};
 use larksuite_oapi_sdk_rs::service::im::v1::GetMessageResourceDownloadQuery;
 use larksuite_oapi_sdk_rs::{LarkClient, RequestOption};
-use sha2::{Digest, Sha256};
+use tokio::io::AsyncWriteExt;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let app_id = std::env::var("APP_ID").expect("APP_ID env var required");
-    let app_secret = std::env::var("APP_SECRET").expect("APP_SECRET env var required");
+    let app_id = std::env::var("APP_ID")?;
+    let app_secret = std::env::var("APP_SECRET")?;
     let message_id = MessageId::try_from(std::env::var("MESSAGE_ID")?)?;
-    let file_key = std::env::var("FILE_KEY").expect("FILE_KEY env var required");
+    let file_key = std::env::var("FILE_KEY")?;
     let resource_type = std::env::var("RESOURCE_TYPE").unwrap_or_else(|_| "file".to_string());
     let max_bytes = parse_optional_u64("MAX_BYTES")?;
 
@@ -44,34 +43,33 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
 
-    let output_path = output_path(resp.file_name());
-    let (mut pending, mut output) = PendingOutput::create(&output_path)?;
-    let mut hasher = Sha256::new();
+    // File names and Content-Type headers returned by IM are untrusted.
+    let output_path = std::env::var_os("OUTPUT_PATH")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("lark-message-resource.bin"));
+    let (mut pending, mut output) = PendingOutput::create(&output_path).await?;
     let mut written = 0u64;
 
     while let Some(chunk) = resp.next_chunk().await? {
-        written += chunk.len() as u64;
+        written = written
+            .checked_add(chunk.len() as u64)
+            .ok_or("download byte count overflow")?;
         if let Some(max_bytes) = max_bytes
             && written > max_bytes
         {
             return Err(format!("download exceeded MAX_BYTES limit {max_bytes}").into());
         }
 
-        hasher.update(&chunk);
-        output.write_all(&chunk)?;
+        output.write_all(&chunk).await?;
     }
 
-    output.flush()?;
+    output.flush().await?;
     drop(output);
-    std::fs::rename(&pending.path, &output_path)?;
+    tokio::fs::rename(&pending.path, &output_path).await?;
     pending.published = true;
-    let sha256 = hex::encode(hasher.finalize());
 
-    println!("file_name: {:?}", resp.file_name());
     println!("content_length: {:?}", resp.content_length());
     println!("bytes_written: {written}");
-    println!("sha256: {sha256}");
-    println!("output_path: {}", output_path.display());
 
     Ok(())
 }
@@ -83,20 +81,6 @@ fn parse_optional_u64(name: &str) -> Result<Option<u64>, Box<dyn std::error::Err
     }
 }
 
-fn output_path(file_name: Option<&str>) -> PathBuf {
-    if let Some(path) = std::env::var_os("OUTPUT_PATH") {
-        return PathBuf::from(path);
-    }
-
-    let file_name = file_name
-        .and_then(|name| Path::new(name).file_name())
-        .and_then(|name| name.to_str())
-        .filter(|name| !name.is_empty())
-        .unwrap_or("lark-message-resource.bin");
-
-    PathBuf::from(file_name)
-}
-
 // Stage beside the destination so a failed download leaves any existing file intact.
 struct PendingOutput {
     path: PathBuf,
@@ -104,9 +88,13 @@ struct PendingOutput {
 }
 
 impl PendingOutput {
-    fn create(destination: &Path) -> std::io::Result<(Self, std::fs::File)> {
+    async fn create(destination: &Path) -> std::io::Result<(Self, tokio::fs::File)> {
         let path = destination.with_file_name(format!(".{}.part", uuid::Uuid::new_v4()));
-        let file = std::fs::File::create_new(&path)?;
+        let file = tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .await?;
         Ok((
             Self {
                 path,
@@ -120,7 +108,10 @@ impl PendingOutput {
 impl Drop for PendingOutput {
     fn drop(&mut self) {
         if !self.published {
-            let _ = std::fs::remove_file(&self.path);
+            let path = std::mem::take(&mut self.path);
+            tokio::task::spawn_blocking(move || {
+                let _ = std::fs::remove_file(path);
+            });
         }
     }
 }

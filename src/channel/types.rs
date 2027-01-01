@@ -314,26 +314,6 @@ pub enum ChannelDecision<T> {
     Rejected(RejectEvent),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum MediaKind {
-    Image,
-    File,
-    Audio,
-    Video,
-}
-
-#[derive(Clone, Default, Serialize, Deserialize)]
-pub struct UploadInput {
-    pub kind: Option<MediaKind>,
-    pub source_path: Option<String>,
-    pub source_bytes: Option<Vec<u8>>,
-    pub source_url: Option<String>,
-    pub file_name: Option<String>,
-    pub duration: Option<i64>,
-}
-
-redacted_debug!(UploadInput);
-
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct SendInput {
     /// Explicit recipient for a new message. Omit for strict replies.
@@ -358,9 +338,6 @@ pub struct SendInput {
     pub share_chat_id: Option<ChatId>,
     pub share_user_id: Option<OpenId>,
     pub sticker_file_key: Option<FileKey>,
-    pub image_path: Option<String>,
-    pub file_path: Option<String>,
-    pub media: Option<UploadInput>,
     #[serde(default)]
     pub mentions: Vec<ChannelMention>,
 }
