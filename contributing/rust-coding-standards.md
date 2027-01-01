@@ -167,7 +167,8 @@ assert_eq!(
   and tests together. Set `required-features` for examples that depend on
   optional APIs. Update the [feature table](../README.md#cargo-features).
 - Place private tests beside the implementation in `#[cfg(test)] mod tests`.
-  Exercise public contracts through the existing domain test in `tests/`.
+  Exercise public contracts through the existing
+  [integration test target](integration-tests.md) for the domain.
   Each top-level test file is a separate crate and incurs another link per
   feature combination. Share loopback fixtures via [tests/common](../tests/common/mod.rs).
 - Name tests for an observable guarantee. Assert the exact method, encoded
