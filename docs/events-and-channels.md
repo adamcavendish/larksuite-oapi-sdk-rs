@@ -307,30 +307,85 @@ If an event handler, interactive callback or legacy card action panics,
 the HTTP adapters return status 500 with `{"msg":"Server Internal Error"}`.
 The SDK omits the panic payload from the response and tracing. Recovery
 requires unwinding and the process panic hook can still print the payload.
-Handlers that return an error keep their existing error responses.
-WebSocket delivery has [separate ACK behavior](#websocket-callbacks-and-shutdown).
+An application error becomes a sanitized HTTP 500 response. WebSocket
+delivery has [separate ACK behavior](#websocket-callbacks-and-shutdown).
 
-For legacy card actions, use `CardActionHandler::new_raw` when you already
-have a serialized JSON response. It sends `Some(text)` verbatim with HTTP
-200 and `application/json`. Supply trusted JSON because the SDK does not
-validate or reformat it. Return `None` to acknowledge the action with
-`{"msg":"success"}` without updating the card.
+## Card action callbacks
+
+Subscribe to `card.action.trigger` and register
+`EventDispatcher::on_card_action_trigger` for HTTP or WebSocket. Registering
+both the modern and legacy subscriptions can deliver the same click twice.
+With the `channel` feature, `on_card_action` receives the complete
+`CardActionTriggerRequest` through the `NormalizedCardAction` alias. An
+explicit dispatcher callback takes precedence. The channel fallback
+acknowledges successful handlers with `{}` and cannot replace the card.
+
+If you named the low-level `CallbackHandlerFn` alias directly, its inputs
+are now an optional event header and the owned event value. Its future
+returns a fallible `EventResp`. The `on_callback` registration method
+continues to accept a handler with one event argument.
+
+The dispatcher maps `header.event_id` to `request.event_id` and
+`header.tenant_key` to `request.app_tenant_key` for deduplication and
+routing. These fields are absent when decoding
+just the event object. The operator's tenant can differ. Check the actor's
+`open_id`, `user_id` or `union_id` in the appropriate namespace, and verify
+access to the target message and its current revision. A verified request
+can still carry a stale or unauthorized action. Some hosts omit message
+or chat IDs. Use `ReceivedId::require()` only where your operation needs
+one. The user ID requires `contact:user.employee_id:readonly`.
+
+The [platform response window](https://open.feishu.cn/document/uAjLw4CM/ukzMukzMukzM/feishu-cards/handle-card-callbacks)
+is **three seconds**. Run both modern and legacy HTTP card handlers on a
+Tokio runtime with the time driver enabled. HTTP requires status 200 and
+forbids redirects. For
+a successful WebSocket callback the ACK carries the same JSON encoded in
+Base64. Ordinary events have no callback data. The SDK starts a local
+three-second deadline at dispatch, including authentication and decoding.
+It drops a pending card handler on timeout and reports failure without
+callback data. This cooperative limit cannot interrupt blocking code, undo
+work already started, or account for network transit. Reserve time for
+the reply. Ordinary events and URL previews have separate lifecycles.
+
+The [offline example](../examples/card_action_handler.rs) authorizes a
+button click, checks its revision and commits work to an outbox before
+acknowledging it. It distinguishes a duplicate, a deliberate no-op, an
+application refusal and an unconfirmed enqueue. Keep long jobs outside
+the response path. A failure does not guarantee redelivery.
+
+Use the optional `CardActionToken` only for the delayed message-card
+update API. Wait until the acknowledgement succeeds before updating.
+The token permits at most two updates within 30 minutes. The sent card
+itself remains interactive for 30 days and updatable for 14 days, so a
+later click can arrive after updates have expired. Store credentials
+separately from logs, message IDs and delivery records.
+
+### Legacy HTTP card actions
+
+Use `CardActionHandler::new` for signed `card.action.trigger_v1` payloads.
+It returns a flat `LegacyCardActionResponse` with an optional toast and
+either a validated 1.0 document or a published template. Use
+`CardAction::into_trigger()` to move the actor, context and control into
+the modern request model. The legacy top-level timezone is available as
+`legacy_timezone`. The original HTTP request remains transport-specific.
 
 ```rust
-use larksuite_oapi_sdk_rs::CardActionHandler;
+use larksuite_oapi_sdk_rs::{CardActionHandler, LegacyCardActionResponse, Toast};
 
-let handler = CardActionHandler::new_raw("VERIFICATION_TOKEN", "", |action| async move {
-    if action.action.tag == "button" {
-        Ok(Some(r#"{"toast":{"type":"success","content":"Saved"}}"#.to_owned()))
-    } else {
-        Ok(None)
+let handler = CardActionHandler::new("VERIFICATION_TOKEN", "", |request| async move {
+    let reply = LegacyCardActionResponse::acknowledge();
+    if let Some(action) = request.action && action.tag()? == Some("button") {
+        return Ok(reply.toast(Toast::new("Click received")?));
     }
+    Ok(reply)
 });
 ```
 
-Use `CardActionHandler::new` to serialize a JSON value, including a JSON
-string. Use `new_custom` to choose the HTTP status. All three constructors
-use the same signature, credential rotation and URL challenge checks.
+For the old JSON-returning constructor, migrate to `new_json`. It encodes a
+JSON value, including a JSON string. `new_raw` sends trusted `Some(text)`
+verbatim as JSON with status 200, and `None` produces `{"msg":"success"}`.
+`new_custom` allows a custom status. All constructors use the same legacy
+signature, credential rotation and URL challenge checks.
 
 ## Subscribe to incoming mail
 
@@ -971,9 +1026,9 @@ messaging
 ## Cards
 
 Use `card::v1` or `card::v2` to build versioned Card JSON, and validate it with
-their `CardDocument` types before sending. `CardActionHandler` handles callback
-payloads. See the [Cards guide](cards.md) for CardKit and published Card Builder
-templates.
+their `CardDocument` types before sending. See [card action callbacks](#card-action-callbacks)
+for delivery and the [Cards guide](cards.md) for typed actions, CardKit
+and published templates.
 
 ## Drive comment notices
 

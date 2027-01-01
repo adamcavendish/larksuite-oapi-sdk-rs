@@ -102,7 +102,7 @@ async fn both_handlers_use_dynamic_challenge_credentials() {
     });
     let dispatcher =
         EventDispatcher::new("static", "").with_webhook_credentials_provider(provider.clone());
-    let cards = CardActionHandler::new("static", "", |_| async { Ok(serde_json::json!({})) })
+    let cards = CardActionHandler::new_json("static", "", |_| async { Ok(serde_json::json!({})) })
         .with_webhook_credentials_provider(provider);
     for token in ["dynamic", "static"] {
         let value = serde_json::json!({"type":"url_verification","token":token,"challenge":"x"});
@@ -198,7 +198,7 @@ async fn legacy_card_signatures_use_snapshot_token_without_body_token() {
     let count = handlers.clone();
     let calls = Arc::new(AtomicUsize::new(0));
     let read = calls.clone();
-    let cards = CardActionHandler::new("static", "", move |_| {
+    let cards = CardActionHandler::new_json("static", "", move |_| {
         count.fetch_add(1, Ordering::SeqCst);
         async { Ok(serde_json::json!({})) }
     })
@@ -292,7 +292,7 @@ async fn encrypted_challenges_validate_the_snapshot_token_for_both_handlers() {
     });
     let dispatcher = EventDispatcher::new("static", "static-key")
         .with_webhook_credentials_provider(provider.clone());
-    let cards = CardActionHandler::new("static", "static-key", |_| async {
+    let cards = CardActionHandler::new_json("static", "static-key", |_| async {
         Ok(serde_json::json!({}))
     })
     .with_webhook_credentials_provider(provider);

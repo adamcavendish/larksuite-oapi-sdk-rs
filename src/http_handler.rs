@@ -160,7 +160,7 @@ mod tests {
 
     #[tokio::test]
     async fn card_action_handler_runs_handler() {
-        let handler = CardActionHandler::new("", "", |_action| async {
+        let handler = CardActionHandler::new_json("", "", |_action| async {
             Ok(serde_json::json!({
                 "ok": true
             }))

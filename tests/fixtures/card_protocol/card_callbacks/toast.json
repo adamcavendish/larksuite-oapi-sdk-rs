@@ -1,0 +1,9 @@
+{
+  "toast": {
+    "type": "warning",
+    "i18n": {
+      "en_us": "Check your input",
+      "zh_cn": "请检查输入"
+    }
+  }
+}

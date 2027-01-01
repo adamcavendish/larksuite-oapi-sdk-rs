@@ -112,7 +112,7 @@ pub(super) fn register_channel_handlers(
         dispatcher.on_card_action_trigger(move |req| {
             let handlers = handlers.clone();
             async move {
-                emit_card_action_event(handlers, NormalizedCardAction::from_request(req)).await?;
+                emit_card_action_event(handlers, req).await?;
                 Ok(CardActionTriggerResponse::default())
             }
         })

@@ -19,8 +19,10 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::Poll;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use tokio::time::{Instant, timeout_at};
 
 use crate::cache::Cache;
 use crate::crypto;
@@ -30,12 +32,13 @@ mod callback;
 mod card_action;
 
 pub use callback::{
-    CallbackAction, CallbackCard, CallbackContext, CallbackOperator, CardActionTriggerRequest,
-    CardActionTriggerResponse, InlinePreview, PreviewUrl, Toast, ToastI18n, URLPreviewGetRequest,
-    URLPreviewGetResponse,
+    CallbackAction, CallbackCard, CallbackContext, CallbackFieldIssue, CallbackOperator,
+    CardActionToken, CardActionTriggerRequest, CardActionTriggerResponse, InlinePreview,
+    PreviewUrl, Toast, ToastI18n, ToastLevel, URLPreviewGetRequest, URLPreviewGetResponse,
 };
 pub use card_action::{
     CardAction, CardActionHandler, CardHandlerFn, CardHandlerResult, CustomResp,
+    LegacyCardActionResponse,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -226,10 +229,35 @@ pub type CustomizedEventHandlerFn = Arc<
         + Sync,
 >;
 
+// The platform expects a reply within three seconds, including local decoding.
+// This bounds cooperative work. The caller must also budget network transit.
+fn card_deadline() -> Instant {
+    Instant::now() + Duration::from_secs(3)
+}
+
+async fn before_card_deadline(
+    deadline: Instant,
+    handler: impl Future<Output = Result<EventResp, LarkError>>,
+) -> Result<EventResp, LarkError> {
+    if Instant::now() >= deadline {
+        return Err(EventError::CardCallbackTimeout.into());
+    }
+    let response = timeout_at(deadline, handler)
+        .await
+        .map_err(|_| EventError::CardCallbackTimeout)??;
+    if Instant::now() >= deadline {
+        return Err(EventError::CardCallbackTimeout.into());
+    }
+    Ok(response)
+}
+
+/// A registered callback consumes its envelope header and event, and returns
+/// the final HTTP response used by both webhook and WebSocket transports.
 pub type CallbackHandlerFn = Arc<
     dyn Fn(
+            Option<EventHeader>,
             crate::JsonValue,
-        ) -> Pin<Box<dyn Future<Output = Result<crate::JsonValue, LarkError>> + Send>>
+        ) -> Pin<Box<dyn Future<Output = Result<EventResp, LarkError>> + Send>>
         + Send
         + Sync,
 >;
@@ -558,23 +586,22 @@ impl EventDispatcher {
         Fut: Future<Output = Result<T, LarkError>> + Send + 'static,
         T: Into<crate::JsonValue> + Send + 'static,
     {
-        let callback_type = callback_type.into();
-        let handler =
-            Arc::new(
-                move |val: crate::JsonValue| -> Pin<
-                    Box<dyn Future<Output = Result<crate::JsonValue, LarkError>> + Send>,
-                > {
-                    let fut = handler(val);
-                    Box::pin(async move { fut.await.map(Into::into) })
-                },
-            );
-        self.callback_handlers.insert(callback_type, handler);
+        let callback: CallbackHandlerFn = Arc::new(move |_, value| {
+            let future = handler(value);
+            Box::pin(async move {
+                let response: crate::JsonValue = future.await.map_err(handler_error)?.into();
+                EventResp::success(response)
+            })
+        });
+        self.callback_handlers
+            .insert(callback_type.into(), callback);
         self
     }
 
     fn on_typed_callback<Req, Resp, F, Fut>(
         mut self,
-        callback_type: impl Into<String>,
+        callback_type: &'static str,
+        prepare: fn(&mut Req, Option<EventHeader>),
         handler: F,
     ) -> Self
     where
@@ -583,28 +610,20 @@ impl EventDispatcher {
         F: Fn(Req) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<Resp, LarkError>> + Send + 'static,
     {
-        let callback_type = callback_type.into();
-        let handler =
-            Arc::new(
-                move |val: crate::JsonValue| -> Pin<
-                    Box<dyn Future<Output = Result<crate::JsonValue, LarkError>> + Send>,
-                > {
-                    let req = match serde_json::from_value::<Req>(val.into()) {
-                        Ok(req) => req,
-                        Err(e) => {
-                            return Box::pin(async move {
-                                Err(EventError::Callback(JsonError::decode(e).redacted()).into())
-                            });
-                        }
-                    };
-                    let fut = handler(req);
-                    Box::pin(async move {
-                        let resp = fut.await?;
-                        crate::JsonValue::from_serializable(resp)
-                    })
-                },
-            );
-        self.callback_handlers.insert(callback_type, handler);
+        let callback: CallbackHandlerFn = Arc::new(move |header, value| {
+            let mut request = match serde_json::from_value::<Req>(value.into_value()) {
+                Ok(request) => request,
+                Err(error) => {
+                    let failure = EventError::Callback(JsonError::decode(error).redacted());
+                    return Box::pin(async move { Err(failure.into()) });
+                }
+            };
+            prepare(&mut request, header);
+            let future = handler(request);
+            Box::pin(async move { EventResp::success(future.await.map_err(handler_error)?) })
+        });
+        self.callback_handlers
+            .insert(callback_type.into(), callback);
         self
     }
 
@@ -633,12 +652,27 @@ impl EventDispatcher {
     }
 
     /// Register a typed handler for `card.action.trigger` callbacks.
+    ///
+    /// Finish authorization and any required durable enqueue within the
+    /// platform's three-second reply window. A timeout drops the handler
+    /// future. It does not cancel work already submitted to another task.
     pub fn on_card_action_trigger<F, Fut>(self, handler: F) -> Self
     where
         F: Fn(CardActionTriggerRequest) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<CardActionTriggerResponse, LarkError>> + Send + 'static,
     {
-        self.on_typed_callback("card.action.trigger", handler)
+        self.on_typed_callback(
+            "card.action.trigger",
+            |request: &mut CardActionTriggerRequest, header| {
+                if let Some(header) = header {
+                    request.event_id =
+                        (!header.event_id.trim().is_empty()).then_some(header.event_id);
+                    request.app_tenant_key =
+                        (!header.tenant_key.trim().is_empty()).then_some(header.tenant_key);
+                }
+            },
+            handler,
+        )
     }
 
     /// Register a typed handler for `url.preview.get` callbacks.
@@ -647,7 +681,7 @@ impl EventDispatcher {
         F: Fn(URLPreviewGetRequest) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<URLPreviewGetResponse, LarkError>> + Send + 'static,
     {
-        self.on_typed_callback("url.preview.get", handler)
+        self.on_typed_callback("url.preview.get", |_, _| {}, handler)
     }
 
     /// Extract the raw event payload from an [`EventReq`].
@@ -685,9 +719,12 @@ impl EventDispatcher {
 
     /// Authenticate and dispatch an HTTP webhook. A handler panic that unwinds
     /// returns a fixed HTTP 500 response without exposing the panic payload.
+    ///
+    /// Run card callbacks on a Tokio runtime with the time driver enabled
+    /// so the dispatcher can enforce their three-second response deadline.
     pub async fn handle(&self, req: EventReq) -> EventResp {
         recover_webhook(async {
-            self.dispatch(self.pipeline.process(req))
+            self.dispatch(card_deadline(), self.pipeline.process(req))
                 .await
                 .into_response()
         })
@@ -698,15 +735,20 @@ impl EventDispatcher {
     pub(crate) async fn dispatch_for_ws(&self, req: EventReq) -> DispatchOutcome {
         // The WebSocket transport has already authenticated this plaintext
         // payload. Never resolve HTTP credentials or apply HTTP preprocessing.
+        let deadline = card_deadline();
         let prepared = std::str::from_utf8(&req.body)
             .map(|body| body.to_owned())
             .map_err(|_| LarkError::Event(EventError::Utf8))
             .map(|body_str| PipelineOutcome::Event { body_str, req });
-        self.dispatch(prepared).await
+        self.dispatch(deadline, prepared).await
     }
 
-    async fn dispatch(&self, prepared: Result<PipelineOutcome, LarkError>) -> DispatchOutcome {
-        match self.do_handle(prepared).await {
+    async fn dispatch(
+        &self,
+        deadline: Instant,
+        prepared: Result<PipelineOutcome, LarkError>,
+    ) -> DispatchOutcome {
+        match self.do_handle(deadline, prepared).await {
             Ok(outcome) => outcome,
             Err(e) => {
                 tracing::error!("event handler error: {e}");
@@ -717,6 +759,7 @@ impl EventDispatcher {
 
     async fn do_handle(
         &self,
+        deadline: Instant,
         prepared: Result<PipelineOutcome, LarkError>,
     ) -> Result<DispatchOutcome, LarkError> {
         let (body_str, req) = match prepared? {
@@ -737,9 +780,14 @@ impl EventDispatcher {
             });
 
         if let Some(handler) = self.callback_handlers.get(event_type) {
-            let event_data = parsed.event.clone();
-            let resp_data = handler(event_data).await.map_err(handler_error)?;
-            return Ok(DispatchOutcome::Callback(EventResp::success(resp_data)?));
+            let card_action = event_type == "card.action.trigger";
+            let response = async { handler(parsed.header, parsed.event).await };
+            let reply = if card_action {
+                before_card_deadline(deadline, response).await?
+            } else {
+                response.await?
+            };
+            return Ok(DispatchOutcome::Callback(reply));
         }
 
         if let Some(handler) = self.customized_event_handlers.get(event_type) {
@@ -750,8 +798,7 @@ impl EventDispatcher {
         }
 
         if let Some(handler) = self.event_handlers.get(event_type) {
-            let event_data = parsed.event.clone();
-            handler(event_data).await.map_err(handler_error)?;
+            handler(parsed.event).await.map_err(handler_error)?;
             return Ok(DispatchOutcome::Event(EventResp::success(
                 serde_json::json!({ "msg": "success" }),
             )?));

@@ -1808,6 +1808,8 @@ mod tests {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     use tokio::sync::Notify;
 
+    use crate::event::{CardActionTriggerResponse, Toast, ToastLevel};
+
     struct CapturingSink(Arc<StdMutex<Vec<Message>>>);
 
     impl Sink<Message> for CapturingSink {
@@ -3112,9 +3114,6 @@ mod tests {
 
     #[tokio::test]
     async fn frame_handler_acknowledges_typed_callback_responses() {
-        use crate::event::{CardActionTriggerResponse, Toast};
-        use base64::Engine as _;
-
         let provider_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let observed = provider_calls.clone();
         let dispatcher = EventDispatcher::new("http-token", "http-encrypt-key")
@@ -3124,7 +3123,7 @@ mod tests {
             }))
             .on_card_action_trigger(|_| async {
                 Ok(CardActionTriggerResponse {
-                    toast: Some(Toast::new("Proposal accepted").toast_type("success")),
+                    toast: Some(Toast::new("Proposal accepted")?.level(ToastLevel::Success)),
                     card: None,
                 })
             });
@@ -3153,8 +3152,6 @@ mod tests {
 
     #[tokio::test]
     async fn frame_handler_omits_data_when_callback_fails() {
-        use crate::event::CardActionTriggerResponse;
-
         let dispatcher = EventDispatcher::new("", "")
             .skip_sign_verify()
             .on_card_action_trigger(|_| async {
@@ -3165,6 +3162,69 @@ mod tests {
         let ack_payload = acknowledge_event(&client, card_action_event_frame()).await;
 
         assert_eq!(ack_payload, serde_json::json!({ "code": 500 }));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn frame_handler_cancels_slow_card_actions_with_a_failure_ack() {
+        let dispatcher = EventDispatcher::new("", "").on_card_action_trigger(|_| async {
+            std::future::pending::<()>().await;
+            Ok(crate::CardActionTriggerResponse::acknowledge())
+        });
+        let client = WsClient::new(Config::new("app_id", "app_secret"), dispatcher);
+        let start = tokio::time::Instant::now();
+        let response = acknowledge_event(&client, card_action_event_frame()).await;
+        assert_eq!(response, serde_json::json!({"code":500}));
+        assert_eq!(start.elapsed(), Duration::from_secs(3));
+    }
+
+    #[tokio::test]
+    async fn frame_handler_omits_ack_after_a_typed_card_action_panics() {
+        let dispatcher = EventDispatcher::new("", "").on_card_action_trigger(|_| async {
+            tokio::task::yield_now().await;
+            panic!("private card callback panic")
+        });
+        let client = WsClient::new(Config::new("app_id", "app_secret"), dispatcher);
+        let mut handler = WsFrameHandler {
+            client: &client,
+            pending_frags: HashMap::new(),
+        };
+        let sent = Arc::new(StdMutex::new(Vec::new()));
+        let writer = Arc::new(Mutex::new(CapturingSink(Arc::clone(&sent))));
+        handler
+            .handle_data_frame(card_action_event_frame(), &writer)
+            .await
+            .unwrap();
+        assert!(sent.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn frame_handler_decodes_the_same_action_and_form_as_http() {
+        let dispatcher =
+            EventDispatcher::new("", "").on_card_action_trigger(|request| async move {
+                let action = request.action.unwrap();
+                let value: serde_json::Value = action.decode_value()?;
+                let form: serde_json::Value = action.decode_form()?;
+                assert_eq!(value["issue"], 7);
+                assert_eq!(form["labels"], serde_json::json!(["urgent", "review"]));
+                assert_eq!(action.checked()?, Some(false));
+                assert_eq!(request.event_id.as_deref(), Some("ev_trigger"));
+                Ok(crate::CardActionTriggerResponse::acknowledge())
+            });
+        let client = WsClient::new(Config::new("app_id", "app_secret"), dispatcher);
+        let mut frame = card_action_event_frame();
+        let mut envelope: serde_json::Value =
+            serde_json::from_slice(frame.payload.as_deref().unwrap()).unwrap();
+        envelope["event"] = serde_json::from_str(include_str!(
+            "../tests/fixtures/card_protocol/card_callbacks/action_form.json"
+        ))
+        .unwrap();
+        frame.payload = Some(serde_json::to_vec(&envelope).unwrap());
+        let response = acknowledge_event(&client, frame).await;
+        assert_eq!(response["code"], 200);
+        let data = base64::engine::general_purpose::STANDARD
+            .decode(response["data"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(data, b"{}");
     }
 
     // ── Fragment reassembly ──

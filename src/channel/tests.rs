@@ -1594,6 +1594,68 @@ async fn bot_identity_refresh_is_single_flight() {
 
 #[cfg(feature = "channel")]
 #[tokio::test]
+async fn channel_callback_and_observer_receive_the_complete_action_once() {
+    let deliveries = Arc::new(Mutex::new(Vec::new()));
+    let callback = Arc::clone(&deliveries);
+    let observer = Arc::clone(&deliveries);
+    let handlers = Arc::new(ChannelHandlers {
+        card_actions: vec![Arc::new(move |request| {
+            callback.lock().unwrap().push(request);
+            Box::pin(async { Ok(()) })
+        })],
+        observers: vec![Arc::new(move |event| {
+            let ChannelEvent::CardAction(request) = event else {
+                panic!("expected card action")
+            };
+            observer.lock().unwrap().push(*request);
+            Box::pin(async { Ok(()) })
+        })],
+        ..Default::default()
+    });
+    let dispatcher = register_channel_handlers(
+        EventDispatcher::new("verify", ""),
+        LarkClient::builder("app_id", "app_secret")
+            .disable_token_cache()
+            .build()
+            .unwrap(),
+        Arc::new(ChannelState::new(
+            ChannelPolicy::default(),
+            BotIdentityCacheConfig::default(),
+        )),
+        handlers,
+    );
+    let event: serde_json::Value = serde_json::from_str(include_str!(
+        "../../tests/fixtures/card_protocol/card_callbacks/action_form.json"
+    ))
+    .unwrap();
+    let body = serde_json::json!({
+        "schema":"2.0",
+        "header":{"event_type":"card.action.trigger","tenant_key":"app_tenant","event_id":"ev","token":"verify"},
+        "event":event
+    });
+    let reply = dispatcher
+        .handle(EventReq {
+            headers: Default::default(),
+            body: serde_json::to_vec(&body).unwrap(),
+            request_uri: "/hook".into(),
+        })
+        .await;
+    assert_eq!(reply.status_code, 200);
+    assert_eq!(reply.body, b"{}");
+    let seen = deliveries.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    assert_eq!(seen[0], seen[1]);
+    assert_eq!(seen[0].event_id.as_deref(), Some("ev"));
+    assert_eq!(seen[0].app_tenant_key.as_deref(), Some("app_tenant"));
+    assert_eq!(serde_json::to_value(&seen[0]).unwrap(), event);
+    assert!(std::ptr::eq(
+        seen[0].action.as_ref().unwrap().raw(),
+        seen[1].action.as_ref().unwrap().raw(),
+    ));
+}
+
+#[cfg(feature = "channel")]
+#[tokio::test]
 async fn channel_registration_preserves_existing_card_action_handler() {
     let existing_called = Arc::new(Mutex::new(false));
     let channel_called = Arc::new(Mutex::new(false));

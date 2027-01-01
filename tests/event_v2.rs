@@ -1,12 +1,18 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
+use larksuite_oapi_sdk_rs::card::template::TemplateMessage;
+use larksuite_oapi_sdk_rs::card::v1::{Card, CardDocument, Element, Markdown};
 use larksuite_oapi_sdk_rs::event::{
-    CallbackAction, CardAction, CardActionHandler, CardHandlerResult, CustomResp, EventDispatcher,
-    EventReq, EventResp, ToastI18n,
+    CallbackAction, CallbackCard, CardAction, CardActionHandler, CardActionTriggerResponse,
+    CardHandlerResult, CustomResp, EventDispatcher, EventReq, EventResp, LegacyCardActionResponse,
+    Toast, ToastI18n, ToastLevel,
 };
 use larksuite_oapi_sdk_rs::http_handler;
+use serde::Deserialize;
+use tokio::time::{Instant, sleep};
 use tracing_subscriber::fmt::writer::{MakeWriter, MakeWriterExt};
 
 // ── EventResp ──
@@ -253,7 +259,7 @@ async fn skip_sign_verify_bypasses_signature_check() {
 
 #[tokio::test]
 async fn card_handler_url_verification() {
-    let handler = CardActionHandler::new("token123", "", |_action: CardAction| async {
+    let handler = CardActionHandler::new_json("token123", "", |_action: CardAction| async {
         Ok(serde_json::json!({}))
     });
 
@@ -275,7 +281,7 @@ async fn card_handler_url_verification() {
 
 #[tokio::test]
 async fn card_handler_wrong_verification_token() {
-    let handler = CardActionHandler::new("correct", "", |_action: CardAction| async {
+    let handler = CardActionHandler::new_json("correct", "", |_action: CardAction| async {
         Ok(serde_json::json!({}))
     });
 
@@ -300,10 +306,10 @@ async fn card_handler_dispatches_action() {
     let received_action = Arc::new(Mutex::new(None::<CallbackAction>));
     let received_clone = Arc::clone(&received_action);
 
-    let handler = CardActionHandler::new("", "", move |action: CardAction| {
+    let handler = CardActionHandler::new_json("", "", move |action: CardAction| {
         let r = Arc::clone(&received_clone);
         async move {
-            *r.lock().unwrap() = Some(action.action.clone());
+            *r.lock().unwrap() = action.action;
             Ok(serde_json::json!({"status": "handled"}))
         }
     })
@@ -329,7 +335,7 @@ async fn card_handler_dispatches_action() {
     assert_eq!(resp.status_code, 200);
 
     let action_val = received_action.lock().unwrap().clone().unwrap();
-    assert_eq!(action_val.tag, "button");
+    assert_eq!(action_val.tag().unwrap(), Some("button"));
 }
 
 // ── EventDispatcher: SHA-256 signature verification ──
@@ -522,13 +528,14 @@ async fn card_sha1_signature_valid() {
     let received = Arc::new(Mutex::new(false));
     let received_clone = Arc::clone(&received);
 
-    let handler = CardActionHandler::new(verification_token, "", move |_action: CardAction| {
-        let r = Arc::clone(&received_clone);
-        async move {
-            *r.lock().unwrap() = true;
-            Ok(serde_json::json!({}))
-        }
-    });
+    let handler =
+        CardActionHandler::new_json(verification_token, "", move |_action: CardAction| {
+            let r = Arc::clone(&received_clone);
+            async move {
+                *r.lock().unwrap() = true;
+                Ok(serde_json::json!({}))
+            }
+        });
 
     let body = serde_json::json!({
         "open_id": "ou_1",
@@ -567,9 +574,10 @@ async fn card_sha1_signature_valid() {
 async fn card_sha1_signature_invalid_returns_500() {
     let verification_token = "card_sign_key";
 
-    let handler = CardActionHandler::new(verification_token, "", |_action: CardAction| async {
-        Ok(serde_json::json!({}))
-    });
+    let handler =
+        CardActionHandler::new_json(verification_token, "", |_action: CardAction| async {
+            Ok(serde_json::json!({}))
+        });
 
     let body = serde_json::json!({
         "open_id": "ou_1",
@@ -612,9 +620,10 @@ async fn card_sha1_signature_invalid_returns_500() {
 async fn card_missing_signature_header_returns_500() {
     let verification_token = "card_sign_key";
 
-    let handler = CardActionHandler::new(verification_token, "", |_action: CardAction| async {
-        Ok(serde_json::json!({}))
-    });
+    let handler =
+        CardActionHandler::new_json(verification_token, "", |_action: CardAction| async {
+            Ok(serde_json::json!({}))
+        });
 
     let body = serde_json::json!({
         "open_id": "ou_1",
@@ -745,7 +754,7 @@ async fn event_no_handler_returns_200() {
 
 #[tokio::test]
 async fn card_handler_invalid_utf8_returns_500() {
-    let handler = CardActionHandler::new("", "", |_action: CardAction| async {
+    let handler = CardActionHandler::new_json("", "", |_action: CardAction| async {
         Ok(serde_json::json!({}))
     });
     let req = EventReq {
@@ -761,7 +770,7 @@ async fn card_handler_invalid_utf8_returns_500() {
 
 #[tokio::test]
 async fn card_handler_invalid_json_returns_500() {
-    let handler = CardActionHandler::new("", "", |_action: CardAction| async {
+    let handler = CardActionHandler::new_json("", "", |_action: CardAction| async {
         Ok(serde_json::json!({}))
     });
     let req = EventReq {
@@ -777,7 +786,7 @@ async fn card_handler_invalid_json_returns_500() {
 
 #[tokio::test]
 async fn card_handler_error_returns_500() {
-    let handler = CardActionHandler::new("", "", |_action: CardAction| async {
+    let handler = CardActionHandler::new_json("", "", |_action: CardAction| async {
         Err::<larksuite_oapi_sdk_rs::JsonValue, _>(larksuite_oapi_sdk_rs::error::LarkError::Event(
             larksuite_oapi_sdk_rs::EventError::Handler,
         ))
@@ -913,7 +922,7 @@ async fn card_action_receives_event_req() {
     let uri_clone = captured_uri.clone();
     let id_clone = captured_id.clone();
 
-    let handler = CardActionHandler::new("", "", move |action: CardAction| {
+    let handler = CardActionHandler::new_json("", "", move |action: CardAction| {
         let uri = uri_clone.clone();
         let id = id_clone.clone();
         async move {
@@ -948,10 +957,12 @@ async fn card_action_timezone_field() {
     let captured_tz = Arc::new(Mutex::new(String::new()));
     let tz_clone = captured_tz.clone();
 
-    let handler = CardActionHandler::new("", "", move |action: CardAction| {
+    let handler = CardActionHandler::new_json("", "", move |action: CardAction| {
         let tz = tz_clone.clone();
         async move {
-            *tz.lock().unwrap() = action.timezone.clone();
+            let trigger = action.into_trigger();
+            *tz.lock().unwrap() = trigger.legacy_timezone.unwrap();
+            assert_eq!(trigger.action.as_ref().unwrap().timezone()?, Some("UTC"));
             Ok(serde_json::json!({}))
         }
     })
@@ -960,7 +971,7 @@ async fn card_action_timezone_field() {
     let body = serde_json::json!({
         "open_id": "ou_1",
         "timezone": "Asia/Shanghai",
-        "action": {}
+        "action": {"timezone":"UTC"}
     });
     let req = EventReq {
         headers: Default::default(),
@@ -1126,7 +1137,7 @@ async fn card_signature_uses_verification_token() {
     let received = Arc::new(Mutex::new(false));
     let received_clone = Arc::clone(&received);
 
-    let handler = CardActionHandler::new(
+    let handler = CardActionHandler::new_json(
         verification_token,
         "some_encrypt_key",
         move |_action: CardAction| {
@@ -1169,13 +1180,14 @@ async fn card_empty_verification_token_skips_signature() {
     let received = Arc::new(Mutex::new(false));
     let received_clone = Arc::clone(&received);
 
-    let handler = CardActionHandler::new("", "some_encrypt_key", move |_action: CardAction| {
-        let r = Arc::clone(&received_clone);
-        async move {
-            *r.lock().unwrap() = true;
-            Ok(serde_json::json!({}))
-        }
-    });
+    let handler =
+        CardActionHandler::new_json("", "some_encrypt_key", move |_action: CardAction| {
+            let r = Arc::clone(&received_clone);
+            async move {
+                *r.lock().unwrap() = true;
+                Ok(serde_json::json!({}))
+            }
+        });
 
     let body = serde_json::json!({
         "open_id": "ou_1",
@@ -1195,18 +1207,15 @@ async fn card_empty_verification_token_skips_signature() {
 
 #[tokio::test]
 async fn on_card_action_trigger_dispatches_typed() {
-    use larksuite_oapi_sdk_rs::event::{CardActionTriggerResponse, Toast};
-
     let dispatcher = EventDispatcher::new("", "")
         .skip_sign_verify()
         .on_card_action_trigger(|req| async move {
-            assert_eq!(req.action.as_ref().unwrap().tag, "button");
+            assert_eq!(req.action.as_ref().unwrap().tag()?, Some("button"));
+            assert_eq!(req.event_id.as_deref(), Some("ev_trigger"));
+            assert_eq!(req.app_tenant_key.as_deref(), Some("t1"));
+            assert!(req.legacy_timezone.is_none());
             Ok(CardActionTriggerResponse {
-                toast: Some(Toast {
-                    toast_type: Some("success".to_string()),
-                    content: Some("Done!".to_string()),
-                    i18n: None,
-                }),
+                toast: Some(Toast::new("Done!")?.level(ToastLevel::Success)),
                 card: None,
             })
         });
@@ -1224,7 +1233,10 @@ async fn on_card_action_trigger_dispatches_typed() {
             "action": { "tag": "button", "value": {} },
             "token": "tok",
             "host": "lark",
-            "delivery_type": "push"
+            "delivery_type": "push",
+            "event_id":"untrusted",
+            "app_tenant_key":"untrusted",
+            "legacy_timezone":"untrusted"
         }
     });
     let req = EventReq {
@@ -1241,8 +1253,6 @@ async fn on_card_action_trigger_dispatches_typed() {
 
 #[tokio::test]
 async fn on_card_action_trigger_rejects_malformed_payload() {
-    use larksuite_oapi_sdk_rs::event::CardActionTriggerResponse;
-
     let called = Arc::new(Mutex::new(false));
     let called_clone = Arc::clone(&called);
     let dispatcher = EventDispatcher::new("", "")
@@ -1296,7 +1306,10 @@ async fn on_url_preview_get_dispatches_typed() {
     let dispatcher = EventDispatcher::new("", "")
         .skip_sign_verify()
         .on_url_preview_get(|req| async move {
-            assert_eq!(req.context.as_ref().unwrap().url, "https://example.com");
+            assert_eq!(
+                req.context.as_ref().unwrap().url.as_deref(),
+                Some("https://example.com")
+            );
             Ok(URLPreviewGetResponse {
                 inline: Some(InlinePreview {
                     title: Some("Example".to_string()),
@@ -1391,16 +1404,16 @@ async fn on_url_preview_get_rejects_malformed_payload() {
 
 #[test]
 fn toast_new_and_i18n() {
-    use larksuite_oapi_sdk_rs::event::Toast;
-
     let toast = Toast::new("Operation complete")
-        .toast_type("success")
+        .unwrap()
+        .level(ToastLevel::Success)
         .i18n(ToastI18n {
             zh_cn: Some("操作完成".to_string()),
             en_us: Some("Operation complete".to_string()),
             ja_jp: Some("操作完了".to_string()),
             ..Default::default()
-        });
+        })
+        .unwrap();
 
     let json = serde_json::to_value(&toast).unwrap();
     assert_eq!(json["type"], "success");
@@ -1427,9 +1440,7 @@ fn toast_i18n_serde_roundtrip() {
 
 #[test]
 fn toast_i18n_maps_all_supported_locales() {
-    use larksuite_oapi_sdk_rs::event::Toast;
-
-    let toast = Toast::new("localized").i18n(ToastI18n {
+    let toast = Toast::localized(ToastI18n {
         zh_cn: Some("zh_cn".to_string()),
         en_us: Some("en_us".to_string()),
         ja_jp: Some("ja_jp".to_string()),
@@ -1446,7 +1457,8 @@ fn toast_i18n_maps_all_supported_locales() {
         it_it: Some("it_it".to_string()),
         ru_ru: Some("ru_ru".to_string()),
         ms_my: Some("ms_my".to_string()),
-    });
+    })
+    .unwrap();
 
     let json = serde_json::to_value(toast).unwrap();
     let i18n = json["i18n"].as_object().unwrap();
@@ -1590,8 +1602,22 @@ async fn webhook_recovers_a_panic_before_the_event_future_is_created() {
     };
     assert_recovered(send(true).await);
     assert_eq!(send(false).await.status(), 200);
+    let dispatcher =
+        EventDispatcher::new("token", "").on_card_action_trigger(|request| async move {
+            let action = request.action.unwrap();
+            let _: u32 = action.decode_value()?;
+            Ok(larksuite_oapi_sdk_rs::CardActionTriggerResponse::acknowledge())
+        });
+    let request = webhook_request(serde_json::json!({
+        "schema":"2.0", "header":{"event_type":"card.action.trigger","token":"token"},
+        "event":{"token":"private-credential","action":{"value":"private-input"}}
+    }));
+    let reply = http_handler::event_handler(&dispatcher, request).await;
+    assert_eq!(reply.status(), 500);
+    assert!(!String::from_utf8_lossy(reply.body()).contains("private-"));
     let logs = String::from_utf8(LOGS.lock().unwrap().clone()).unwrap();
     assert!(logs.contains("webhook handler panicked"), "{logs}");
+    assert!(logs.contains("event handler failed"), "{logs}");
     assert!(!logs.contains("private-"));
 }
 
@@ -1621,11 +1647,19 @@ async fn webhook_recovers_a_legacy_card_panic_after_suspension() {
 async fn raw_card_responses_preserve_serialized_json_and_distinguish_no_update() {
     const CARD: &str = " { \"title\": \"已更新\", \"amount\": 1.00 }\n";
     let cards = CardActionHandler::new_raw("", "", |action| async move {
-        Ok(match action.action.tag.as_str() {
-            "button" => Some(CARD.to_owned()),
-            "empty" => Some(String::new()),
-            _ => None,
-        })
+        Ok(
+            match action
+                .action
+                .as_ref()
+                .map(CallbackAction::tag)
+                .transpose()?
+                .flatten()
+            {
+                Some("button") => Some(CARD.to_owned()),
+                Some("empty") => Some(String::new()),
+                _ => None,
+            },
+        )
     });
     for (tag, expected) in [
         ("button", CARD),
@@ -1639,7 +1673,7 @@ async fn raw_card_responses_preserve_serialized_json_and_distinguish_no_update()
         assert_eq!(response.body(), expected.as_bytes());
     }
 
-    let typed = CardActionHandler::new("", "", |_| async { Ok(serde_json::json!(CARD)) });
+    let typed = CardActionHandler::new_json("", "", |_| async { Ok(serde_json::json!(CARD)) });
     let req = webhook_request(serde_json::json!({"action":{}}));
     let response = http_handler::card_action_handler(&typed, req).await;
     assert_eq!(response.body(), &serde_json::to_vec(CARD).unwrap());
@@ -1679,4 +1713,189 @@ async fn raw_card_handlers_only_run_for_authenticated_actions() {
     assert_eq!(response.status(), 200);
     assert_eq!(response.body(), br#"{"msg":"success"}"#);
     assert_eq!(calls.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn verified_card_callbacks_preserve_form_and_operator_without_logging_private_values() {
+    #[derive(Deserialize)]
+    #[serde(tag = "kind", rename_all = "snake_case")]
+    enum Operation {
+        Assign { issue: u32 },
+    }
+    #[derive(Deserialize)]
+    struct Fields<'a> {
+        assignee: &'a str,
+    }
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&calls);
+    let dispatcher = EventDispatcher::new("verified", "").on_card_action_trigger(move |request| {
+        count.fetch_add(1, Ordering::Relaxed);
+        async move {
+            let action = request.action.as_ref().unwrap();
+            let Operation::Assign { issue } = action.decode_value()?;
+            let fields: Fields<'_> = action.decode_form()?;
+            assert_eq!(issue, 7);
+            assert_eq!(fields.assignee, "Ada");
+            assert_eq!(request.event_id.as_deref(), Some("delivery"));
+            assert_eq!(
+                request.app_tenant_key.as_deref(),
+                Some("application_tenant")
+            );
+            assert_eq!(
+                request.operator.as_ref().unwrap().tenant_key.as_deref(),
+                Some("tenant_example")
+            );
+            assert_eq!(request.token.as_ref().unwrap().as_str(), "callback_example");
+            Ok(CardActionTriggerResponse::acknowledge()
+                .toast(Toast::new("Assigned")?.level(ToastLevel::Success)))
+        }
+    });
+    let event: serde_json::Value = serde_json::from_str(include_str!(
+        "fixtures/card_protocol/card_callbacks/action_form.json"
+    ))
+    .unwrap();
+    let send = |token: &str, event: &serde_json::Value| {
+        let req = webhook_request(serde_json::json!({
+            "schema":"2.0",
+            "header":{"event_type":"card.action.trigger", "event_id":"delivery", "tenant_key":"application_tenant", "token":token},
+            "event": event,
+        }));
+        http_handler::event_handler(&dispatcher, req)
+    };
+    let rejected = send("callback_example", &event).await;
+    assert_eq!(rejected.status(), 500);
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+    let response = send("verified", &event).await;
+    assert_eq!(response.status(), 200);
+    let body: serde_json::Value = serde_json::from_slice(response.body()).unwrap();
+    assert_eq!(
+        body,
+        serde_json::json!({"toast":{"type":"success","content":"Assigned"}})
+    );
+
+    let mut invalid = event.clone();
+    invalid["action"]["value"]["kind"] = serde_json::json!("PRIVATE_PAYLOAD");
+    let response = send("verified", &invalid).await;
+    assert_eq!(response.status(), 500);
+    assert!(!String::from_utf8_lossy(response.body()).contains("PRIVATE_PAYLOAD"));
+    assert_eq!(calls.load(Ordering::Relaxed), 2);
+}
+
+#[tokio::test]
+async fn signed_legacy_callbacks_decode_string_values_and_respond_with_a_flat_card() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let observed = Arc::clone(&calls);
+    let cards = CardActionHandler::new("verification", "", move |legacy| {
+        observed.fetch_add(1, Ordering::Relaxed);
+        async move {
+            let action = legacy.action.as_ref().unwrap();
+            assert_eq!(action.decode_value::<&str>()?, r#"{"kind":"assign"}"#);
+            assert_eq!(
+                action.decode_form::<serde_json::Value>()?,
+                serde_json::json!({})
+            );
+            let document = CardDocument::new(
+                Card::new().element(Element::Markdown(Markdown::new("Assigned"))),
+            )
+            .unwrap();
+            Ok(LegacyCardActionResponse::acknowledge()
+                .raw(&document)
+                .toast(Toast::new("Updated")?))
+        }
+    });
+    let body = include_str!("fixtures/card_protocol/card_callbacks/legacy_action.json");
+    for (key, expected) in [("wrong", 500), ("verification", 200)] {
+        let request = http::Request::post("/card")
+            .header("X-Lark-Request-Timestamp", "1620000000")
+            .header("X-Lark-Request-Nonce", "nonce")
+            .header(
+                "X-Lark-Signature",
+                compute_sha1_sig("1620000000", "nonce", key, body),
+            )
+            .body(body.as_bytes().to_vec())
+            .unwrap();
+        let response = http_handler::card_action_handler(&cards, request).await;
+        assert_eq!(response.status(), expected);
+        if expected == 200 {
+            let expected: serde_json::Value = serde_json::from_str(include_str!(
+                "fixtures/card_protocol/card_callbacks/legacy_raw.json"
+            ))
+            .unwrap();
+            let actual: serde_json::Value = serde_json::from_slice(response.body()).unwrap();
+            assert_eq!(actual, expected);
+        }
+    }
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn card_callbacks_cancel_slow_handlers_without_timing_out_ordinary_events() {
+    let dispatcher = EventDispatcher::new("verified", "")
+        .on_card_action_trigger(|_| async {
+            sleep(Duration::from_secs(10)).await;
+            Ok(CardActionTriggerResponse::acknowledge())
+        })
+        .on_event("app.slow", |_| async {
+            sleep(Duration::from_secs(4)).await;
+            Ok(())
+        });
+    for (kind, seconds, expected) in [("card.action.trigger", 3, 500), ("app.slow", 4, 200)] {
+        let now = Instant::now();
+        let response = http_handler::event_handler(
+            &dispatcher,
+            webhook_request(serde_json::json!({
+                "schema":"2.0", "header":{"event_type":kind,"token":"verified"}, "event":{}
+            })),
+        )
+        .await;
+        assert_eq!(response.status(), expected);
+        assert_eq!(now.elapsed(), Duration::from_secs(seconds));
+    }
+
+    let legacy = CardActionHandler::new("", "", |_| async {
+        std::future::pending::<()>().await;
+        Ok(LegacyCardActionResponse::acknowledge())
+    });
+    let now = Instant::now();
+    let response = http_handler::card_action_handler(
+        &legacy,
+        webhook_request(serde_json::json!({"action":{}})),
+    )
+    .await;
+    assert_eq!(response.status(), 500);
+    assert_eq!(now.elapsed(), Duration::from_secs(3));
+}
+
+#[tokio::test]
+async fn failed_replacement_binding_never_becomes_an_empty_success() {
+    struct BrokenBindings;
+    impl serde::Serialize for BrokenBindings {
+        fn serialize<S: serde::Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
+            Err(serde::ser::Error::custom("PRIVATE_BINDING"))
+        }
+    }
+
+    let dispatcher = EventDispatcher::new("verification", "").on_card_action_trigger(|_| async {
+        let template = TemplateMessage::with_variables("tpl".parse()?, BrokenBindings)?;
+        Ok(CardActionTriggerResponse::acknowledge().replace(CallbackCard::template(template)))
+    });
+    let request = webhook_request(serde_json::json!({
+        "schema":"2.0", "header":{"event_type":"card.action.trigger","token":"verification"},
+        "event":{"token":"PRIVATE_CREDENTIAL", "action":{"value":"PRIVATE_INPUT"}}
+    }));
+    let modern = http_handler::event_handler(&dispatcher, request).await;
+    let legacy = CardActionHandler::new("", "", |_| async {
+        let template = TemplateMessage::with_variables("tpl".parse()?, BrokenBindings)?;
+        Ok(LegacyCardActionResponse::acknowledge().template(template))
+    });
+    let request = webhook_request(serde_json::json!({"action":{}}));
+    let flat = http_handler::card_action_handler(&legacy, request).await;
+    for response in [modern, flat] {
+        assert_eq!(response.status(), 500);
+        let body = String::from_utf8(response.into_body()).unwrap();
+        assert!(!body.contains("PRIVATE_"));
+        assert!(!body.contains("toast"));
+        assert!(!body.contains("success"));
+    }
 }

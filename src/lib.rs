@@ -167,11 +167,12 @@ pub use error::{
 #[cfg(feature = "ws")]
 pub use error::{WebSocketFailure, WebSocketOperation};
 pub use event::{
-    CallbackAction, CallbackCard, CallbackContext, CallbackHandlerFn, CallbackOperator, CardAction,
-    CardActionHandler, CardActionTriggerRequest, CardActionTriggerResponse, CardHandlerFn,
-    CardHandlerResult, CustomResp, CustomizedEventHandlerFn, EventBase, EventDispatcher,
-    EventHandlerFn, EventHeader, EventReq, EventResp, EventV1Header, EventV2Base, EventV2Body,
-    InlinePreview, PreviewUrl, Toast, ToastI18n, URLPreviewGetRequest, URLPreviewGetResponse,
+    CallbackAction, CallbackCard, CallbackContext, CallbackFieldIssue, CallbackHandlerFn,
+    CallbackOperator, CardAction, CardActionHandler, CardActionToken, CardActionTriggerRequest,
+    CardActionTriggerResponse, CardHandlerFn, CardHandlerResult, CustomResp,
+    CustomizedEventHandlerFn, EventBase, EventDispatcher, EventHandlerFn, EventHeader, EventReq,
+    EventResp, EventV1Header, EventV2Base, EventV2Body, InlinePreview, LegacyCardActionResponse,
+    PreviewUrl, Toast, ToastI18n, ToastLevel, URLPreviewGetRequest, URLPreviewGetResponse,
     WebhookCredentials, WebhookCredentialsError, WebhookCredentialsProvider,
 };
 pub use http::Method as HttpMethod;

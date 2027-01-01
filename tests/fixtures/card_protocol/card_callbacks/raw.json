@@ -1,0 +1,19 @@
+{
+  "card": {
+    "type": "raw",
+    "data": {
+      "schema": "2.0",
+      "config": {
+        "update_multi": true
+      },
+      "body": {
+        "elements": [
+          {
+            "tag": "markdown",
+            "content": "Assigned"
+          }
+        ]
+      }
+    }
+  }
+}

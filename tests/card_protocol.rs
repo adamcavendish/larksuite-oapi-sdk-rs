@@ -4,6 +4,7 @@ use std::fs;
 use std::path::{Component, Path};
 use std::process::Command;
 
+use larksuite_oapi_sdk_rs::card::template::TemplateMessage;
 use larksuite_oapi_sdk_rs::card::v1::{
     Card as CardV1, CardStyle, Chart as ChartV1, ChartColorTheme, Config as ConfigV1, CustomColor,
     CustomTextSize, Div as DivV1, Element as ElementV1, Fallback, FallbackCondition,
@@ -11,7 +12,12 @@ use larksuite_oapi_sdk_rs::card::v1::{
     ImageScale, Locale, Markdown as MarkdownV1, MultiUrl, StandardIcon, Text as TextV1, WidthMode,
 };
 use larksuite_oapi_sdk_rs::card::{TemplateColor, v1, v2};
-use larksuite_oapi_sdk_rs::event::{CallbackCard, CardActionTriggerRequest};
+use larksuite_oapi_sdk_rs::event::{
+    CallbackAction, CallbackCard, CallbackFieldIssue, CardAction, CardActionTriggerRequest,
+    CardActionTriggerResponse, LegacyCardActionResponse, Toast, ToastI18n, ToastLevel,
+    URLPreviewGetResponse,
+};
+use larksuite_oapi_sdk_rs::{EventError, LarkError};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -2224,7 +2230,7 @@ fn modern_v2_callback_behavior_and_raw_response_match_protocol() {
     }))
     .expect("deserialize v2 callback");
     assert_eq!(
-        request.action.expect("callback action").value["operation"].as_str(),
+        request.action.expect("callback action").value().unwrap()["operation"].as_str(),
         Some("approve")
     );
     let response = CallbackCard::raw(&v2::CardDocument::new(card).unwrap());
@@ -3003,7 +3009,10 @@ fn card_action_trigger_fixture_matches_typed_callback_input() {
     let payload = fixture("card_json_v1/card_action_trigger.json");
     let request: CardActionTriggerRequest =
         serde_json::from_value(payload).expect("deserialize card.action.trigger fixture");
-    assert_eq!(request.token, "card_action_token");
+    assert_eq!(
+        request.token.as_ref().unwrap().as_str(),
+        "card_action_token"
+    );
     assert_eq!(
         request
             .operator
@@ -3015,9 +3024,15 @@ fn card_action_trigger_fixture_matches_typed_callback_input() {
         "ou_operator"
     );
     let action = request.action.expect("action");
-    assert_eq!(action.tag, "button");
-    assert_eq!(action.value["operation"].as_str(), Some("approve"));
-    assert_eq!(action.form_value["reason"].as_str(), Some("approved"));
+    assert_eq!(action.tag().unwrap(), Some("button"));
+    assert_eq!(
+        action.value().unwrap()["operation"].as_str(),
+        Some("approve")
+    );
+    assert_eq!(
+        action.form_value().unwrap()["reason"].as_str(),
+        Some("approved")
+    );
 }
 
 #[test]
@@ -3028,15 +3043,8 @@ fn card_action_trigger_preserves_string_callback_values() {
     }))
     .expect("deserialize string callback value");
     let action = request.action.as_ref().expect("action");
-    assert!(action.value.is_empty());
-    assert_eq!(
-        action
-            .raw_value
-            .as_ref()
-            .expect("raw string value")
-            .as_str(),
-        Some("approve")
-    );
+    assert_eq!(action.decode_value::<&str>().unwrap(), "approve");
+    assert_eq!(action.value().unwrap().as_str(), Some("approve"));
     assert_eq!(
         serde_json::to_value(request).unwrap()["action"]["value"],
         "approve"
@@ -3517,5 +3525,430 @@ fn modern_v1_color_preserves_known_tokens_and_custom_style_tokens() {
     assert_eq!(
         serde_json::to_value(TableHeaderStyle::new().text_color(Color::custom("cus-0"))).unwrap()["text_color"],
         "cus-0"
+    );
+}
+
+#[derive(Debug, PartialEq, serde::Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum TicketAction {
+    Assign { issue: u32 },
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+struct Assignment<'a> {
+    assignee: &'a str,
+    #[serde(borrow)]
+    labels: Vec<&'a str>,
+    notes: &'a str,
+    kind: &'a str,
+}
+
+#[test]
+fn callback_contracts_have_pinned_sources_and_independent_wire_examples() {
+    let inventory = manifest(
+        include_str!("fixtures/card_protocol/card_callbacks.json"),
+        "Card callback",
+    );
+    assert_eq!(inventory.protocol, "card-callback");
+    assert_eq!(inventory.schema_version, 1);
+    assert_eq!(inventory.version, "modern-and-legacy");
+    assert_eq!(inventory.sources.official_docs.role, "normative");
+    assert_eq!(inventory.sources.official_docs.accessed_on, "2027-01-01");
+    assert!(
+        inventory
+            .sources
+            .official_docs
+            .urls
+            .iter()
+            .all(|url| url.starts_with("https://open.feishu.cn/document/"))
+    );
+    for (environment, source) in [
+        ("CARD_PROTOCOL_GO_SDK_DIR", &inventory.sources.go_sdk),
+        ("CARD_PROTOCOL_CLI_DIR", &inventory.sources.lark_cli),
+    ] {
+        assert_reference_revision(environment, &source.revision);
+        assert_reference_artifacts(environment, source);
+    }
+    let fields: BTreeSet<_> = inventory
+        .fields
+        .iter()
+        .filter(|field| field.surface == "action")
+        .map(|field| field.name.as_str())
+        .collect();
+    assert_eq!(
+        fields,
+        BTreeSet::from([
+            "value",
+            "form_value",
+            "checked",
+            "tag",
+            "timezone",
+            "name",
+            "input_value",
+            "option",
+            "options"
+        ])
+    );
+    let fixtures: BTreeSet<_> = inventory
+        .fixtures
+        .iter()
+        .map(|entry| {
+            assert!(entry.path.starts_with("card_callbacks/"));
+            assert!(fixture(&entry.path).is_object());
+            entry.id.as_str()
+        })
+        .collect();
+    assert_eq!(
+        fixtures,
+        BTreeSet::from([
+            "action_form",
+            "legacy_action",
+            "ack",
+            "toast",
+            "raw",
+            "template_toast",
+            "legacy_raw",
+            "legacy_template",
+            "invalid_fields"
+        ])
+    );
+}
+
+#[test]
+fn typed_button_and_form_decode_independently_and_borrow_the_original_values() {
+    let selected = TicketAction::Assign { issue: 7 };
+    let button = v2::Button::new(v2::Text::plain("Assign"))
+        .behavior(v2::Behavior::callback_typed(&selected).unwrap());
+    let card = v2::CardDocument::new(
+        v2::Card::new()
+            .config(v2::Config::new().update_multi())
+            .body(v2::Body::new().element(v2::Element::Button(button))),
+    )
+    .unwrap();
+    let authored = serde_json::to_value(&card).unwrap();
+    let payload = fixture("card_callbacks/action_form.json");
+    assert_eq!(
+        authored["body"]["elements"][0]["behaviors"][0]["value"],
+        payload["action"]["value"]
+    );
+    let request: CardActionTriggerRequest = serde_json::from_value(payload.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&request).unwrap(), payload);
+    let action = request.action.as_ref().unwrap();
+    assert_eq!(action.decode_value::<TicketAction>().unwrap(), selected);
+    let fields = action.decode_form::<Assignment<'_>>().unwrap();
+    assert_eq!(
+        fields,
+        Assignment {
+            assignee: "Ada",
+            labels: vec!["urgent", "review"],
+            notes: "Check details",
+            kind: "field"
+        }
+    );
+    assert!(std::ptr::eq(
+        fields.notes,
+        action.form_value().unwrap()["notes"].as_str().unwrap()
+    ));
+    assert!(std::ptr::eq(
+        action.value().unwrap(),
+        &action.raw()["value"]
+    ));
+    let observed = action.clone();
+    assert!(std::ptr::eq(action.raw(), observed.raw()));
+    assert_eq!(action.tag().unwrap(), Some("button"));
+    assert_eq!(action.name().unwrap(), Some("send"));
+    assert_eq!(action.checked().unwrap(), Some(false));
+    assert_eq!(action.option().unwrap(), Some(""));
+    assert_eq!(action.options().unwrap(), Some(Vec::new()));
+    assert_eq!(action.input_value().unwrap(), Some(""));
+    assert_eq!(action.timezone().unwrap(), Some("Asia/Shanghai"));
+    assert_eq!(action.raw()["future_setting"].as_str(), Some("enabled"));
+    assert_eq!(request.host.as_deref(), Some("im_message"));
+    assert!(request.delivery_type.is_none());
+    let rendered = format!("{request:?} {action:?} {:?}", request.token);
+    for private in [
+        "Ada",
+        "Check details",
+        "callback_example",
+        "ou_example",
+        "tenant_example",
+    ] {
+        assert!(!rendered.contains(private));
+    }
+}
+
+#[test]
+fn legacy_strings_are_never_decoded_as_nested_json() {
+    let payload = fixture("card_callbacks/legacy_action.json");
+    let legacy: CardAction = serde_json::from_value(payload.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&legacy).unwrap(), payload);
+    let modern = legacy.into_trigger();
+    assert_eq!(
+        modern.operator.as_ref().unwrap().tenant_key.as_deref(),
+        Some("tenant_example")
+    );
+    assert_eq!(
+        modern
+            .context
+            .as_ref()
+            .unwrap()
+            .open_message_id
+            .require()
+            .unwrap()
+            .as_str(),
+        "om_example"
+    );
+    assert!(modern.context.as_ref().unwrap().open_chat_id.is_missing());
+    let action = modern.action.unwrap();
+    assert_eq!(
+        action.decode_value::<&str>().unwrap(),
+        r#"{"kind":"assign"}"#
+    );
+    assert_issue(
+        action.decode_value::<TicketAction>().unwrap_err(),
+        "value",
+        CallbackFieldIssue::Decode,
+    );
+    assert!(
+        action
+            .decode_form::<BTreeMap<String, String>>()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(action.checked().unwrap(), Some(false));
+    assert!(action.name().unwrap().is_none());
+    assert!(action.options().unwrap().is_none());
+}
+
+fn assert_issue(
+    error: LarkError,
+    expected_field: &'static str,
+    expected_reason: CallbackFieldIssue,
+) {
+    let rendered = format!("{error} {error:?}");
+    assert!(!rendered.contains("PRIVATE"));
+    assert_eq!(error, error.clone());
+    assert_eq!(
+        error,
+        LarkError::Event(EventError::CallbackField {
+            field: expected_field,
+            reason: expected_reason,
+        })
+    );
+}
+
+#[test]
+fn callback_fields_preserve_missing_null_invalid_and_unknown_values() {
+    let deadline = LarkError::Event(EventError::CardCallbackTimeout);
+    assert_eq!(deadline, deadline.clone());
+    assert!(deadline.is_timeout());
+    assert!(!deadline.is_retryable());
+    let absent = CallbackAction::default();
+    let missing_value = absent.decode_value::<Value>().unwrap_err();
+    assert_ne!(deadline, missing_value);
+    assert_ne!(missing_value, absent.decode_form::<Value>().unwrap_err());
+    assert!(absent.checked().unwrap().is_none());
+    assert!(absent.value().is_none());
+    assert_issue(
+        absent.decode_form::<Value>().unwrap_err(),
+        "form_value",
+        CallbackFieldIssue::Missing,
+    );
+    assert_issue(
+        absent.decode_value::<Value>().unwrap_err(),
+        "value",
+        CallbackFieldIssue::Missing,
+    );
+    assert_eq!(serde_json::to_value(absent).unwrap(), serde_json::json!({}));
+
+    let nulls: CallbackAction = serde_json::from_value(serde_json::json!({"value":null,"form_value":null,"checked":null,"input_value":null,"options":null})).unwrap();
+    assert_ne!(missing_value, nulls.decode_value::<Value>().unwrap_err());
+    assert!(nulls.value().unwrap().is_null());
+    assert!(nulls.form_value().unwrap().is_null());
+    assert_issue(
+        nulls.decode_value::<Option<String>>().unwrap_err(),
+        "value",
+        CallbackFieldIssue::Null,
+    );
+    assert_issue(
+        nulls.decode_form::<Option<String>>().unwrap_err(),
+        "form_value",
+        CallbackFieldIssue::Null,
+    );
+    assert_issue(
+        nulls.checked().unwrap_err(),
+        "checked",
+        CallbackFieldIssue::Null,
+    );
+    assert_issue(
+        nulls.input_value().unwrap_err(),
+        "input_value",
+        CallbackFieldIssue::Null,
+    );
+    assert_issue(
+        nulls.options().unwrap_err(),
+        "options",
+        CallbackFieldIssue::Null,
+    );
+
+    let payload = fixture("card_callbacks/invalid_fields.json");
+    let action: CallbackAction = serde_json::from_value(payload.clone()).unwrap();
+    assert_issue(
+        action.decode_value::<Value>().unwrap_err(),
+        "value",
+        CallbackFieldIssue::ExpectedStringOrObject,
+    );
+    assert_issue(
+        action.decode_form::<Value>().unwrap_err(),
+        "form_value",
+        CallbackFieldIssue::ExpectedObject,
+    );
+    assert_issue(
+        action.checked().unwrap_err(),
+        "checked",
+        CallbackFieldIssue::ExpectedBoolean,
+    );
+    assert_issue(
+        action.option().unwrap_err(),
+        "option",
+        CallbackFieldIssue::ExpectedString,
+    );
+    assert_issue(
+        action.options().unwrap_err(),
+        "options",
+        CallbackFieldIssue::ExpectedStrings,
+    );
+    assert_eq!(action.tag().unwrap(), Some("future_widget"));
+    assert_eq!(serde_json::to_value(&action).unwrap(), payload);
+    assert!(!format!("{action:?}").contains("PRIVATE"));
+
+    let wrong_action: CallbackAction = serde_json::from_value(serde_json::json!({
+        "value":{"kind":"PRIVATE_UNKNOWN_ACTION"}, "form_value":{}, "option":"urgent",
+        "options":["alpha","beta"],"input_value":"PRIVATE_INPUT"
+    }))
+    .unwrap();
+    assert_issue(
+        wrong_action.decode_value::<TicketAction>().unwrap_err(),
+        "value",
+        CallbackFieldIssue::Decode,
+    );
+    assert!(
+        wrong_action
+            .decode_form::<BTreeMap<String, String>>()
+            .is_ok()
+    );
+    assert_eq!(wrong_action.option().unwrap(), Some("urgent"));
+    assert_eq!(wrong_action.options().unwrap(), Some(vec!["alpha", "beta"]));
+    assert_eq!(wrong_action.input_value().unwrap(), Some("PRIVATE_INPUT"));
+    let wrong_form: CallbackAction = serde_json::from_value(serde_json::json!({
+        "value":{"kind":"assign","issue":7}, "form_value":{"assignee":["PRIVATE_PERSON"]}
+    }))
+    .unwrap();
+    assert_issue(
+        wrong_form.decode_form::<Assignment<'_>>().unwrap_err(),
+        "form_value",
+        CallbackFieldIssue::Decode,
+    );
+    assert_eq!(
+        wrong_form.decode_value::<TicketAction>().unwrap(),
+        TicketAction::Assign { issue: 7 }
+    );
+}
+
+#[test]
+fn typed_replies_follow_the_modern_nested_and_legacy_flat_protocols() {
+    let ack = CardActionTriggerResponse::acknowledge();
+    assert_eq!(
+        serde_json::to_value(&ack).unwrap(),
+        fixture("card_callbacks/ack.json")
+    );
+    assert_eq!(
+        serde_json::to_value(LegacyCardActionResponse::acknowledge()).unwrap(),
+        fixture("card_callbacks/ack.json")
+    );
+    let toast = Toast::localized(ToastI18n {
+        zh_cn: Some("请检查输入".into()),
+        en_us: Some("Check your input".into()),
+        ..Default::default()
+    })
+    .unwrap()
+    .level(ToastLevel::Warning);
+    assert_eq!(
+        serde_json::to_value(ack.clone().toast(toast)).unwrap(),
+        fixture("card_callbacks/toast.json")
+    );
+
+    let card = v2::CardDocument::new(
+        v2::Card::new()
+            .config(v2::Config::new().update_multi())
+            .body(v2::Body::new().element(v2::Element::Markdown(v2::Markdown::new("Assigned")))),
+    )
+    .unwrap();
+    let replacement = CallbackCard::raw(&card);
+    let response = ack.clone().replace(replacement.clone());
+    assert_eq!(
+        serde_json::to_value(response).unwrap(),
+        fixture("card_callbacks/raw.json")
+    );
+    let preview = URLPreviewGetResponse {
+        inline: None,
+        card: Some(replacement),
+    };
+    assert_eq!(
+        serde_json::to_value(preview).unwrap(),
+        fixture("card_callbacks/raw.json")
+    );
+    let template = TemplateMessage::with_variables(
+        "tpl_example".parse().unwrap(),
+        BTreeMap::from([("count", 1)]),
+    )
+    .unwrap();
+    let versioned = template.clone().template_version_name("1.0.0").unwrap();
+    let response = ack
+        .replace(CallbackCard::template(versioned))
+        .toast(Toast::new("Saved").unwrap().level(ToastLevel::Success));
+    assert_eq!(
+        serde_json::to_value(response).unwrap(),
+        fixture("card_callbacks/template_toast.json")
+    );
+
+    let legacy = LegacyCardActionResponse::acknowledge().template(template);
+    assert_eq!(
+        serde_json::to_value(legacy).unwrap(),
+        fixture("card_callbacks/legacy_template.json")
+    );
+    let document = v1::CardDocument::new(
+        v1::Card::new().element(v1::Element::Markdown(v1::Markdown::new("Assigned"))),
+    )
+    .unwrap();
+    let legacy = LegacyCardActionResponse::acknowledge()
+        .raw(&document)
+        .toast(Toast::new("Updated").unwrap());
+    assert_eq!(
+        serde_json::to_value(legacy).unwrap(),
+        fixture("card_callbacks/legacy_raw.json")
+    );
+
+    for level in [
+        ToastLevel::Info,
+        ToastLevel::Success,
+        ToastLevel::Warning,
+        ToastLevel::Error,
+    ] {
+        let toast = Toast::new("Message").unwrap().level(level);
+        let value = serde_json::to_value(toast).unwrap();
+        assert_eq!(value["type"], format!("{level:?}").to_lowercase());
+        assert!(value.get("i18n").is_none());
+    }
+    assert!(Toast::new(" \n").is_err());
+    assert!(Toast::localized(ToastI18n::default()).is_err());
+    assert!(
+        Toast::new("ok")
+            .unwrap()
+            .i18n(ToastI18n {
+                en_us: Some(" ".into()),
+                ..Default::default()
+            })
+            .is_err()
     );
 }

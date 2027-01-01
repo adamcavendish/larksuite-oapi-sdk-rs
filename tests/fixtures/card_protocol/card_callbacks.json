@@ -1,0 +1,68 @@
+{
+  "schema_version": 1,
+  "protocol": "card-callback",
+  "version": "modern-and-legacy",
+  "sources": {
+    "official_docs": {
+      "role": "normative",
+      "accessed_on": "2027-01-01",
+      "urls": [
+        "https://open.feishu.cn/document/feishu-cards/card-callback-communication.md",
+        "https://open.feishu.cn/document/uAjLw4CM/ukzMukzMukzM/feishu-cards/handle-card-callbacks.md",
+        "https://open.feishu.cn/document/ukTMukTMukTM/uYzM3QjL2MzN04iNzcDN/configuring-card-callbacks/card-callback-structure.md",
+        "https://open.feishu.cn/document/uAjLw4CM/ukzMukzMukzM/feishu-cards/configuring-card-interactions.md"
+      ]
+    },
+    "go_sdk": {
+      "role": "implementation_cross_check",
+      "repository": "https://github.com/larksuite/oapi-sdk-go.git",
+      "revision": "99927aa13e271ea9fe03591204aad7bc6a2d869c",
+      "artifacts": [
+        {"path": "event/dispatcher/callback/model.go", "required_snippets": ["CardActionTriggerRequest", "CallBackAction", "FormValue", "Checked", "CardActionTriggerResponse", "TemplateVariable", "URLPreviewGetResponse"]},
+        {"path": "card/model.go", "required_snippets": ["type CardAction struct", "OpenMessageID", "FormValue", "Checked", "CustomResp"]}
+      ]
+    },
+    "lark_cli": {
+      "role": "implementation_cross_check",
+      "repository": "https://github.com/larksuite/cli.git",
+      "revision": "7beffb086d7fa3c5b843d8affa7c089f49cfc65e",
+      "artifacts": [
+        {"path": "events/im/card_action.go", "required_snippets": ["CardActionTriggerOutput", "ActionValue", "FormValue", "InputValue", "Checked", "Timezone", "marshalToString"]}
+      ]
+    }
+  },
+  "transport_notes": "Respond within three seconds. HTTP uses 200 and forbids redirects. The same modern payload can arrive over WebSocket. Resubscription or retries are not guaranteed. An action update token is distinct from the header verification token. Delayed updates follow successful acknowledgement and may use that action token twice within 30 minutes. The published interaction guide specifies no independent byte limit on action.value. The authored card and its selected delivery operation still have size limits.",
+  "surfaces": [
+    {"id": "card.action.trigger", "kind": "callback", "status": "implemented", "sources": ["official_docs", "go_sdk", "lark_cli"], "cross_check_note": "Go and CLI decode value as a map. The contract also admits strings. The CLI stringifies both maps for display, which is not the inbound wire format. Neither reference distinguishes an absent checked field from false."},
+    {"id": "card.action.trigger_v1", "kind": "legacy_callback", "status": "implemented", "sources": ["official_docs", "go_sdk"], "cross_check_note": "Legacy requests have top-level IDs and a distinct signature. A reply flattens the card and optional toast at the root. The CLI subscription supports the modern event."},
+    {"id": "toast", "kind": "response", "status": "implemented", "sources": ["official_docs", "go_sdk"]},
+    {"id": "card", "kind": "replacement", "status": "implemented", "sources": ["official_docs", "go_sdk"], "cross_check_note": "The Go comment mentions card_json for the raw content. The modern response uses type raw and a JSON object in data."}
+  ],
+  "fields": [
+    {"surface": "action", "name": "value", "domain": "object or string", "constraints": ["retain strings verbatim", "v2 authored callback behaviors send an object"], "sources": ["official_docs", "go_sdk", "lark_cli"]},
+    {"surface": "action", "name": "form_value", "domain": "object", "constraints": ["independent of value", "fields may include arrays"], "sources": ["official_docs", "go_sdk", "lark_cli"]},
+    {"surface": "action", "name": "options", "domain": "array of strings", "constraints": ["distinct from single option"], "sources": ["official_docs", "go_sdk", "lark_cli"]},
+    {"surface": "action", "name": "checked", "domain": "boolean", "constraints": ["false is an explicit value"], "sources": ["official_docs", "go_sdk", "lark_cli"]},
+    {"surface": "action", "name": "tag", "domain": "string", "constraints": ["preserve explicit empty strings and unknown controls"], "sources": ["official_docs", "go_sdk", "lark_cli"]},
+    {"surface": "action", "name": "name", "domain": "string", "constraints": ["preserve explicit empty strings and unknown controls"], "sources": ["official_docs", "go_sdk", "lark_cli"]},
+    {"surface": "action", "name": "option", "domain": "string", "constraints": ["preserve explicit empty strings and unknown controls"], "sources": ["official_docs", "go_sdk", "lark_cli"]},
+    {"surface": "action", "name": "input_value", "domain": "string", "constraints": ["preserve explicit empty strings and unknown controls"], "sources": ["official_docs", "go_sdk", "lark_cli"]},
+    {"surface": "action", "name": "timezone", "domain": "string", "constraints": ["preserve explicit empty strings and unknown controls"], "sources": ["official_docs", "go_sdk", "lark_cli"]},
+    {"surface": "toast", "name": "type", "domain": "info, success, error, warning", "constraints": ["omit unused fields"], "sources": ["official_docs", "go_sdk"]},
+    {"surface": "toast", "name": "content", "domain": "single or localized text", "constraints": ["16 supported locales", "nonblank messages"], "sources": ["official_docs", "go_sdk"]},
+    {"surface": "toast", "name": "i18n", "domain": "single or localized text", "constraints": ["16 supported locales", "nonblank messages"], "sources": ["official_docs", "go_sdk"]},
+    {"surface": "card", "name": "type", "domain": "raw or template", "constraints": ["preserve the original card version", "embed the data as a JSON object"], "sources": ["official_docs", "go_sdk"]},
+    {"surface": "card", "name": "data", "domain": "raw or template", "constraints": ["preserve the original card version", "embed the data as a JSON object"], "sources": ["official_docs", "go_sdk"]}
+  ],
+  "fixtures": [
+    {"id": "invalid_fields", "path": "card_callbacks/invalid_fields.json", "kind": "invalid_action", "expected_tags": []},
+    {"id": "action_form", "path": "card_callbacks/action_form.json", "kind": "request", "expected_tags": []},
+    {"id": "legacy_action", "path": "card_callbacks/legacy_action.json", "kind": "request", "expected_tags": []},
+    {"id": "ack", "path": "card_callbacks/ack.json", "kind": "response", "expected_tags": []},
+    {"id": "toast", "path": "card_callbacks/toast.json", "kind": "response", "expected_tags": []},
+    {"id": "raw", "path": "card_callbacks/raw.json", "kind": "response", "expected_tags": []},
+    {"id": "template_toast", "path": "card_callbacks/template_toast.json", "kind": "response", "expected_tags": []},
+    {"id": "legacy_raw", "path": "card_callbacks/legacy_raw.json", "kind": "response", "expected_tags": []},
+    {"id": "legacy_template", "path": "card_callbacks/legacy_template.json", "kind": "response", "expected_tags": []}
+  ]
+}
