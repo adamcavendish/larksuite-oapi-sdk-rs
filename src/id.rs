@@ -112,9 +112,10 @@ identifier!(
     "document_id"
 );
 identifier!(
-    /// A CardKit card entity.
+    /// A CardKit entity ID of at most 20 characters.
     CardId,
-    "card_id"
+    "card_id",
+    CardId::is_valid
 );
 identifier!(
     /// A CardKit element. The first byte must be an ASCII letter. Remaining
@@ -148,6 +149,12 @@ identifier!(
     ReactionId,
     "reaction_id"
 );
+
+impl CardId {
+    fn is_valid(value: &str) -> bool {
+        value.chars().count() <= 20
+    }
+}
 
 impl ElementId {
     pub(crate) fn is_valid(value: &str) -> bool {

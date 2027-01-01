@@ -168,6 +168,11 @@ impl SendMessage {
         self.uuid.as_deref()
     }
 
+    #[cfg(feature = "messaging")]
+    pub(crate) fn validate_size(&self, mode: Option<MessageSendMode>) -> Result<(), LarkError> {
+        self.payload(mode)?.check_size()
+    }
+
     /// Number of bytes in the outbound JSON body including the escaped content.
     /// Pass the same mode as for the IM resource. Server-side expansion of
     /// templates and styles can still make an otherwise valid request too large.

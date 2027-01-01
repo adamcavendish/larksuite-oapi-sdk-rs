@@ -1,6 +1,15 @@
+use larksuite_oapi_sdk_rs::card::cardkit::UpdateSequence;
+use larksuite_oapi_sdk_rs::service::cardkit::{CardContent, DeleteCardElementReqBody};
 use larksuite_oapi_sdk_rs::{LarkError, ResponseFieldFailure, SubmissionState};
 
 use super::prelude::*;
+
+fn entity_request() -> CreateCardReqBody {
+    serde_json::from_str(include_str!(
+        "../fixtures/card_protocol/cardkit_v1/streaming_document.json"
+    ))
+    .unwrap()
+}
 
 // ── Cardkit ──
 
@@ -70,10 +79,24 @@ async fn cardkit_card_by_query_smoke() {
     .await;
 
     let client = client_for(addr);
-    let create_body = CreateCardReqBody::default();
-    let update_body = UpdateCardReqBody::default();
-    let batch_body = BatchUpdateCardReqBody::default();
-    let settings_body = SettingsCardReqBody::default();
+    let create_body = entity_request();
+    let update_body = UpdateCardReqBody {
+        card: Some(CardContent {
+            r#type: create_body.r#type.clone(),
+            data: create_body.data.clone(),
+        }),
+        sequence: UpdateSequence::FIRST,
+        uuid: None,
+    };
+    let batch_body: BatchUpdateCardReqBody = serde_json::from_str(include_str!(
+        "../fixtures/card_protocol/cardkit_v1/batch_update.json"
+    ))
+    .unwrap();
+    let settings_body = SettingsCardReqBody {
+        sequence: UpdateSequence::new(7).unwrap(),
+        uuid: None,
+        settings: Some(r#"{"config":{"streaming_mode":false}}"#.into()),
+    };
 
     let create_resp = client
         .cardkit()
@@ -144,10 +167,27 @@ async fn cardkit_card_element_by_query_smoke() {
     .await;
 
     let client = client_for(addr);
-    let create_body = CreateCardElementReqBody::default();
-    let update_body = UpdateCardElementReqBody::default();
-    let patch_body = PatchCardElementReqBody::default();
-    let content_body = ContentCardElementReqBody::default();
+    let create_body: CreateCardElementReqBody = serde_json::from_str(include_str!(
+        "../fixtures/card_protocol/cardkit_v1/element_create.json"
+    ))
+    .unwrap();
+    let update_body: UpdateCardElementReqBody = serde_json::from_str(include_str!(
+        "../fixtures/card_protocol/cardkit_v1/element_update.json"
+    ))
+    .unwrap();
+    let delete_body: DeleteCardElementReqBody = serde_json::from_str(include_str!(
+        "../fixtures/card_protocol/cardkit_v1/element_delete.json"
+    ))
+    .unwrap();
+    let patch_body: PatchCardElementReqBody = serde_json::from_str(include_str!(
+        "../fixtures/card_protocol/cardkit_v1/element_patch.json"
+    ))
+    .unwrap();
+    let content_body = ContentCardElementReqBody {
+        sequence: UpdateSequence::new(6).unwrap(),
+        content: Some("Complete".into()),
+        uuid: None,
+    };
 
     let create_resp = client
         .cardkit()
@@ -178,6 +218,7 @@ async fn cardkit_card_element_by_query_smoke() {
             &DeleteCardkitElementQuery::new(
                 &"card-1".parse().unwrap(),
                 &"element_1".parse().unwrap(),
+                &delete_body,
             ),
             &crate::common::tenant_option(),
         )
@@ -254,23 +295,19 @@ async fn cardkit_receipt_ids_distinguish_missing_and_invalid_values() {
             cardkit
                 .card_instance
                 .create(
-                    &CreateCardInstanceReqBody::default(),
+                    &CreateCardInstanceReqBody {
+                        template_id: Some("template".parse().unwrap()),
+                        template_variable: None,
+                    },
                     &crate::common::tenant_option(),
                 )
                 .await
-                .unwrap()
-                .instance_id()
                 .unwrap_err()
         } else {
             cardkit
                 .card
-                .create(
-                    &CreateCardReqBody::default(),
-                    &crate::common::tenant_option(),
-                )
+                .create(&entity_request(), &crate::common::tenant_option())
                 .await
-                .unwrap()
-                .card_id()
                 .unwrap_err()
         };
         assert_eq!(error.status(), Some(200));

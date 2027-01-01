@@ -34,11 +34,13 @@ fn mutation_payload_models_serialize_go_shaped_bodies() {
     };
     let card = cardkit_v1::UpdateCardReqBody {
         card: Some(cardkit_v1::CardContent {
-            r#type: Some("template".into()),
-            data: Some(r#"{"title":"Updated"}"#.into()),
+            r#type: Some("card_json".into()),
+            data: Some(
+                r#"{"schema":"2.0","config":{"update_multi":true},"body":{"elements":[]}}"#.into(),
+            ),
         }),
-        sequence: Some(2),
-        ..Default::default()
+        sequence: larksuite_oapi_sdk_rs::card::cardkit::UpdateSequence::new(2).unwrap(),
+        uuid: None,
     };
 
     assert_eq!(
@@ -56,7 +58,7 @@ fn mutation_payload_models_serialize_go_shaped_bodies() {
     );
     assert_eq!(
         serde_json::to_value(card).unwrap()["card"]["data"],
-        r#"{"title":"Updated"}"#
+        r#"{"schema":"2.0","config":{"update_multi":true},"body":{"elements":[]}}"#
     );
 }
 

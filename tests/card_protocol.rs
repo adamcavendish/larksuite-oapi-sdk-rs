@@ -847,12 +847,14 @@ fn cardkit_v1_document_and_content_stream_are_traceable() {
             "batch_update",
             "card_json_document",
             "content_stream",
+            "entity_delivery",
             "entity_message",
             "element_create",
             "element_delete",
             "element_patch",
             "element_update",
             "settings",
+            "stream_finish",
             "template_entity",
             "template_instance",
         ])
@@ -906,6 +908,24 @@ fn cardkit_v1_document_and_content_stream_are_traceable() {
                 assert!(value["uuid"].as_str().is_some_and(|uuid| !uuid.is_empty()));
                 assert!(value["content"].as_str().is_some());
             }
+            "entity_delivery" => {
+                assert_eq!(value["msg_type"], entry.expected_tags[0]);
+                let entity: Value =
+                    serde_json::from_str(value["content"].as_str().unwrap()).unwrap();
+                assert_eq!(entity["type"], entry.expected_tags[1]);
+                assert_eq!(entity, fixture("cardkit_v1/entity_message.json"));
+                assert!(value["uuid"].is_string());
+            }
+            "stream_finish" => {
+                let settings: Value =
+                    serde_json::from_str(value["settings"].as_str().unwrap()).unwrap();
+                assert_eq!(
+                    settings[&entry.expected_tags[0]][&entry.expected_tags[1]],
+                    false
+                );
+                assert_eq!(value["sequence"], 3);
+                assert!(value["uuid"].is_string());
+            }
             "settings" => {
                 let settings: Value = serde_json::from_str(
                     value["settings"]
@@ -930,6 +950,10 @@ fn cardkit_v1_document_and_content_stream_are_traceable() {
                 )
                 .expect("CardKit elements must decode");
                 assert_eq!(elements[0]["tag"], entry.expected_tags[1]);
+            }
+            "invalid_insert" => {
+                assert_eq!(value["type"], entry.expected_tags[0]);
+                assert!(value.get("target_element_id").is_none());
             }
             "element_update" => {
                 let element: Value = serde_json::from_str(

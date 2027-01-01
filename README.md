@@ -311,7 +311,7 @@ literals to create server-owned values.
 | Feature | Description |
 | --- | --- |
 | `ws` | WebSocket long-connection event client with protobuf framing built in Rust. |
-| `messaging` | High-level outbound messaging, IM file and URL sources, and playback duration inference without WebSocket dependencies. |
+| `messaging` | High-level outbound messaging, IM file and URL sources, playback duration inference and [CardKit delivery and snapshot buffering](docs/cards.md#deliver-and-finish-a-streaming-card) without WebSocket dependencies. |
 | `channel` | Inbound normalization and runtime policy helpers; enables `messaging` and `ws`. |
 | `axum` | Axum adapters for webhook and card-action handlers. |
 

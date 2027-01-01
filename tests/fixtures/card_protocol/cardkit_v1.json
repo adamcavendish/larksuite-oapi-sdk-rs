@@ -8,6 +8,8 @@
       "accessed_on": "2027-01-01",
       "urls": [
         "https://open.feishu.cn/document/cardkit-v1/feishu-card-resource-overview.md",
+        "https://open.feishu.cn/document/uAjLw4CM/ukzMukzMukzM/feishu-cards/streaming-updates-openapi-overview.md",
+        "https://open.feishu.cn/document/server-docs/im-v1/message/create.md",
         "https://open.feishu.cn/document/cardkit-v1/card/create.md",
         "https://open.feishu.cn/document/cardkit-v1/card/update.md",
         "https://open.feishu.cn/document/server-docs/im-v1/message-content-description/create_json.md",
@@ -26,6 +28,10 @@
       "revision": "99927aa13e271ea9fe03591204aad7bc6a2d869c",
       "artifacts": [
         {
+          "path": "service/cardkit/v1/resource.go",
+          "required_snippets": ["一个卡片实体，仅支持发送一次", "卡片实体的有效期为 14 天"]
+        },
+        {
           "path": "service/cardkit/v1/model.go",
           "required_snippets": ["card_json", "CreateCardReqBody", "仅支持新版卡片", "Content *string", "Sequence *int", "partial_update_setting", "DeleteCardElementReqBody"]
         }
@@ -43,11 +49,13 @@
       ]
     }
   },
-  "transport_notes": "Create accepts card_json (2.0 only) or template (new templates only), with data encoded as a JSON string of up to 3000000 characters. Full update accepts card_json only, up to 1000000 characters. Rendered size remains subject to the platform limit. The CLI has no CardKit entity helper. Template instances use their own variable object.",
+  "transport_notes": "Create accepts card_json (2.0 only) or template (new templates only), with data encoded as a JSON string of up to 3000000 characters. Full update accepts card_json only, up to 1000000 characters. An entity supports one IM send and expires 14 days after creation. The strictly increasing sequence is 1–2147483647 per entity. The optional mutation UUID has 1–64 characters and no documented deduplication window. Content and encoded settings support 1–100000 characters. Element and batch documents support 1–1000000. A content request replaces the full text. Disable streaming with a separate settings update. Rendered size remains subject to the platform limit. The CLI has no CardKit entity helper. Template instances use their own variable object.",
   "surfaces": [
     {"id": "template_entity", "kind": "create_payload", "status": "implemented", "sources": ["official_docs", "go_sdk"]},
     {"id": "card_json_document", "kind": "create_update_payload", "status": "implemented", "sources": ["official_docs", "go_sdk", "lark_cli"]},
     {"id": "content_stream", "kind": "ordered_element_update", "status": "implemented", "sources": ["official_docs", "go_sdk"]},
+    {"id": "entity_delivery", "kind": "single_im_send", "status": "implemented", "sources": ["official_docs", "go_sdk"]},
+    {"id": "stream_finish", "kind": "ordered_stream_shutdown", "status": "implemented", "sources": ["official_docs", "go_sdk", "lark_cli"]},
     {"id": "settings", "kind": "ordered_root_update", "status": "implemented", "sources": ["official_docs", "go_sdk", "lark_cli"]},
     {"id": "element_create", "kind": "ordered_element_insert", "status": "implemented", "sources": ["official_docs", "go_sdk", "lark_cli"]},
     {"id": "element_update", "kind": "ordered_element_replace", "status": "implemented", "sources": ["official_docs", "go_sdk", "lark_cli"]},
@@ -61,6 +69,9 @@
     {"id": "template_entity", "path": "cardkit_v1/template_entity.json", "kind": "template_entity", "expected_tags": []},
     {"id": "streaming_document", "path": "cardkit_v1/streaming_document.json", "kind": "card_json_document", "expected_tags": ["markdown"]},
     {"id": "streaming_content", "path": "cardkit_v1/streaming_content.json", "kind": "content_stream", "expected_tags": []},
+    {"id": "entity_delivery", "path": "cardkit_v1/entity_delivery.json", "kind": "entity_delivery", "expected_tags": ["interactive", "card"]},
+    {"id": "stream_finish", "path": "cardkit_v1/stream_finish.json", "kind": "stream_finish", "expected_tags": ["config", "streaming_mode"]},
+    {"id": "invalid_insert", "path": "cardkit_v1/invalid_insert.json", "kind": "invalid_insert", "expected_tags": ["insert_before"]},
     {"id": "settings", "path": "cardkit_v1/settings.json", "kind": "settings", "expected_tags": ["config", "card_link"]},
     {"id": "element_create", "path": "cardkit_v1/element_create.json", "kind": "element_create", "expected_tags": ["append", "markdown"]},
     {"id": "element_update", "path": "cardkit_v1/element_update.json", "kind": "element_update", "expected_tags": ["markdown"]},

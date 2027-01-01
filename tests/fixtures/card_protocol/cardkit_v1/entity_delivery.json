@@ -1,0 +1,6 @@
+{
+  "receive_id": "oc_card",
+  "msg_type": "interactive",
+  "content": "{\"type\":\"card\",\"data\":{\"card_id\":\"7371713483664506900\"}}",
+  "uuid": "deliver-once"
+}

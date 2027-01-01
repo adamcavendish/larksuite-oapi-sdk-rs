@@ -35,7 +35,7 @@ Most examples use this shape:
 | `send_message` | IM v1 | Send a text IM message through the generated IM service | `APP_ID`, `APP_SECRET`, `CHAT_ID` | `cargo run --example send_message` |
 | `card_controls` | Card JSON 2.0 | Print validated action, form, and streaming layouts offline | none | `cargo run --example card_controls` |
 | `card_send` | Card JSON 1.0 | Validate and send an interactive card through IM v1 | `APP_ID`, `APP_SECRET`, `CHAT_ID` | `cargo run --example card_send` |
-| `cardkit_stream` | CardKit | Create, send, and stream a Card JSON 2.0 card entity | `APP_ID`, `APP_SECRET`, `CHAT_ID` | `cargo run --example cardkit_stream` |
+| `cardkit_stream` | CardKit | Send one entity, persist each write and close streaming mode. See [recovery](../docs/cards.md#deliver-and-finish-a-streaming-card) | `APP_ID`, `APP_SECRET`, `CHAT_ID`, new private `CARDKIT_CHECKPOINT_DIR` | `cargo run --features messaging --example cardkit_stream` |
 | `card_template_send` | Card Builder | Send a published template with typed variables through IM v1 | `APP_ID`, `APP_SECRET`, `CHAT_ID`, `CARD_TEMPLATE_ID`, optional `CARD_TEMPLATE_TITLE` | `cargo run --example card_template_send` |
 | `event_handler` | Event dispatcher | Handle encrypted HTTP callback events | none for compilation | `cargo run --example event_handler` |
 | `card_action_handler` | Card callbacks | Verify a synthetic click, queue it once and acknowledge the duplicate | none (offline) | `cargo run --example card_action_handler` |

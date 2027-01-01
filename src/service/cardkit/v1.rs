@@ -1,5 +1,10 @@
+mod validation;
+
+pub(crate) use validation::validate_length;
+
 use serde::{Deserialize, Serialize};
 
+use crate::card::cardkit::{IdempotencyKey, UpdateSequence};
 use crate::config::Config;
 use crate::constants::AccessTokenType;
 use crate::error::LarkError;
@@ -41,6 +46,7 @@ pub struct UpdateCardInstanceReqBody {
 redacted_debug!(UpdateCardInstanceReqBody);
 
 #[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CardContent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub r#type: Option<String>,
@@ -60,100 +66,100 @@ pub struct CreateCardReqBody {
 
 redacted_debug!(CreateCardReqBody);
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateCardReqBody {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub card: Option<CardContent>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub uuid: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sequence: Option<i32>,
+    pub uuid: Option<IdempotencyKey>,
+    pub sequence: UpdateSequence,
 }
 
 redacted_debug!(UpdateCardReqBody);
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BatchUpdateCardReqBody {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub uuid: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sequence: Option<i32>,
+    pub uuid: Option<IdempotencyKey>,
+    pub sequence: UpdateSequence,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actions: Option<String>,
 }
 
 redacted_debug!(BatchUpdateCardReqBody);
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SettingsCardReqBody {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub uuid: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sequence: Option<i32>,
+    pub uuid: Option<IdempotencyKey>,
+    pub sequence: UpdateSequence,
 }
 
 redacted_debug!(SettingsCardReqBody);
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CreateCardElementReqBody {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub r#type: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_element_id: Option<ElementId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub uuid: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sequence: Option<i32>,
+    pub uuid: Option<IdempotencyKey>,
+    pub sequence: UpdateSequence,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub elements: Option<String>,
 }
 
 redacted_debug!(CreateCardElementReqBody);
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateCardElementReqBody {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub uuid: Option<String>,
+    pub uuid: Option<IdempotencyKey>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub element: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sequence: Option<i32>,
+    pub sequence: UpdateSequence,
 }
 
 redacted_debug!(UpdateCardElementReqBody);
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DeleteCardElementReqBody {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub uuid: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sequence: Option<i32>,
+    pub uuid: Option<IdempotencyKey>,
+    pub sequence: UpdateSequence,
 }
 
 redacted_debug!(DeleteCardElementReqBody);
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PatchCardElementReqBody {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub partial_element: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub uuid: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sequence: Option<i32>,
+    pub uuid: Option<IdempotencyKey>,
+    pub sequence: UpdateSequence,
 }
 
 redacted_debug!(PatchCardElementReqBody);
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ContentCardElementReqBody {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub uuid: Option<String>,
+    pub uuid: Option<IdempotencyKey>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sequence: Option<i32>,
+    pub sequence: UpdateSequence,
 }
 
 redacted_debug!(ContentCardElementReqBody);
@@ -200,14 +206,16 @@ impl CreateCardInstanceResp {
 #[non_exhaustive]
 pub struct CardKitMutationRespData {}
 
-impl_resp_v2!(UpdateCardResp, CardKitMutationRespData, redacted);
-impl_resp_v2!(BatchUpdateCardResp, CardKitMutationRespData, redacted);
-impl_resp_v2!(SettingsCardResp, CardKitMutationRespData, redacted);
-impl_resp_v2!(CreateCardElementResp, CardKitMutationRespData, redacted);
-impl_resp_v2!(UpdateCardElementResp, CardKitMutationRespData, redacted);
-impl_resp_v2!(DeleteCardElementResp, CardKitMutationRespData, redacted);
-impl_resp_v2!(PatchCardElementResp, CardKitMutationRespData, redacted);
-impl_resp_v2!(ContentCardElementResp, CardKitMutationRespData, redacted);
+impl_resp_v2!(CardKitMutationResp, CardKitMutationRespData, redacted);
+
+pub type UpdateCardResp = CardKitMutationResp;
+pub type BatchUpdateCardResp = CardKitMutationResp;
+pub type SettingsCardResp = CardKitMutationResp;
+pub type CreateCardElementResp = CardKitMutationResp;
+pub type UpdateCardElementResp = CardKitMutationResp;
+pub type DeleteCardElementResp = CardKitMutationResp;
+pub type PatchCardElementResp = CardKitMutationResp;
+pub type ContentCardElementResp = CardKitMutationResp;
 
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -325,20 +333,11 @@ impl<'a> UpdateCardElementQuery<'a> {
 pub struct DeleteCardElementQuery<'a> {
     pub card_id: &'a CardId,
     pub element_id: &'a ElementId,
-    pub body: Option<&'a DeleteCardElementReqBody>,
+    pub body: &'a DeleteCardElementReqBody,
 }
 
 impl<'a> DeleteCardElementQuery<'a> {
-    pub fn new(card_id: &'a CardId, element_id: &'a ElementId) -> Self {
-        Self {
-            card_id,
-            element_id,
-            body: None,
-        }
-    }
-
-    /// Include the documented idempotency and ordering metadata in this delete.
-    pub fn with_body(
+    pub fn new(
         card_id: &'a CardId,
         element_id: &'a ElementId,
         body: &'a DeleteCardElementReqBody,
@@ -346,7 +345,7 @@ impl<'a> DeleteCardElementQuery<'a> {
         Self {
             card_id,
             element_id,
-            body: Some(body),
+            body,
         }
     }
 }
@@ -425,7 +424,8 @@ impl<'a> CardInstanceResource<'a> {
         query: &CreateCardInstanceQuery<'_>,
         option: &RequestOption,
     ) -> Result<CreateCardInstanceResp, LarkError> {
-        RestRequest::new(
+        query.body.validate()?;
+        let result = RestRequest::new(
             self.config,
             http::Method::POST,
             "/open-apis/cardkit/v1/card_instances",
@@ -434,7 +434,9 @@ impl<'a> CardInstanceResource<'a> {
         )
         .json_body(query.body)?
         .send_response::<CardInstanceData, CreateCardInstanceResp>()
-        .await
+        .await?;
+        result.instance_id()?;
+        Ok(result)
     }
 
     pub async fn update(
@@ -452,6 +454,7 @@ impl<'a> CardInstanceResource<'a> {
         query: &UpdateCardInstanceQuery<'_>,
         option: &RequestOption,
     ) -> Result<EmptyResp, LarkError> {
+        query.body.validate()?;
         RestRequest::new(
             self.config,
             http::Method::PUT,
@@ -485,7 +488,8 @@ impl CardResource<'_> {
         query: &CreateCardQuery<'_>,
         option: &RequestOption,
     ) -> Result<CreateCardResp, LarkError> {
-        RestRequest::new(
+        query.body.validate()?;
+        let result = RestRequest::new(
             self.config,
             http::Method::POST,
             "/open-apis/cardkit/v1/cards",
@@ -494,7 +498,9 @@ impl CardResource<'_> {
         )
         .json_body(query.body)?
         .send_v2_response::<CreateCardRespData, CreateCardResp>()
-        .await
+        .await?;
+        result.card_id()?;
+        Ok(result)
     }
 
     pub async fn update(
@@ -512,6 +518,7 @@ impl CardResource<'_> {
         query: &UpdateCardQuery<'_>,
         option: &RequestOption,
     ) -> Result<UpdateCardResp, LarkError> {
+        query.body.validate()?;
         RestRequest::new(
             self.config,
             http::Method::PUT,
@@ -540,6 +547,7 @@ impl CardResource<'_> {
         query: &BatchUpdateCardQuery<'_>,
         option: &RequestOption,
     ) -> Result<BatchUpdateCardResp, LarkError> {
+        query.body.validate()?;
         RestRequest::new(
             self.config,
             http::Method::POST,
@@ -568,6 +576,7 @@ impl CardResource<'_> {
         query: &SettingsCardQuery<'_>,
         option: &RequestOption,
     ) -> Result<SettingsCardResp, LarkError> {
+        query.body.validate()?;
         RestRequest::new(
             self.config,
             http::Method::PATCH,
@@ -602,6 +611,7 @@ impl CardElementResource<'_> {
         query: &CreateCardElementQuery<'_>,
         option: &RequestOption,
     ) -> Result<CreateCardElementResp, LarkError> {
+        query.body.validate()?;
         RestRequest::new(
             self.config,
             http::Method::POST,
@@ -634,6 +644,7 @@ impl CardElementResource<'_> {
         query: &UpdateCardElementQuery<'_>,
         option: &RequestOption,
     ) -> Result<UpdateCardElementResp, LarkError> {
+        query.body.validate()?;
         RestRequest::new(
             self.config,
             http::Method::PUT,
@@ -648,18 +659,8 @@ impl CardElementResource<'_> {
         .await
     }
 
+    /// Delete one element with the required ordering metadata.
     pub async fn delete(
-        &self,
-        card_id: &CardId,
-        element_id: &ElementId,
-        option: &RequestOption,
-    ) -> Result<DeleteCardElementResp, LarkError> {
-        self.delete_by_query(&DeleteCardElementQuery::new(card_id, element_id), option)
-            .await
-    }
-
-    /// Delete an element with the documented idempotency and ordering metadata.
-    pub async fn delete_with_body(
         &self,
         card_id: &CardId,
         element_id: &ElementId,
@@ -667,7 +668,7 @@ impl CardElementResource<'_> {
         option: &RequestOption,
     ) -> Result<DeleteCardElementResp, LarkError> {
         self.delete_by_query(
-            &DeleteCardElementQuery::with_body(card_id, element_id, body),
+            &DeleteCardElementQuery::new(card_id, element_id, body),
             option,
         )
         .await
@@ -678,7 +679,7 @@ impl CardElementResource<'_> {
         query: &DeleteCardElementQuery<'_>,
         option: &RequestOption,
     ) -> Result<DeleteCardElementResp, LarkError> {
-        let request = RestRequest::new(
+        RestRequest::new(
             self.config,
             http::Method::DELETE,
             "/open-apis/cardkit/v1/cards/:card_id/elements/:element_id",
@@ -686,15 +687,10 @@ impl CardElementResource<'_> {
             option,
         )
         .path_param("card_id", query.card_id.as_str())
-        .path_param("element_id", query.element_id.as_str());
-        let request = if let Some(body) = query.body {
-            request.json_body(body)?
-        } else {
-            request
-        };
-        request
-            .send_v2_response::<CardKitMutationRespData, DeleteCardElementResp>()
-            .await
+        .path_param("element_id", query.element_id.as_str())
+        .json_body(query.body)?
+        .send_v2_response::<CardKitMutationRespData, DeleteCardElementResp>()
+        .await
     }
 
     pub async fn patch(
@@ -716,6 +712,7 @@ impl CardElementResource<'_> {
         query: &PatchCardElementQuery<'_>,
         option: &RequestOption,
     ) -> Result<PatchCardElementResp, LarkError> {
+        query.body.validate()?;
         RestRequest::new(
             self.config,
             http::Method::PATCH,
@@ -749,6 +746,7 @@ impl CardElementResource<'_> {
         query: &ContentCardElementQuery<'_>,
         option: &RequestOption,
     ) -> Result<ContentCardElementResp, LarkError> {
+        query.body.validate()?;
         RestRequest::new(
             self.config,
             http::Method::PUT,

@@ -1,5 +1,7 @@
 use larksuite_oapi_sdk_rs::LarkClient;
-use larksuite_oapi_sdk_rs::card::cardkit::{CardDocument, IdempotencyKey, UpdateSequence};
+use larksuite_oapi_sdk_rs::card::cardkit::{
+    CardDocument, CardKitUpdateSession, IdempotencyKey, UpdateSequence,
+};
 use larksuite_oapi_sdk_rs::card::v2::{Body, Card, Config, Element, Markdown};
 use larksuite_oapi_sdk_rs::req::RequestOption;
 
@@ -32,9 +34,7 @@ async fn feishu_cardkit_full_update_accepts_empty_object_data() {
         .await
         .unwrap();
     let card_id = created.card_id().unwrap().clone();
-    let mut updates = client
-        .cardkit_cards()
-        .resume_update_session(card_id, UpdateSequence::FIRST);
+    let mut updates = CardKitUpdateSession::new(card_id);
     let idempotency_key = IdempotencyKey::new(format!(
         "sdk-empty-data-{}",
         std::time::SystemTime::now()
@@ -44,8 +44,11 @@ async fn feishu_cardkit_full_update_accepts_empty_object_data() {
     ))
     .unwrap();
 
+    updates
+        .prepare_document(&document, idempotency_key)
+        .unwrap();
     let response = updates
-        .replace_document(&document, &idempotency_key, &option)
+        .submit(&client, &option)
         .await
         .expect("CardKit full update should decode data: {} successfully");
     assert!(response.success());
