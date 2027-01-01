@@ -25,11 +25,16 @@ async fn config_new_defaults() {
 
 #[tokio::test]
 async fn config_debug_hides_secret() {
-    let client = LarkClient::builder("myapp", "supersecret").build().unwrap();
+    let client = LarkClient::builder("myapp", "supersecret")
+        .base_url("https://gateway.invalid/private-route")
+        .build()
+        .unwrap();
     let config = client.config();
     let debug = format!("{config:?}");
     assert!(debug.contains("myapp"));
     assert!(!debug.contains("supersecret"));
+    assert!(!debug.contains("private-route"));
+    assert!(!format!("{client:#?}").contains("private-route"));
 }
 
 #[tokio::test]

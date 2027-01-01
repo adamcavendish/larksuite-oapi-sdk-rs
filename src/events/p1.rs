@@ -9,7 +9,7 @@ use crate::id::{AppId, ChatId, MessageId, OpenId, ReceivedId, UnionId};
 
 // ── P1 payload types ──────────────────────────────────────────────────────────
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct AppTicketEvent {
     #[serde(rename = "type", default)]
@@ -19,6 +19,8 @@ pub struct AppTicketEvent {
     #[serde(default)]
     pub app_ticket: String,
 }
+
+redacted_debug!(AppTicketEvent);
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -84,7 +86,7 @@ pub struct P1AppOpenV6 {
     pub installer: crate::JsonValue,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct P1MessageReceiveV1 {
     #[serde(rename = "type", default)]
@@ -118,6 +120,8 @@ pub struct P1MessageReceiveV1 {
     #[serde(default)]
     pub text_without_at_bot: String,
 }
+
+redacted_debug!(P1MessageReceiveV1);
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]

@@ -970,7 +970,7 @@ pub struct DisableInformConfig {
     pub informed_depts: Vec<SubscribeDepartment>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ResponseMeeting {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1006,6 +1006,8 @@ pub struct ResponseMeeting {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note_id: Option<String>,
 }
+
+redacted_debug!(ResponseMeeting);
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -1318,7 +1320,7 @@ pub struct QualityVideoSharing {
     pub framerate_sent: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct Reserve {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1342,6 +1344,8 @@ pub struct Reserve {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub meeting_settings: Option<ReserveMeetingSetting>,
 }
+
+redacted_debug!(Reserve);
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -1412,7 +1416,7 @@ pub struct ReserveFormConfig {
     pub custom_list: Vec<CustomList>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ReserveMeetingSetting {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1432,6 +1436,8 @@ pub struct ReserveMeetingSetting {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub password: Option<String>,
 }
+
+redacted_debug!(ReserveMeetingSetting);
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]

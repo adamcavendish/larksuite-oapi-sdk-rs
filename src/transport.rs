@@ -1351,11 +1351,23 @@ fn is_sensitive_json_key(key: &str) -> bool {
         .collect();
     matches!(
         normalized.as_str(),
-        "appsecret"
+        "secret"
+            | "appsecret"
+            | "clientsecret"
+            | "password"
+            | "enterpriseemailpassword"
+            | "verificationtoken"
+            | "encryptionkey"
+            | "encryptkey"
             | "appticket"
             | "clientassertion"
+            | "devicecode"
+            | "usercode"
+            | "verificationuricomplete"
+            | "codeverifier"
             | "accesstoken"
             | "refreshtoken"
+            | "useraccesstoken"
             | "appaccesstoken"
             | "tenantaccesstoken"
     )
@@ -1634,6 +1646,22 @@ mod tests {
             },
             "items": [
                 { "tenant_access_token": "tenant-value" },
+                {
+                    "secret": "private-secret",
+                    "clientSecret": "private-client",
+                    "password": { "value": "private-password" },
+                    "enterprise_email_password": "private-email",
+                    "encryption": {
+                        "encryption_key": "private-key",
+                        "encryptKey": "private-key",
+                        "verificationToken": "private-token"
+                    },
+                    "device_code": "private-device",
+                    "user_code": "private-user",
+                    "verification_uri_complete": "https://example.invalid/?code=private-code",
+                    "code-verifier": "private-verifier",
+                    "user_access_token": "private-access"
+                },
                 { "name": "visible" }
             ]
         });
@@ -1645,6 +1673,7 @@ mod tests {
         assert!(!rendered.contains("access-value"));
         assert!(!rendered.contains("refresh-value"));
         assert!(!rendered.contains("tenant-value"));
+        assert!(!rendered.contains("private-"));
         assert!(rendered.contains("kept"));
         assert!(rendered.contains("visible"));
         assert_eq!(redacted["app_secret"], "<redacted>");

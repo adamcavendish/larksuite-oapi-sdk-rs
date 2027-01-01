@@ -22,12 +22,14 @@ use crate::transport;
 
 /// An issued access token together with the protocol metadata needed to send
 /// subsequent requests safely.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct IssuedToken {
     pub access_token: String,
     pub token_type: String,
     pub dpop_binding: Option<crate::dpop::DPoPBinding>,
 }
+
+redacted_debug!(IssuedToken);
 
 impl IssuedToken {
     pub fn bearer(access_token: impl Into<String>) -> Self {
@@ -42,7 +44,7 @@ impl IssuedToken {
 // ── ClientAssertionProvider (JWT bearer token) ──
 
 /// Optional proxy routing info for the token request.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct TargetInfo {
     /// Proxy service address (e.g. `https://proxy.example.com`).
     pub target_service: String,
@@ -50,14 +52,18 @@ pub struct TargetInfo {
     pub target_prefix: String,
 }
 
+redacted_debug!(TargetInfo);
+
 /// A signed JWT assertion token, optionally paired with proxy routing info.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Token {
     /// The signed JWT assertion string.
     pub value: String,
     /// Optional proxy routing target.
     pub target_info: Option<TargetInfo>,
 }
+
+redacted_debug!(Token);
 
 /// Produces a signed JWT client assertion.
 ///
@@ -86,15 +92,7 @@ pub struct ClientAssertionTenantToken {
     pub dpop_binding: Option<crate::dpop::DPoPBinding>,
 }
 
-impl Debug for ClientAssertionTenantToken {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ClientAssertionTenantToken")
-            .field("access_token", &"[redacted]")
-            .field("status_message", &self.status_message)
-            .field("token_type", &self.token_type)
-            .finish()
-    }
-}
+redacted_debug!(ClientAssertionTenantToken);
 
 impl std::fmt::Debug for TokenManager {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -871,38 +869,48 @@ pub(crate) fn extract_aud_from_url(url: &str) -> Result<String, LarkError> {
 
 // ── Public token endpoint types (matching Go SDK) ──
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct SelfBuiltAppTokenReq {
     pub app_id: String,
     pub app_secret: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+redacted_debug!(SelfBuiltAppTokenReq);
+
+#[derive(Clone, Serialize, Deserialize)]
 pub struct MarketplaceAppTokenReq {
     pub app_id: String,
     pub app_secret: String,
     pub app_ticket: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+redacted_debug!(MarketplaceAppTokenReq);
+
+#[derive(Clone, Serialize, Deserialize)]
 pub struct SelfBuiltTenantTokenReq {
     pub app_id: String,
     pub app_secret: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+redacted_debug!(SelfBuiltTenantTokenReq);
+
+#[derive(Clone, Serialize, Deserialize)]
 pub struct MarketplaceTenantTokenReq {
     pub app_access_token: String,
     pub tenant_key: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+redacted_debug!(MarketplaceTenantTokenReq);
+
+#[derive(Clone, Serialize, Deserialize)]
 pub struct ResendAppTicketRequest {
     pub app_id: String,
     pub app_secret: String,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+redacted_debug!(ResendAppTicketRequest);
+
+#[derive(Clone, Default, Deserialize)]
 #[non_exhaustive]
 pub struct AppTokenResponse {
     #[serde(default)]
@@ -915,13 +923,15 @@ pub struct AppTokenResponse {
     pub app_access_token: String,
 }
 
+redacted_debug!(AppTokenResponse, code);
+
 impl AppTokenResponse {
     pub fn success(&self) -> bool {
         self.code == 0
     }
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 #[non_exhaustive]
 pub struct TenantTokenResponse {
     #[serde(default)]
@@ -934,13 +944,15 @@ pub struct TenantTokenResponse {
     pub tenant_access_token: String,
 }
 
+redacted_debug!(TenantTokenResponse, code);
+
 impl TenantTokenResponse {
     pub fn success(&self) -> bool {
         self.code == 0
     }
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 #[non_exhaustive]
 pub struct ResendAppTicketResponse {
     #[serde(default)]
@@ -948,6 +960,8 @@ pub struct ResendAppTicketResponse {
     #[serde(default)]
     pub msg: String,
 }
+
+redacted_debug!(ResendAppTicketResponse, code);
 
 impl ResendAppTicketResponse {
     pub fn success(&self) -> bool {

@@ -319,7 +319,7 @@ pub struct DirectoryEmployeeInput {
     pub virtual_org_infos: Option<Vec<UpsertUserVirtualOrgInfo>>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct CreateEmployeeOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -337,6 +337,8 @@ pub struct CreateEmployeeOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub need_send_notification: Option<SendNotification>,
 }
+
+redacted_debug!(CreateEmployeeOptions);
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]

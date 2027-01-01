@@ -11,12 +11,14 @@ use crate::error::{JsonError, LarkError, OAuthRejection, ResponseFieldFailure};
 use crate::transport::SensitiveResource;
 
 /// Raw HTTP response from the Lark API.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ApiResp {
     pub status_code: u16,
     pub header: HeaderMap,
     pub raw_body: Vec<u8>,
 }
+
+redacted_debug!(ApiResp, status_code);
 
 pub(crate) fn diagnostic_header_id(headers: &HeaderMap) -> Option<&str> {
     [
@@ -435,7 +437,7 @@ pub struct CodeErrorHelp {
     pub description: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(bound(deserialize = "T: serde::de::DeserializeOwned"))]
 #[non_exhaustive]
 pub struct RawResponse<T> {
@@ -443,4 +445,12 @@ pub struct RawResponse<T> {
     pub code_error: CodeError,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data: Option<T>,
+}
+
+impl<T> std::fmt::Debug for RawResponse<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RawResponse")
+            .field("code", &self.code_error.code)
+            .finish_non_exhaustive()
+    }
 }

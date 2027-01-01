@@ -77,12 +77,15 @@ macro_rules! card_locale_struct {
     };
 }
 
-// Omit all fields, including raw response bytes and headers on envelopes.
+// Omit all fields by default. Only opt in to numeric status codes or an
+// already redacted envelope. Never print raw bytes, headers or server text.
 macro_rules! redacted_debug {
-    ($name:ident) => {
+    ($name:ident $(, $safe:ident)*) => {
         impl std::fmt::Debug for $name {
             fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.debug_struct(stringify!($name)).finish_non_exhaustive()
+                f.debug_struct(stringify!($name))
+                    $(.field(stringify!($safe), &self.$safe))*
+                    .finish_non_exhaustive()
             }
         }
     };

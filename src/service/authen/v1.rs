@@ -16,7 +16,7 @@ pub use accounts_oauth::{BearerTokenResp, DPoPDeviceTokenResp, DPoPRefreshResp};
 
 // ── Domain types ──
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct UserAccessTokenInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -59,7 +59,9 @@ pub struct UserAccessTokenInfo {
     pub sid: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+redacted_debug!(UserAccessTokenInfo);
+
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct TokenInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -75,6 +77,8 @@ pub struct TokenInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
 }
+
+redacted_debug!(TokenInfo);
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -111,7 +115,7 @@ pub struct UserInfo {
 
 // ── Request body types ──
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Clone, Default, Serialize)]
 pub struct CreateAccessTokenReqBody {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub grant_type: Option<String>,
@@ -119,7 +123,9 @@ pub struct CreateAccessTokenReqBody {
     pub code: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
+redacted_debug!(CreateAccessTokenReqBody);
+
+#[derive(Clone, Default, Serialize)]
 pub struct CreateOidcAccessTokenReqBody {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub grant_type: Option<String>,
@@ -127,7 +133,9 @@ pub struct CreateOidcAccessTokenReqBody {
     pub code: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
+redacted_debug!(CreateOidcAccessTokenReqBody);
+
+#[derive(Clone, Default, Serialize)]
 pub struct CreateOidcRefreshAccessTokenReqBody {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub grant_type: Option<String>,
@@ -135,13 +143,17 @@ pub struct CreateOidcRefreshAccessTokenReqBody {
     pub refresh_token: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
+redacted_debug!(CreateOidcRefreshAccessTokenReqBody);
+
+#[derive(Clone, Default, Serialize)]
 pub struct CreateRefreshAccessTokenReqBody {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub grant_type: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub refresh_token: Option<String>,
 }
+
+redacted_debug!(CreateRefreshAccessTokenReqBody);
 
 // ── Response wrappers ──
 
@@ -349,7 +361,7 @@ impl<'a> RefreshAccessTokenResource<'a> {
 // Bearer and DPoP methods use the Accounts v3 token endpoint.
 
 /// Successful OAuth token response data.
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 #[non_exhaustive]
 pub struct AccessTokenRespData {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -366,8 +378,10 @@ pub struct AccessTokenRespData {
     pub scope: Option<String>,
 }
 
+redacted_debug!(AccessTokenRespData);
+
 /// Device authorization details returned by Feishu or Lark.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct DeviceAuthorization {
     pub device_code: String,
     pub user_code: String,
@@ -376,6 +390,8 @@ pub struct DeviceAuthorization {
     pub expires_in: u64,
     pub interval: u64,
 }
+
+redacted_debug!(DeviceAuthorization);
 
 /// OAuth token response wrapping the raw HTTP response and parsed data.
 #[non_exhaustive]
