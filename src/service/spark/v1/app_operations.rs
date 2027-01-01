@@ -527,8 +527,9 @@ redacted_debug!(SparkUploadFile);
 impl SparkUploadFile {
     fn into_fields(self) -> Result<Vec<crate::req::FormDataField>, LarkError> {
         if self.filename.trim().is_empty() || self.bytes.is_empty() {
-            return Err(LarkError::IllegalParam(
-                "file name and bytes are required".into(),
+            return Err(LarkError::missing(
+                "file",
+                "file name and bytes are required",
             ));
         }
         Ok(crate::req::FormDataBuilder::new()
@@ -551,16 +552,18 @@ redacted_debug!(UploadAppStorageReqBody);
 impl UploadAppStorageReqBody {
     fn into_fields(self) -> Result<Vec<crate::req::FormDataField>, LarkError> {
         if self.file.bytes.len() > 20 * 1024 * 1024 {
-            return Err(LarkError::IllegalParam(
-                "use a chunked upload for files over 20 MiB".into(),
+            return Err(LarkError::out_of_range(
+                "file",
+                "use a chunked upload for files over 20 MiB",
             ));
         }
         let mut form =
             crate::req::FormDataBuilder::new().field("file_name", self.file.filename.clone());
         if let Some(digest) = self.check_sum {
             if !hex_digest(&digest, 64) {
-                return Err(LarkError::IllegalParam(
-                    "check_sum must be a hexadecimal SHA-256 digest".into(),
+                return Err(LarkError::invalid(
+                    "check_sum",
+                    "check_sum must be a hexadecimal SHA-256 digest",
                 ));
             }
             form = form.field("check_sum", digest);
@@ -588,8 +591,9 @@ impl UploadPartAppStorageReqBody {
             || self.chunk_index == 0
             || !hex_digest(&self.chunk_check_sum, 32)
         {
-            return Err(LarkError::IllegalParam(
-                "invalid upload ID, chunk index or chunk digest".into(),
+            return Err(LarkError::invalid(
+                "chunk",
+                "invalid upload ID, chunk index or chunk digest",
             ));
         }
         let mut fields = crate::req::FormDataBuilder::new()
@@ -863,8 +867,9 @@ impl AppResource<'_> {
                 .as_deref()
                 .is_some_and(|description| description.chars().count() > 200)
         {
-            return Err(LarkError::IllegalParam(
-                "app name or description exceeds 64 or 200 characters respectively".into(),
+            return Err(LarkError::out_of_range(
+                "app",
+                "app name or description exceeds 64 or 200 characters respectively",
             ));
         }
         RestRequest::new(
@@ -1098,9 +1103,12 @@ fn validate_records(records: Option<&str>) -> Result<(), LarkError> {
         serde_json::from_str::<Vec<std::collections::BTreeMap<String, serde::de::IgnoredAny>>>(
             records.unwrap_or_default(),
         )
-        .map_err(|_| LarkError::IllegalParam("records must be a JSON array of objects".into()))?;
+        .map_err(|_| LarkError::invalid("records", "records must be a JSON array of objects"))?;
     if rows.len() > 500 {
-        return Err(LarkError::IllegalParam("records exceeds 500 rows".into()));
+        return Err(LarkError::out_of_range(
+            "records",
+            "records exceeds 500 rows",
+        ));
     }
     Ok(())
 }
@@ -1154,8 +1162,9 @@ impl AppTableResource<'_> {
         validate_path_id("table_name", table_name)?;
         validate_user_json(self.config, option)?;
         if query.filter.as_deref().is_none_or(|s| s.trim().is_empty()) {
-            return Err(LarkError::IllegalParam(
-                "a record deletion filter is required".into(),
+            return Err(LarkError::missing(
+                "filter",
+                "a record deletion filter is required",
             ));
         }
         RestRequest::new(
@@ -1190,8 +1199,9 @@ impl AppTableResource<'_> {
             .page_size
             .is_some_and(|size| !(1..=500).contains(&size))
         {
-            return Err(LarkError::IllegalParam(
-                "page_size must be between 1 and 500".into(),
+            return Err(LarkError::out_of_range(
+                "page_size",
+                "page_size must be between 1 and 500",
             ));
         }
         RestRequest::new(
@@ -1306,8 +1316,9 @@ impl AppViewResource<'_> {
             .page_size
             .is_some_and(|size| !(1..=500).contains(&size))
         {
-            return Err(LarkError::IllegalParam(
-                "page_size must be between 1 and 500".into(),
+            return Err(LarkError::out_of_range(
+                "page_size",
+                "page_size must be between 1 and 500",
             ));
         }
         RestRequest::new(
@@ -1345,7 +1356,7 @@ impl DirectoryUserResource<'_> {
     ) -> Result<TypedIdConvertDirectoryUserResp, LarkError> {
         validate_user_or_tenant_json(self.config, option)?;
         if body.ids.as_ref().is_some_and(|ids| ids.len() > 100) {
-            return Err(LarkError::IllegalParam("ids exceeds 100 entries".into()));
+            return Err(LarkError::out_of_range("ids", "ids exceeds 100 entries"));
         }
         RestRequest::new(
             self.config,

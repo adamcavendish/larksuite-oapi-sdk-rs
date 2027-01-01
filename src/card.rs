@@ -15,7 +15,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::LarkError;
+use crate::{JsonError, JsonValue, LarkError};
 
 pub mod cardkit;
 mod diagnostic;
@@ -24,6 +24,15 @@ pub mod v1;
 pub mod v2;
 
 pub use diagnostic::{CardValidationError, ValidationDiagnostic};
+
+fn serialize_field(field: &'static str, value: impl Serialize) -> Result<JsonValue, LarkError> {
+    serde_json::to_value(value)
+        .map(JsonValue::from)
+        .map_err(|error| LarkError::CardSerialization {
+            field,
+            source: JsonError::encode(error).redacted(),
+        })
+}
 
 mod sealed {
     pub trait Sealed {}
@@ -37,12 +46,12 @@ pub trait SendReadyCard: sealed::Sealed + Serialize {
     /// Encode the IM `content` string. The platform also counts expanded
     /// template data and styling, which cannot be measured locally.
     fn encoded_content(&self) -> Result<String, LarkError> {
-        let content = serde_json::to_string(self)?;
+        let content = serde_json::to_string(self).map_err(LarkError::json_encode)?;
         if content.len() > 30 * 1024 {
-            return Err(LarkError::InvalidParameter {
-                field: "content",
-                requirement: "encoded interactive content must be at most 30 KiB",
-            });
+            return Err(LarkError::out_of_range(
+                "content",
+                "encoded interactive content must be at most 30 KiB",
+            ));
         }
         Ok(content)
     }
@@ -79,10 +88,10 @@ impl PatchableCard for v1::CardDocument {
             .and_then(|config| config.update_multi)
             != Some(true)
         {
-            return Err(LarkError::InvalidParameter {
-                field: "config.update_multi",
-                requirement: "a shared replacement card is required",
-            });
+            return Err(LarkError::invalid(
+                "config.update_multi",
+                "a shared replacement card is required",
+            ));
         }
         self.encoded_content()
     }

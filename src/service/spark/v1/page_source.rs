@@ -14,7 +14,7 @@ const PAGE_SOURCE_ERROR_LIMIT: usize = 4096;
 fn required_meta_token(value: &str) -> Result<&str, LarkError> {
     let value = value.trim();
     if value.is_empty() {
-        return Err(LarkError::IllegalParam("meta_token is required".into()));
+        return Err(LarkError::missing_parameter("meta_token"));
     }
     if value
         .chars()
@@ -23,8 +23,9 @@ fn required_meta_token(value: &str) -> Result<&str, LarkError> {
             .chars()
             .any(|character| matches!(character, '/' | '\\' | ':' | '?' | '#'))
     {
-        return Err(LarkError::IllegalParam(
-            "meta_token must be a bare share token".into(),
+        return Err(LarkError::invalid(
+            "meta_token",
+            "meta_token must be a bare share token",
         ));
     }
     Ok(value)
@@ -34,9 +35,7 @@ fn validate_source_path(path: &str, required: bool) -> Result<&str, LarkError> {
     let drive_path =
         path.len() >= 2 && path.as_bytes()[1] == b':' && path.as_bytes()[0].is_ascii_alphabetic();
     if required && (path.trim().is_empty() || matches!(path, "." | "./")) {
-        return Err(LarkError::IllegalParam(
-            "path must name a source file".into(),
-        ));
+        return Err(LarkError::invalid("path", "path must name a source file"));
     }
     if path.starts_with('/')
         || drive_path
@@ -44,8 +43,9 @@ fn validate_source_path(path: &str, required: bool) -> Result<&str, LarkError> {
         || path.split('/').any(|segment| segment == "..")
         || path.chars().any(char::is_control)
     {
-        return Err(LarkError::IllegalParam(
-            "path must be a relative project path".into(),
+        return Err(LarkError::invalid(
+            "path",
+            "path must be a relative project path",
         ));
     }
     Ok(path)
@@ -91,8 +91,9 @@ impl<'a> PageSourceListQuery<'a> {
             .page_size
             .is_some_and(|size| !(1..=100).contains(&size))
         {
-            return Err(LarkError::IllegalParam(
-                "page_size must be between 1 and 100".into(),
+            return Err(LarkError::out_of_range(
+                "page_size",
+                "page_size must be between 1 and 100",
             ));
         }
         let path = self

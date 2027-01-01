@@ -122,16 +122,18 @@ impl TranscriptResource<'_> {
         let from_speaker_id = from_speaker_id.trim();
         let to_user_id = to_user_id.trim();
         if from_speaker_id.is_empty() {
-            return Err(LarkError::IllegalParam(
-                "from_speaker_id must not be blank".into(),
+            return Err(LarkError::missing(
+                "from_speaker_id",
+                "from_speaker_id must not be blank",
             ));
         }
         if !to_user_id.starts_with("ou_")
             || to_user_id.len() == 3
             || to_user_id.chars().any(is_unsafe_token_char)
         {
-            return Err(LarkError::IllegalParam(
-                "to_user_id must be an open ID".into(),
+            return Err(LarkError::invalid(
+                "to_user_id",
+                "to_user_id must be an open ID",
             ));
         }
 
@@ -173,16 +175,18 @@ impl TranscriptResource<'_> {
         validate_user_json(self.config, option)?;
         validate_minute_token(minute_token)?;
         if replacements.is_empty() {
-            return Err(LarkError::IllegalParam(
-                "replace_words must not be empty".into(),
+            return Err(LarkError::missing(
+                "replace_words",
+                "replace_words must not be empty",
             ));
         }
         let mut sources = HashSet::with_capacity(replacements.len());
         for (index, word) in replacements.iter().enumerate() {
             if word.source_word.is_empty() || !sources.insert(word.source_word) {
-                return Err(LarkError::IllegalParam(format!(
-                    "replace_words[{index}].source_word must be nonblank and unique"
-                )));
+                return Err(LarkError::invalid(
+                    "replace_words",
+                    format!("replace_words[{index}].source_word must be nonblank and unique"),
+                ));
             }
         }
 

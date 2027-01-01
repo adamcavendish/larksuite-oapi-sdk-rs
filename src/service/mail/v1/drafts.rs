@@ -166,8 +166,9 @@ impl DraftBody {
     fn from_eml(eml: &[u8]) -> Result<Self, LarkError> {
         // The limit applies before Base64URL encoding.
         if eml.is_empty() || eml.len() > 75 * 1024 * 1024 / 2 {
-            return Err(LarkError::IllegalParam(
-                "expected a nonempty EML up to 37.5 MiB".into(),
+            return Err(LarkError::out_of_range(
+                "eml",
+                "expected a nonempty EML up to 37.5 MiB",
             ));
         }
         Ok(Self {
@@ -215,8 +216,9 @@ impl<'a> UserMailboxDraftResource<'a> {
             .is_some_and(|size| !(1..=100).contains(&size))
             || page.page_token.is_some_and(str::is_empty)
         {
-            return Err(LarkError::IllegalParam(
-                "invalid draft page size or token".into(),
+            return Err(LarkError::invalid(
+                "pagination",
+                "invalid draft page size or token",
             ));
         }
         self.request(
@@ -355,8 +357,9 @@ impl<'a> UserMailboxDraftResource<'a> {
         let mut request = request.path_param("draft_id", draft_id);
         if let MailDraftSendTime::At(seconds) = when {
             if seconds < time::OffsetDateTime::now_utc().unix_timestamp() + 300 {
-                return Err(LarkError::IllegalParam(
-                    "schedule at least five minutes ahead".into(),
+                return Err(LarkError::out_of_range(
+                    "schedule",
+                    "schedule at least five minutes ahead",
                 ));
             }
             request = request.json_body(&serde_json::json!({"send_time": seconds.to_string()}))?;

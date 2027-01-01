@@ -17,7 +17,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_webhook_credentials_provider(Arc::new(move || {
             read.read()
                 .map(|snapshot| snapshot.clone())
-                .map_err(|_| WebhookCredentialsError)
+                .map_err(|_| WebhookCredentialsError::default())
         }))
         .on_p2_im_message_receive_v1(|event: P2MessageReceiveV1| async move {
             println!(
@@ -64,7 +64,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("response status: {}", resp.status_code);
 
     // Rotate both credentials together; in-flight requests retain their snapshot.
-    *current.write().map_err(|_| WebhookCredentialsError)? = WebhookCredentials {
+    *current
+        .write()
+        .map_err(|_| WebhookCredentialsError::default())? = WebhookCredentials {
         verification_token: "next_verification_token".into(),
         encrypt_key: "next_encrypt_key".into(),
     };

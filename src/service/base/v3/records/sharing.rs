@@ -71,8 +71,9 @@ impl<'a> AttachmentCell<'a> {
             || suffix.is_empty()
             || suffix.contains(char::is_whitespace)
         {
-            return Err(LarkError::IllegalParam(
-                "expected a record ID and an attachment field ID".into(),
+            return Err(LarkError::missing(
+                "attachment",
+                "expected a record ID and an attachment field ID",
             ));
         }
         Ok(CellChange {
@@ -85,7 +86,7 @@ impl<'a> AttachmentCell<'a> {
 }
 
 fn validate_ids<'a>(
-    name: &str,
+    name: &'static str,
     ids: impl ExactSizeIterator<Item = &'a str>,
     max: usize,
 ) -> Result<(), LarkError> {
@@ -93,9 +94,10 @@ fn validate_ids<'a>(
     let mut seen = HashSet::with_capacity(ids.len());
     for id in ids {
         if id.trim().is_empty() || id.trim() != id || !seen.insert(id) {
-            return Err(LarkError::IllegalParam(format!(
-                "expected distinct, nonblank {name} without surrounding whitespace"
-            )));
+            return Err(LarkError::invalid(
+                name,
+                format!("expected distinct, nonblank {name} without surrounding whitespace"),
+            ));
         }
     }
     Ok(())
@@ -188,8 +190,9 @@ impl RecordResource<'_> {
             .iter()
             .any(|f| f.image_width == Some(0) || f.image_height == Some(0))
         {
-            return Err(LarkError::IllegalParam(
-                "expected positive image dimensions".into(),
+            return Err(LarkError::out_of_range(
+                "image_dimensions",
+                "expected positive image dimensions",
             ));
         }
         let body = cell.body(files)?;
@@ -291,8 +294,9 @@ impl_resp!(SubmitSharedFormResp, FormSubmission);
 
 fn validate_share_token(token: &str) -> Result<(), LarkError> {
     if token.trim().is_empty() {
-        return Err(LarkError::IllegalParam(
-            "a form share token is required".into(),
+        return Err(LarkError::missing(
+            "share_token",
+            "a form share token is required",
         ));
     }
     Ok(())

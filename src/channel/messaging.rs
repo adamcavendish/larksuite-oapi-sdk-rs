@@ -85,7 +85,7 @@ impl<'a> ChannelMessaging<'a> {
                     chunk_ids.push(result.message_id);
                 }
                 let message_id = chunk_ids.first().cloned().ok_or_else(|| {
-                    LarkError::IllegalParam("channel send produced no chunks".into())
+                    LarkError::missing("content", "channel send produced no chunks")
                 })?;
                 Ok(SendResult {
                     message_id,
@@ -141,7 +141,10 @@ impl<'a> ChannelMessaging<'a> {
             return Err(LarkError::Api(Box::new(code_error)));
         }
         Err(last_error.unwrap_or_else(|| {
-            LarkError::IllegalParam("send_text_with_fallback requires at least one target".into())
+            LarkError::missing(
+                "targets",
+                "send_text_with_fallback requires at least one target",
+            )
         }))
     }
 
@@ -321,7 +324,7 @@ impl<'a> ChannelMessaging<'a> {
                     chunk_ids.push(result.message_id);
                 }
                 let message_id = chunk_ids.first().cloned().ok_or_else(|| {
-                    LarkError::IllegalParam("channel reply produced no chunks".into())
+                    LarkError::missing("content", "channel reply produced no chunks")
                 })?;
                 Ok(SendResult {
                     message_id,
@@ -348,17 +351,16 @@ impl<'a> ChannelMessaging<'a> {
             && input.image_key.as_deref().is_none_or(str::is_empty)
         {
             let path = input.image_path.as_deref().unwrap();
-            let data = std::fs::read(path).map_err(|e| {
-                LarkError::IllegalParam(format!("failed to read image_path {path}: {e}"))
-            })?;
+            let data = std::fs::read(path)?;
             let resp = self.upload_image("message", data, option).await?;
             if !resp.success() {
                 return Err(LarkError::Api(Box::new(resp.code_error)));
             }
-            input.image_key =
-                Some(resp.data.and_then(|data| data.image_key).ok_or_else(|| {
-                    LarkError::IllegalParam("image upload returned no key".into())
-                })?);
+            input.image_key = Some(
+                resp.data
+                    .and_then(|data| data.image_key)
+                    .ok_or_else(|| resp.api_resp.missing_field("data.image_key"))?,
+            );
         }
 
         if input
@@ -368,9 +370,7 @@ impl<'a> ChannelMessaging<'a> {
             && input.file_key.as_deref().is_none_or(str::is_empty)
         {
             let path = input.file_path.as_deref().unwrap();
-            let data = std::fs::read(path).map_err(|e| {
-                LarkError::IllegalParam(format!("failed to read file_path {path}: {e}"))
-            })?;
+            let data = std::fs::read(path)?;
             let file_name = file_name_from_path(path);
             let resp = self
                 .upload_file("stream", &file_name, None, data, option)
@@ -378,10 +378,11 @@ impl<'a> ChannelMessaging<'a> {
             if !resp.success() {
                 return Err(LarkError::Api(Box::new(resp.code_error)));
             }
-            input.file_key =
-                Some(resp.data.and_then(|data| data.file_key).ok_or_else(|| {
-                    LarkError::IllegalParam("file upload returned no key".into())
-                })?);
+            input.file_key = Some(
+                resp.data
+                    .and_then(|data| data.file_key)
+                    .ok_or_else(|| resp.api_resp.missing_field("data.file_key"))?,
+            );
         }
 
         if let Some(media) = input.media.as_ref().filter(|_| {
@@ -408,18 +409,17 @@ impl<'a> ChannelMessaging<'a> {
     ) -> Result<UploadResult, LarkError> {
         let kind = input
             .kind
-            .ok_or_else(|| LarkError::IllegalParam("media kind is required".into()))?;
+            .ok_or_else(|| LarkError::missing("kind", "media kind is required"))?;
         let data = if let Some(bytes) = &input.source_bytes {
             bytes.clone()
         } else if let Some(path) = input.source_path.as_deref().filter(|path| !path.is_empty()) {
-            std::fs::read(path).map_err(|e| {
-                LarkError::IllegalParam(format!("failed to read media source_path {path}: {e}"))
-            })?
+            std::fs::read(path)?
         } else if let Some(url) = input.source_url.as_deref().filter(|url| !url.is_empty()) {
             fetch_source_url(url).await?
         } else {
-            return Err(LarkError::IllegalParam(
-                "media source_bytes, source_path, or source_url is required".into(),
+            return Err(LarkError::missing(
+                "source",
+                "media source_bytes, source_path, or source_url is required",
             ));
         };
 
@@ -430,9 +430,10 @@ impl<'a> ChannelMessaging<'a> {
             }
             return Ok(UploadResult {
                 kind: Some(kind),
-                file_key: resp.data.and_then(|data| data.image_key).ok_or_else(|| {
-                    LarkError::IllegalParam("image upload returned no key".into())
-                })?,
+                file_key: resp
+                    .data
+                    .and_then(|data| data.image_key)
+                    .ok_or_else(|| resp.api_resp.missing_field("data.image_key"))?,
                 duration_ms: None,
             });
         }
@@ -472,7 +473,7 @@ impl<'a> ChannelMessaging<'a> {
             file_key: resp
                 .data
                 .and_then(|data| data.file_key)
-                .ok_or_else(|| LarkError::IllegalParam("media upload returned no key".into()))?,
+                .ok_or_else(|| resp.api_resp.missing_field("data.file_key"))?,
             duration_ms: duration,
         })
     }
@@ -649,23 +650,26 @@ fn resolve_target(input: &SendInput) -> Result<(String, String), LarkError> {
             user_id.to_string(),
         ));
     }
-    Err(LarkError::IllegalParam(
-        "ReceiveID, ChatID, or UserID must be provided".into(),
+    Err(LarkError::missing(
+        "receive_id",
+        "ReceiveID, ChatID, or UserID must be provided",
     ))
 }
 
 fn validate_strict_reply_input(message_id: &str, input: &SendInput) -> Result<(), LarkError> {
     if message_id.is_empty() {
-        return Err(LarkError::IllegalParam("message_id is required".into()));
+        return Err(LarkError::missing_parameter("message_id"));
     }
     if input.receive_id.is_some() || input.chat_id.is_some() || input.user_id.is_some() {
-        return Err(LarkError::IllegalParam(
-            "strict channel replies must not set receive_id, chat_id, or user_id".into(),
+        return Err(LarkError::conflict(
+            "receive_id",
+            "strict channel replies must not set receive_id, chat_id, or user_id",
         ));
     }
     if input.reply_message_id.is_some() {
-        return Err(LarkError::IllegalParam(
-            "strict channel replies use the message_id argument instead of reply_message_id".into(),
+        return Err(LarkError::conflict(
+            "reply_message_id",
+            "strict channel replies use the message_id argument instead of reply_message_id",
         ));
     }
     Ok(())
@@ -676,13 +680,12 @@ fn validate_uuid(uuid: Option<&str>) -> Result<(), LarkError> {
         return Ok(());
     };
     if uuid.is_empty() {
-        return Err(LarkError::IllegalParam(
-            "channel uuid must not be empty".into(),
-        ));
+        return Err(LarkError::missing("uuid", "channel uuid must not be empty"));
     }
     if uuid.chars().count() > 50 {
-        return Err(LarkError::IllegalParam(
-            "channel uuid must be at most 50 characters".into(),
+        return Err(LarkError::out_of_range(
+            "uuid",
+            "channel uuid must be at most 50 characters",
         ));
     }
     Ok(())
@@ -708,9 +711,10 @@ fn payload_uuid(
         format!("-{}", index + 1)
     };
     if uuid.chars().count() + suffix.chars().count() > 50 {
-        return Err(LarkError::IllegalParam(format!(
-            "channel uuid must leave room for the derived {suffix} suffix"
-        )));
+        return Err(LarkError::out_of_range(
+            "uuid",
+            format!("channel uuid must leave room for the derived {suffix} suffix"),
+        ));
     }
     Ok(Some(format!("{uuid}{suffix}")))
 }
@@ -799,8 +803,9 @@ fn build_payloads(input: &SendInput) -> Result<SendPayloads, LarkError> {
         }
         return Ok(SendPayloads::Chunks(chunks));
     }
-    Err(LarkError::IllegalParam(
-        "no valid channel message content provided".into(),
+    Err(LarkError::missing(
+        "content",
+        "no valid channel message content provided",
     ))
 }
 
@@ -814,7 +819,7 @@ fn single(msg_type: &str, content: &str) -> SendPayloads {
 fn single_json(msg_type: &str, content: crate::JsonValue) -> Result<SendPayloads, LarkError> {
     Ok(SendPayloads::Single {
         msg_type: msg_type.to_string(),
-        content: serde_json::to_string(&content)?,
+        content: serde_json::to_string(&content).map_err(LarkError::json_encode)?,
     })
 }
 
@@ -840,5 +845,4 @@ fn is_reply_target_gone(err: &LarkError) -> bool {
 
 fn is_format_error(err: &LarkError) -> bool {
     matches!(err, LarkError::Api(code) if code.code == 230001)
-        || err.to_string().to_ascii_lowercase().contains("format")
 }

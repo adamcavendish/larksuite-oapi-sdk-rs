@@ -5,7 +5,6 @@ use serde::{Deserialize, Serialize};
 use crate::constants::AccessTokenType;
 use crate::events::common::UserId;
 use crate::req::ApiReq;
-use crate::resp::CodeError;
 use crate::{LarkClient, LarkError, RequestOption};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,10 +105,8 @@ impl BotIdentityCache {
 
 #[derive(Debug, Deserialize)]
 struct BotInfoResp {
-    #[serde(default)]
-    code: i64,
-    #[serde(default)]
-    msg: String,
+    #[serde(default, rename = "code")]
+    _code: i64,
     #[serde(default)]
     bot: Option<BotInfo>,
 }
@@ -137,29 +134,14 @@ pub(super) async fn fetch_bot_identity(
     let mut api_req = ApiReq::new(http::Method::GET, "/open-apis/bot/v3/info");
     api_req.supported_access_token_types = vec![AccessTokenType::Tenant];
     let resp = client.raw_request(&api_req, option).await?;
+    if let Some(error) = resp.private_rejection("bot info request rejected") {
+        return Err(error.into());
+    }
     if resp.status_code != 200 {
-        return Err(LarkError::Api(Box::new(CodeError {
-            code: resp.status_code as i64,
-            msg: "bot/v3/info returned non-200 status".into(),
-            ..Default::default()
-        })));
+        return Err(resp.status_error());
     }
-    let parsed: BotInfoResp = serde_json::from_slice(&resp.raw_body)?;
-    if parsed.code != 0 {
-        return Err(LarkError::Api(Box::new(CodeError {
-            code: parsed.code,
-            msg: parsed.msg,
-            ..Default::default()
-        })));
-    }
-    let bot = parsed.bot.unwrap_or(BotInfo {
-        app_id: None,
-        open_id: None,
-        user_id: None,
-        union_id: None,
-        app_name: None,
-        activate_status: None,
-    });
+    let parsed: BotInfoResp = resp.decode_private()?;
+    let bot = parsed.bot.ok_or_else(|| resp.missing_field("bot"))?;
     Ok(BotIdentity {
         app_id: bot.app_id,
         open_id: bot.open_id,

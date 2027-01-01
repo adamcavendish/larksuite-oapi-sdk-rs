@@ -318,8 +318,9 @@ impl_resp!(CheckRoomAvailabilityResp, CheckRoomAvailabilityRespData);
 
 fn check_times(start: &str, end: &str) -> Result<(), LarkError> {
     if start.trim().is_empty() || end.trim().is_empty() {
-        return Err(LarkError::IllegalParam(
-            "start and end times are required".into(),
+        return Err(LarkError::missing(
+            "time_range",
+            "start and end times are required",
         ));
     }
     Ok(())
@@ -361,8 +362,9 @@ impl FreeBusyResource<'_> {
         if let (Some(min), Some(max)) = (request.min_capacity, request.max_capacity)
             && min > max
         {
-            return Err(LarkError::IllegalParam(
-                "min_capacity exceeds max_capacity".into(),
+            return Err(LarkError::conflict(
+                "min_capacity",
+                "min_capacity exceeds max_capacity",
             ));
         }
         RestRequest::new(
@@ -387,13 +389,15 @@ impl FreeBusyResource<'_> {
         validate_user_or_tenant_json(self.config, option)?;
         check_times(request.start_time, request.end_time)?;
         if request.calendar_id.trim().is_empty() || request.event_id.trim().is_empty() {
-            return Err(LarkError::IllegalParam(
-                "calendar_id and event_id are required".into(),
+            return Err(LarkError::missing(
+                "event_id",
+                "calendar_id and event_id are required",
             ));
         }
         if request.room_ids.is_empty() || request.room_ids.iter().any(|id| id.trim().is_empty()) {
-            return Err(LarkError::IllegalParam(
-                "room_ids must contain nonempty IDs".into(),
+            return Err(LarkError::invalid(
+                "room_ids",
+                "room_ids must contain nonempty IDs",
             ));
         }
         RestRequest::new(

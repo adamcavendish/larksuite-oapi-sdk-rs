@@ -4,7 +4,7 @@ use std::time::Duration;
 use http::{Method, StatusCode};
 use url::Url;
 
-use crate::LarkError;
+use crate::{ApiResp, LarkError, TransportError};
 
 const SOURCE_URL_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_SOURCE_BYTES: u64 = 64 * 1024 * 1024;
@@ -28,37 +28,36 @@ pub(super) async fn fetch_source_url_with_safety(
     let client = aioduct::TokioClient::builder()
         .max_redirects(0)
         .timeout(SOURCE_URL_TIMEOUT)
-        .build()
-        .map_err(|e| LarkError::IllegalParam(format!("create source url client failed: {e}")))?;
+        .build()?;
     let force_addr = resolve_source_addr(&client, &url, safety).await?;
     let mut request = client
         .request(Method::GET, url.as_str())
-        .map_err(|e| LarkError::IllegalParam(format!("invalid source_url: {e}")))?;
+        .map_err(|_| LarkError::invalid_parameter("source_url"))?;
     if let Some(addr) = force_addr {
         request = request.force_addr(addr);
     }
-    let resp = request
-        .send()
-        .await
-        .map_err(|e| LarkError::Http(e.into_error()))?;
+    let started = tokio::time::Instant::now();
+    let resp = request.send().await?;
 
     if resp.status() != StatusCode::OK {
-        return Err(LarkError::IllegalParam(format!(
-            "fetch source_url failed: status code {}",
-            resp.status().as_u16()
-        )));
+        return Err(crate::TransportError::status(resp.status().as_u16(), resp.headers()).into());
     }
 
-    if let Some(len) = resp.content_length()
-        && len > MAX_SOURCE_BYTES
+    let metadata = ApiResp {
+        status_code: resp.status().as_u16(),
+        header: resp.headers().clone(),
+        raw_body: Vec::new(),
+    };
+    if resp
+        .content_length()
+        .is_some_and(|len| len > MAX_SOURCE_BYTES)
     {
-        return Err(LarkError::IllegalParam(format!(
-            "source_url body exceeds {} bytes",
-            MAX_SOURCE_BYTES
-        )));
+        return Err(metadata.body_too_large());
     }
-
-    read_source_bytes_limited(resp).await
+    let remaining = SOURCE_URL_TIMEOUT.saturating_sub(started.elapsed());
+    tokio::time::timeout(remaining, read_source_bytes_limited(resp, &metadata))
+        .await
+        .map_err(|_| TransportError::body_timeout(metadata.status_code, &metadata.header))?
 }
 
 #[cfg(test)]
@@ -67,21 +66,20 @@ async fn validate_source_url(raw_url: &str, safety: UrlSafety) -> Result<Url, La
     let client = aioduct::TokioClient::builder()
         .max_redirects(0)
         .timeout(SOURCE_URL_TIMEOUT)
-        .build()
-        .map_err(|e| LarkError::IllegalParam(format!("create source url client failed: {e}")))?;
+        .build()?;
     resolve_source_addr(&client, &url, safety).await?;
     Ok(url)
 }
 
 fn parse_source_url(raw_url: &str) -> Result<Url, LarkError> {
-    let url = Url::parse(raw_url)
-        .map_err(|e| LarkError::IllegalParam(format!("invalid source_url: {e}")))?;
+    let url = Url::parse(raw_url).map_err(|_| LarkError::invalid_parameter("source_url"))?;
     match url.scheme() {
         "http" | "https" => {}
-        scheme => {
-            return Err(LarkError::IllegalParam(format!(
-                "source_url scheme {scheme} is not supported"
-            )));
+        _ => {
+            return Err(LarkError::unsupported(
+                "source_url",
+                "unsupported source_url scheme",
+            ));
         }
     }
 
@@ -101,35 +99,36 @@ async fn resolve_source_addr(
 
     let host = url
         .host_str()
-        .ok_or_else(|| LarkError::IllegalParam("source_url host is required".into()))?;
-    let port = url
-        .port_or_known_default()
-        .ok_or_else(|| LarkError::IllegalParam("source_url port could not be determined".into()))?;
-    let addrs = client
-        .resolve_all(host, port)
-        .await
-        .map_err(|e| LarkError::IllegalParam(format!("source_url dns lookup failed: {e}")))?;
+        .ok_or_else(|| LarkError::missing("source_url", "source_url host is required"))?;
+    let port = url.port_or_known_default().ok_or_else(|| {
+        LarkError::invalid("source_url", "source_url port could not be determined")
+    })?;
+    let addrs = client.resolve_all(host, port).await?;
     let mut chosen = None;
     for addr in addrs {
         reject_blocked_ip(addr.ip())?;
         chosen.get_or_insert(addr);
     }
     chosen.map(Some).ok_or_else(|| {
-        LarkError::IllegalParam("source_url dns lookup returned no addresses".into())
+        crate::TransportError::Connection {
+            reason: crate::ConnectionFailure::Dns,
+            io: None,
+        }
+        .into()
     })
 }
 
-async fn read_source_bytes_limited(resp: aioduct::Response) -> Result<Vec<u8>, LarkError> {
+async fn read_source_bytes_limited(
+    resp: aioduct::Response,
+    metadata: &ApiResp,
+) -> Result<Vec<u8>, LarkError> {
     let mut stream = resp.into_bytes_stream();
     let mut data = Vec::new();
     while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(LarkError::Http)?;
+        let chunk = chunk.map_err(|error| metadata.body_error(error))?;
         let next_len = data.len() as u64 + chunk.len() as u64;
         if next_len > MAX_SOURCE_BYTES {
-            return Err(LarkError::IllegalParam(format!(
-                "source_url body exceeds {} bytes",
-                MAX_SOURCE_BYTES
-            )));
+            return Err(metadata.body_too_large());
         }
         data.extend_from_slice(&chunk);
     }
@@ -138,9 +137,10 @@ async fn read_source_bytes_limited(resp: aioduct::Response) -> Result<Vec<u8>, L
 
 fn reject_blocked_ip(ip: IpAddr) -> Result<(), LarkError> {
     if is_blocked_ip(ip) {
-        return Err(LarkError::IllegalParam(format!(
-            "source_url resolves to blocked address {ip}"
-        )));
+        return Err(LarkError::invalid(
+            "source_url",
+            "source_url resolves to blocked address",
+        ));
     }
     Ok(())
 }
@@ -246,7 +246,14 @@ mod tests {
         .await
         .unwrap_err();
 
-        assert!(err.to_string().contains("exceeds"));
+        assert!(matches!(
+            err.transport(),
+            Some(crate::TransportError::Body {
+                reason: crate::BodyFailure::TooLarge,
+                status: Some(200),
+                ..
+            })
+        ));
     }
 
     #[tokio::test]
@@ -261,7 +268,7 @@ mod tests {
         .await
         .unwrap_err();
 
-        assert!(err.to_string().contains("status code 204"));
+        assert_eq!(err.status(), Some(204));
     }
 
     async fn source_server(

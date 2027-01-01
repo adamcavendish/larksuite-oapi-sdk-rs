@@ -181,11 +181,16 @@ async fn mail_event_writes_do_not_replay_on_failure() {
     let option = user();
     assert!(matches!(
         events.subscribe("me", &option).await,
-        Err(LarkError::ServerTimeout(_))
+        Err(LarkError::Transport(
+            larksuite_oapi_sdk_rs::TransportError::Status { status: 504, .. }
+        ))
     ));
-    assert!(
-        matches!(events.unsubscribe("me", &option).await, Err(LarkError::Http(aioduct::Error::Status(code))) if code == 307)
-    );
+    assert!(matches!(
+        events.unsubscribe("me", &option).await,
+        Err(LarkError::Transport(
+            larksuite_oapi_sdk_rs::TransportError::Status { status: 307, .. }
+        ))
+    ));
     assert!(
         matches!(events.subscribe("me", &option).await, Err(LarkError::Api(err)) if err.code == 99991663)
     );
@@ -1210,12 +1215,17 @@ async fn mail_send_never_replays_after_timeout_redirect_or_token_rejection() {
         body.dedupe_key = key.map(str::to_owned);
         assert!(matches!(
             messages.send("me", &body, &option).await,
-            Err(LarkError::ServerTimeout(_))
+            Err(LarkError::Transport(
+                larksuite_oapi_sdk_rs::TransportError::Status { status: 504, .. }
+            ))
         ));
     }
-    assert!(
-        matches!(messages.send("me", &body, &option).await, Err(LarkError::Http(aioduct::Error::Status(code))) if code == 307)
-    );
+    assert!(matches!(
+        messages.send("me", &body, &option).await,
+        Err(LarkError::Transport(
+            larksuite_oapi_sdk_rs::TransportError::Status { status: 307, .. }
+        ))
+    ));
     let err = messages.send("me", &body, &option).await.unwrap_err();
     assert!(!format!("{err:?} {err}").contains("private-"));
     assert!(matches!(err,LarkError::Api(e) if e.code == 99991663));
@@ -1341,7 +1351,7 @@ async fn mail_posts_do_not_replay_through_raw_or_compatibility_requests() {
             .request(endpoint, params, [] as [(&str, &str); 0], None, &option)
             .await
             .unwrap_err();
-        assert!(matches!(err, LarkError::ServerTimeout(_)));
+        assert!(matches!(err, LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status {status: 504, ..})));
     }
     assert_eq!(requests.lock().unwrap().len(), 4);
     for action in [
@@ -1362,7 +1372,10 @@ async fn mail_posts_do_not_replay_through_raw_or_compatibility_requests() {
             .raw_request_with_token(req, AccessTokenType::User, &option)
             .await
             .unwrap_err();
-        assert!(matches!(err, LarkError::ServerTimeout(_)));
+        assert!(matches!(
+            err,
+            LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status { status: 504, .. })
+        ));
     }
     assert_eq!(requests.lock().unwrap().len(), 12);
     for action in [
@@ -1380,7 +1393,10 @@ async fn mail_posts_do_not_replay_through_raw_or_compatibility_requests() {
             .raw_request_with_token(req, AccessTokenType::User, &option)
             .await
             .unwrap_err();
-        assert!(matches!(err, LarkError::ServerTimeout(_)));
+        assert!(matches!(
+            err,
+            LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status { status: 504, .. })
+        ));
     }
     assert_eq!(requests.lock().unwrap().len(), 27);
     server.abort();
@@ -1671,7 +1687,10 @@ async fn draft_validation_precedes_io_and_writes_stop_on_failure() {
         .send("me", "d", MailDraftSendTime::Now, &option)
         .await
         .unwrap_err();
-    assert!(matches!(err, LarkError::Http(aioduct::Error::Status(code)) if code == 307));
+    assert!(matches!(
+        err,
+        LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status { status: 307, .. })
+    ));
     let err = drafts
         .cancel_scheduled_send("me", "m", &option)
         .await
@@ -1680,15 +1699,21 @@ async fn draft_validation_precedes_io_and_writes_stop_on_failure() {
     assert!(matches!(err, LarkError::Api(e) if e.code == 99991663));
     assert!(matches!(
         drafts.create("me", b"body", &option).await,
-        Err(LarkError::ServerTimeout(_))
+        Err(LarkError::Transport(
+            larksuite_oapi_sdk_rs::TransportError::Status { status: 504, .. }
+        ))
     ));
     assert!(matches!(
         drafts.update("me", "d", b"body", &option).await,
-        Err(LarkError::ServerTimeout(_))
+        Err(LarkError::Transport(
+            larksuite_oapi_sdk_rs::TransportError::Status { status: 504, .. }
+        ))
     ));
     assert!(matches!(
         drafts.delete("me", "d", &option).await,
-        Err(LarkError::ServerTimeout(_))
+        Err(LarkError::Transport(
+            larksuite_oapi_sdk_rs::TransportError::Status { status: 504, .. }
+        ))
     ));
     assert_eq!(requests.lock().unwrap().len(), 5);
     server.abort();
@@ -1711,7 +1736,10 @@ async fn mail_raw_redirect_and_bridge_token_rejection_stop_after_one_post() {
         .raw_request_with_token(req, AccessTokenType::User, &option)
         .await
         .unwrap_err();
-    assert!(matches!(err, LarkError::Http(aioduct::Error::Status(code)) if code == 307));
+    assert!(matches!(
+        err,
+        LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status { status: 307, .. })
+    ));
     let err = client
         .go_compatibility()
         .request(
@@ -1888,10 +1916,15 @@ async fn recall_never_replays_after_timeout_redirect_or_managed_token_rejection(
     let sent = client.mail().user_mailbox_sent_message;
     assert!(matches!(
         sent.recall("me", "id", &user()).await,
-        Err(LarkError::ServerTimeout(_))
+        Err(LarkError::Transport(
+            larksuite_oapi_sdk_rs::TransportError::Status { status: 504, .. }
+        ))
     ));
     let err = sent.recall("me", "id", &user()).await.unwrap_err();
-    assert!(matches!(err, LarkError::Http(aioduct::Error::Status(code)) if code == 307));
+    assert!(matches!(
+        err,
+        LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status { status: 307, .. })
+    ));
     let err = sent
         .recall("a@example.com", "id", &RequestOption::default())
         .await
@@ -2010,7 +2043,10 @@ async fn mail_management_writes_do_not_replay_and_leave_neighboring_routes_alone
     let (addr, server, requests) = mock_server_with_requests(vec![http_response(504, "")]).await;
     let client = client(addr);
     for err in all_management_errors(&client, "me", &user()).await {
-        assert!(matches!(err, LarkError::ServerTimeout(_)));
+        assert!(matches!(
+            err,
+            LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status { status: 504, .. })
+        ));
     }
     assert_eq!(requests.lock().unwrap().len(), MANAGEMENT_CALLS);
     let neighbors = [
@@ -2039,7 +2075,10 @@ async fn mail_management_writes_do_not_replay_and_leave_neighboring_routes_alone
             .raw_request_with_token(req, AccessTokenType::User, &user())
             .await
             .unwrap_err();
-        assert!(matches!(err, LarkError::ServerTimeout(_)));
+        assert!(matches!(
+            err,
+            LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status { status: 504, .. })
+        ));
     }
     assert_eq!(requests.lock().unwrap().len(), expected);
     server.abort();
@@ -2355,7 +2394,10 @@ async fn mail_writes_stop_on_redirect_token_rejection_and_malformed_envelopes() 
     let (addr, server, requests) = mock_server_with_requests(replies).await;
     let client = client(addr);
     for err in all_management_errors(&client, "me", &user()).await {
-        assert!(matches!(err, LarkError::Http(aioduct::Error::Status(code)) if code == 307));
+        assert!(matches!(
+            err,
+            LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status { status: 307, .. })
+        ));
     }
     let option = RequestOption::default();
     for err in all_management_errors(&client, "a@example.com", &option).await {
@@ -2367,7 +2409,7 @@ async fn mail_writes_stop_on_redirect_token_rejection_and_malformed_envelopes() 
         assert_eq!(error.error.unwrap().log_id.as_deref(), Some("safe-id"));
     }
     for err in management_errors(&client, "me", &user()).await {
-        assert!(matches!(err, LarkError::Http(_)));
+        assert!(matches!(err, LarkError::Transport(_)));
         assert!(!format!("{err:?} {err}").contains("private-"));
     }
     let requests = requests.lock().unwrap();
@@ -2958,11 +3000,21 @@ async fn personal_mail_writes_are_single_attempt_for_typed_and_raw_requests() {
         for err in errors {
             assert!(!format!("{err:?}").contains("private-"));
             match status {
-                307 => assert!(
-                    matches!(err,LarkError::Http(aioduct::Error::Status(code)) if code == 307)
-                ),
+                307 => assert!(matches!(
+                    err,
+                    LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status {
+                        status: 307,
+                        ..
+                    })
+                )),
                 401 => assert!(matches!(err,LarkError::Api(e) if e.code == 99991663)),
-                _ => assert!(matches!(err, LarkError::ServerTimeout(_))),
+                _ => assert!(matches!(
+                    err,
+                    LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status {
+                        status: 504,
+                        ..
+                    })
+                )),
             }
         }
     }

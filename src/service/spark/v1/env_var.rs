@@ -241,8 +241,9 @@ fn write_key(key: &str) -> Result<&str, LarkError> {
         .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
         || !bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
     {
-        return Err(LarkError::IllegalParam(
-            "environment variable key must match [A-Za-z_][A-Za-z0-9_]*".into(),
+        return Err(LarkError::invalid(
+            "key",
+            "environment variable key must match [A-Za-z_][A-Za-z0-9_]*",
         ));
     }
     Ok(key)
@@ -264,8 +265,9 @@ impl EnvVarResource<'_> {
         let app_id = required_segment("app_id", app_id)?;
         let key = write_key(key)?;
         if !(1..=4096).contains(&value.len()) {
-            return Err(LarkError::IllegalParam(
-                "environment variable value must contain 1–4096 UTF-8 bytes".into(),
+            return Err(LarkError::out_of_range(
+                "value",
+                "environment variable value must contain 1–4096 UTF-8 bytes",
             ));
         }
         let response = RestRequest::new(
@@ -296,8 +298,9 @@ impl EnvVarResource<'_> {
         validate_user_json(self.config, option)?;
         let app_id = required_segment("app_id", app_id)?;
         if keys.is_empty() {
-            return Err(LarkError::IllegalParam(
-                "at least one environment variable key is required".into(),
+            return Err(LarkError::missing(
+                "keys",
+                "at least one environment variable key is required",
             ));
         }
         let mut seen = HashSet::new();

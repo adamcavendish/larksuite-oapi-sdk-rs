@@ -212,13 +212,15 @@ impl AppResource<'_> {
         validate_json_options(self.config, option)?;
         let app_id = required_segment("app_id", query.app_id)?;
         if query.metrics.is_empty() {
-            return Err(LarkError::IllegalParam(
-                "at least one analytics metric is required".into(),
+            return Err(LarkError::missing(
+                "metrics",
+                "at least one analytics metric is required",
             ));
         }
         if query.start_ns > query.end_ns {
-            return Err(LarkError::IllegalParam(
-                "start_timestamp_ns exceeds end_timestamp_ns".into(),
+            return Err(LarkError::conflict(
+                "start_timestamp_ns",
+                "start_timestamp_ns exceeds end_timestamp_ns",
             ));
         }
         let filter = query.filter;

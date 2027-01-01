@@ -3,6 +3,7 @@
 mod service_operations;
 
 use crate::config::Config;
+use crate::constants;
 use crate::error::LarkError;
 use crate::req::ApiReq;
 use crate::resp::{ApiResp, CodeError, CodeErrorInfo};
@@ -20,6 +21,8 @@ pub(crate) enum SensitiveResource {
     /// Typed service requests that can carry private records, credentials or identifiers.
     PrivateOperation(&'static str),
     Messaging(super::messaging::Route),
+    /// Token exchanges keep their own transport policy.
+    Credential(&'static str),
     Agent(&'static str),
     Coworker(&'static str),
     ApprovalInitiation,
@@ -92,6 +95,7 @@ pub(crate) enum SensitiveResource {
     SparkDbRecovery,
     SparkDbRecoveryDiff,
     SparkDbRecoveryApply,
+    SparkAppExport,
     SparkTableExport,
     SparkTableImport,
     SparkRoleList,
@@ -118,7 +122,7 @@ pub(crate) enum SensitiveResource {
     #[cfg(feature = "ws")]
     WsTenantToken,
     #[cfg(feature = "ws")]
-    WsHandshake,
+    WsUserBinding,
 }
 
 // A raw reference can itself be named "open-apis". Locate the entire Base
@@ -360,6 +364,27 @@ pub(super) fn matches_template(path: &str, template: &str) -> bool {
     segments.next().is_none()
 }
 
+fn credential_template(path: &str) -> Option<&'static str> {
+    let path = path.trim_end_matches('/');
+    [
+        constants::OAUTH_TOKEN_URL_PATH,
+        constants::USER_OAUTH_TOKEN_URL_PATH,
+        constants::DEVICE_AUTHORIZATION_URL_PATH,
+        constants::TOKEN_REVOCATION_URL_PATH,
+        constants::APP_ACCESS_TOKEN_INTERNAL_URL_PATH,
+        constants::APP_ACCESS_TOKEN_URL_PATH,
+        constants::TENANT_ACCESS_TOKEN_INTERNAL_URL_PATH,
+        constants::TENANT_ACCESS_TOKEN_URL_PATH,
+        constants::APPLY_APP_TICKET_PATH,
+        "/open-apis/authen/v1/access_token",
+        "/open-apis/authen/v1/refresh_access_token",
+        "/open-apis/authen/v1/oidc/access_token",
+        "/open-apis/authen/v1/oidc/refresh_access_token",
+    ]
+    .into_iter()
+    .find(|template| path.ends_with(template))
+}
+
 impl SensitiveResource {
     pub(super) const MINUTES_CLIP: Self =
         Self::MinutesEdit("/open-apis/minutes/v1/minutes/:minute_token/clip");
@@ -397,6 +422,9 @@ impl SensitiveResource {
         let path = path.split(['?', '#']).next()?;
         if let Some(route) = super::messaging::Route::find(path, method) {
             return Some(Self::Messaging(route));
+        }
+        if let Some(template) = credential_template(path) {
+            return Some(Self::Credential(template));
         }
         if let Some(template) = service_operations::template(path, method) {
             return Some(Self::PrivateOperation(template));
@@ -524,6 +552,13 @@ impl SensitiveResource {
                 .ends_with("/open-apis/spark/v1/available_scope")
         {
             return Some(Self::SparkAvailableScope);
+        }
+        if *method == http::Method::POST
+            && path
+                .trim_end_matches('/')
+                .ends_with("/open-apis/spark/v1/apps/export")
+        {
+            return Some(Self::SparkAppExport);
         }
         if let Some((app, operation)) = path
             .trim_end_matches('/')
@@ -1338,6 +1373,7 @@ impl SensitiveResource {
             Self::SparkDbRecoveryApply => {
                 Some("/open-apis/spark/v1/apps/:app_id/db/env_recovery_apply_status")
             }
+            Self::SparkAppExport => Some("/open-apis/spark/v1/apps/export"),
             Self::SparkTableExport => Some("/open-apis/spark/v1/apps/:app_id/db/data_export"),
             Self::SparkTableImport => Some("/open-apis/spark/v1/apps/:app_id/db/data_import"),
             Self::SparkRoleList => Some("/open-apis/spark/v1/apps/:app_id/roles"),
@@ -1433,6 +1469,7 @@ impl SensitiveResource {
             | Self::MinutesEdit(template)
             | Self::ImRead(template)
             | Self::PrivateOperation(template)
+            | Self::Credential(template)
             | Self::MailRead(template)
             | Self::MailWrite(template)
             | Self::TaskRead(template)
@@ -1450,6 +1487,7 @@ impl SensitiveResource {
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::PrivateOperation(_) | Self::Messaging(_) => "service request",
+            Self::Credential(_) => "credential",
             Self::ApprovalInitiation => "Approval initiation",
             Self::CalendarSearch | Self::CalendarShare | Self::CalendarEvent(_) => "Calendar event",
             Self::CalendarFreeBusy(_) => "Calendar scheduling",
@@ -1524,6 +1562,7 @@ impl SensitiveResource {
             Self::SparkDbRecovery | Self::SparkDbRecoveryDiff | Self::SparkDbRecoveryApply => {
                 "Spark database recovery"
             }
+            Self::SparkAppExport => "Spark app export",
             Self::SparkTableExport => "Spark table export",
             Self::SparkTableImport => "Spark table import",
             Self::SparkEnvVarList | Self::SparkEnvVarSet | Self::SparkEnvVarDelete => {
@@ -1542,7 +1581,42 @@ impl SensitiveResource {
             #[cfg(feature = "ws")]
             Self::WsTenantToken => "WebSocket tenant token bootstrap",
             #[cfg(feature = "ws")]
-            Self::WsHandshake => "WebSocket handshake",
+            Self::WsUserBinding => "WebSocket user binding",
+        }
+    }
+
+    pub(super) fn read_only_post(self) -> bool {
+        match self {
+            Self::Messaging(route) => route.is_read(),
+            Self::CalendarSearch
+            | Self::CalendarFreeBusy(_)
+            | Self::ContactUserSearch
+            | Self::ImRead(_)
+            | Self::UserProfiles
+            | Self::MinutesSearch
+            | Self::AdminAiUsage
+            | Self::VcRead(_)
+            | Self::CorehrRead(_)
+            | Self::CorehrSignatureFile
+            | Self::MailRead(_)
+            | Self::AttendanceStats(_)
+            | Self::AttendanceTasks
+            | Self::TaskRead(_)
+            | Self::SparkUserRoles
+            | Self::SparkEnvVarList
+            | Self::SparkLogs
+            | Self::SparkTraceSearch
+            | Self::SparkTrace
+            | Self::SparkStackTrace
+            | Self::SparkMetrics
+            | Self::SparkAnalytics
+            | Self::BaseRecords(
+                "/open-apis/base/v3/bases/tables/forms/detail"
+                | "/open-apis/base/v3/bases/:base_token/tables/:table_id/get_attachments"
+                | "/open-apis/base/v3/bases/:base_token/tables/:table_id/records/batch_get",
+            )
+            | Self::BaseSchema("/open-apis/base/v3/bases/:base_token/blocks/list") => true,
+            _ => false,
         }
     }
 
@@ -1551,6 +1625,7 @@ impl SensitiveResource {
             self,
             Self::PrivateOperation(_)
                 | Self::Messaging(_)
+                | Self::Credential(_)
                 | Self::Agent(_)
                 | Self::Coworker(_)
                 | Self::Collaborator
@@ -1621,13 +1696,6 @@ impl SensitiveResource {
         self == Self::Collaborator
     }
 
-    pub(crate) fn body_error(self, response: &ApiResp) -> LarkError {
-        if matches!(self, Self::Agent(_) | Self::Coworker(_)) {
-            return crate::service::agent::AgentFailure::Read.error(Some(response));
-        }
-        response.invalid_sensitive_response(self.name(), "failed to read response body")
-    }
-
     // Only carry a numeric platform code and a diagnostic ID across this boundary.
     pub(crate) fn rejection(
         self,
@@ -1646,7 +1714,13 @@ impl SensitiveResource {
         } else {
             response.diagnostic_id().or(body_id)
         };
-        let msg = if key_request {
+        let pending_delivery = matches!(
+            self,
+            Self::Messaging(route) if route.pending_delivery(code)
+        );
+        let msg = if pending_delivery {
+            "message delivery in progress".to_owned()
+        } else if key_request {
             format!("{} request rejected", self.name())
         } else {
             format!(
@@ -1657,6 +1731,9 @@ impl SensitiveResource {
         };
         CodeError {
             code,
+            status: Some(response.status_code),
+            oauth_rejection: None,
+            pending_delivery,
             msg,
             error: id.map(|id| CodeErrorInfo {
                 log_id: Some(id.to_owned()),
@@ -1677,15 +1754,14 @@ impl SensitiveResource {
             LarkError::Json(_) if matches!(self, Self::Agent(_) | Self::Coworker(_)) => {
                 crate::service::agent::AgentFailure::InvalidData.error(Some(response))
             }
-            LarkError::Http(_) if matches!(self, Self::Agent(_) | Self::Coworker(_)) => {
+            LarkError::Transport(_) if matches!(self, Self::Agent(_) | Self::Coworker(_)) => {
                 crate::service::agent::AgentFailure::HttpStatus.error(Some(response))
             }
-            LarkError::Json(_) => {
-                response.invalid_sensitive_response(self.name(), "invalid response data")
+            LarkError::Json(error) => crate::TransportError::InvalidResponse {
+                resource: self.name(),
+                source: error.redacted().response(response),
             }
-            LarkError::Http(_) => {
-                response.invalid_sensitive_response(self.name(), "unexpected HTTP status")
-            }
+            .into(),
             other => other,
         }
     }

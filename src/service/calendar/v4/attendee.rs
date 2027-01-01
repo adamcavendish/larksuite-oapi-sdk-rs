@@ -112,8 +112,9 @@ impl<'a> CreateAttendeeQuery<'a> {
     pub(super) fn validate(&self) -> Result<(), LarkError> {
         let attendees = self.body.attendees.as_deref().unwrap_or_default();
         if !(1..=1000).contains(&attendees.len()) {
-            return Err(LarkError::IllegalParam(
-                "expected 1 to 1000 attendees".into(),
+            return Err(LarkError::out_of_range(
+                "attendees",
+                "expected 1 to 1000 attendees",
             ));
         }
         let mut rooms = 0;
@@ -132,11 +133,15 @@ impl<'a> CreateAttendeeQuery<'a> {
                     .map(|_| kind)
             });
             let Some(kind) = supplied.next() else {
-                return Err(LarkError::IllegalParam("missing attendee identity".into()));
+                return Err(LarkError::missing(
+                    "attendee_id",
+                    "missing attendee identity",
+                ));
             };
             if supplied.next().is_some() || attendee.type_.as_deref().is_some_and(|t| t != kind) {
-                return Err(LarkError::IllegalParam(
-                    "conflicting attendee identity".into(),
+                return Err(LarkError::conflict(
+                    "attendee_id",
+                    "conflicting attendee identity",
                 ));
             }
             if kind == "resource" {
@@ -144,7 +149,10 @@ impl<'a> CreateAttendeeQuery<'a> {
             }
         }
         if rooms > 100 {
-            return Err(LarkError::IllegalParam("expected at most 100 rooms".into()));
+            return Err(LarkError::out_of_range(
+                "rooms",
+                "expected at most 100 rooms",
+            ));
         }
         Ok(())
     }
@@ -195,8 +203,9 @@ impl<'a> DeleteAttendeeQuery<'a> {
         let ids = self.body.attendee_ids.as_deref().unwrap_or_default();
         let identities = self.delete_ids.unwrap_or_default();
         if !(1..=500).contains(&(ids.len() + identities.len())) {
-            return Err(LarkError::IllegalParam(
-                "expected 1 to 500 attendees across attendee_ids and delete_ids".into(),
+            return Err(LarkError::out_of_range(
+                "attendees",
+                "expected 1 to 500 attendees across attendee_ids and delete_ids",
             ));
         }
         if ids.iter().any(|id| id.trim().is_empty())
@@ -204,8 +213,9 @@ impl<'a> DeleteAttendeeQuery<'a> {
                 .iter()
                 .any(|identity| identity.value().trim().is_empty())
         {
-            return Err(LarkError::IllegalParam(
-                "attendee identifiers must not be blank".into(),
+            return Err(LarkError::missing(
+                "attendee_ids",
+                "attendee identifiers must not be blank",
             ));
         }
         Ok(())

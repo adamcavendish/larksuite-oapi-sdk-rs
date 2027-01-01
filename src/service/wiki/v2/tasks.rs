@@ -141,7 +141,7 @@ impl TaskResource<'_> {
         validate_user_or_tenant_json(self.config, option)?;
         validate_path_id("task_id", task_id)?;
         if task_type.trim().is_empty() {
-            return Err(LarkError::IllegalParam("missing Wiki task type".into()));
+            return Err(LarkError::missing("task_type", "missing Wiki task type"));
         }
         Ok(RestRequest::new(
             self.config,
@@ -181,7 +181,7 @@ impl TaskResource<'_> {
             .send::<T>()
             .await?;
         if raw.data.is_none() {
-            return Err(response.invalid_sensitive_response("Wiki task", "missing task result"));
+            return Err(response.missing_field("data"));
         }
         Ok(R::from_raw_response(response, raw))
     }

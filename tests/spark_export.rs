@@ -1,7 +1,7 @@
 mod common;
 
 use common::{http_response_with_headers, mock_server_with_gated_body, mock_server_with_requests};
-use larksuite_oapi_sdk_rs::service::spark::v1::{ExportAppError, ExportAppLocator};
+use larksuite_oapi_sdk_rs::service::spark::v1::ExportAppLocator;
 use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
 use std::time::Duration;
 
@@ -93,7 +93,7 @@ async fn export_rejects_empty_locators_and_invalid_credentials_before_sending() 
     ] {
         assert!(matches!(
             client(addr).spark().app.export(locator, &user()).await,
-            Err(ExportAppError::Request(LarkError::IllegalParam(_)))
+            Err(LarkError::IllegalParam(_))
         ));
     }
     for option in [
@@ -185,17 +185,16 @@ async fn export_rejects_error_envelopes_and_preserves_status_and_metadata() {
             .export(ExportAppLocator::AppId("app"), &user())
             .await
             .unwrap_err();
-        let ExportAppError::InvalidResponse {
-            api_resp,
-            code_error,
-        } = error
-        else {
-            panic!("unexpected error: {error:?}");
-        };
-        assert_eq!(api_resp.status_code, status);
-        assert_eq!(api_resp.header["x-request-id"], "export-request");
-        assert_eq!(api_resp.raw_body, body.as_bytes());
-        assert_eq!(code_error.map(|e| e.code), code);
+        assert_eq!(error.status(), Some(status));
+        assert_eq!(error.log_id(), Some("export-request"));
+        assert_eq!(error.api_code(), code);
+        if code.is_none() {
+            assert!(matches!(error, LarkError::InvalidSparkArchive { .. }));
+        }
+        let diagnostic = format!("{error:?} {error}");
+        for private in [body, "not published", "permission denied", "export-user"] {
+            assert!(!diagnostic.contains(private), "{diagnostic}");
+        }
         handle.abort();
     }
 }
@@ -273,15 +272,10 @@ async fn export_error_reads_stop_at_limit_even_when_server_keeps_body_open() {
         .await
         .expect("error handling must stop at 4 KiB")
         .unwrap_err();
-        let ExportAppError::InvalidResponse {
-            api_resp,
-            code_error,
-        } = error
-        else {
-            panic!("unexpected error: {error:?}");
-        };
-        assert_eq!(api_resp.raw_body.len(), 4096);
-        assert!(code_error.is_none());
+        assert_eq!(error.status(), Some(status));
+        assert_eq!(error.api_code(), None);
+        assert!(matches!(error, LarkError::InvalidSparkArchive { .. }));
+        assert!(!format!("{error:?} {error}").contains("xxxxxxxx"));
         drop(release);
         handle.await.unwrap();
     }

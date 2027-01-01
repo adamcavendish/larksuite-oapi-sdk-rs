@@ -209,8 +209,9 @@ impl UserMigrationResource<'_> {
             .as_deref()
             .is_none_or(|geo| !(2..=10).contains(&geo.chars().count()))
         {
-            return Err(LarkError::IllegalParam(
-                "dest_geo requires 2 to 10 characters".into(),
+            return Err(LarkError::out_of_range(
+                "dest_geo",
+                "dest_geo requires 2 to 10 characters",
             ));
         }
         RestRequest::new(

@@ -3,9 +3,9 @@ use super::AppResource;
 use crate::service::common::{JsonResp, RestRequest};
 use crate::{constants::AccessTokenType, error::LarkError, req::RequestOption};
 
-fn required<'a>(name: &str, value: &'a str) -> Result<&'a str, LarkError> {
+fn required<'a>(name: &'static str, value: &'a str) -> Result<&'a str, LarkError> {
     if value.trim().is_empty() {
-        return Err(LarkError::IllegalParam(format!("{name} is required")));
+        return Err(LarkError::missing_parameter(name));
     }
     Ok(value)
 }
@@ -20,8 +20,9 @@ fn key(value: &str) -> Result<&str, LarkError> {
             }
         });
     if !valid {
-        return Err(LarkError::IllegalParam(
-            "operation key must be a hyphenated UUID".into(),
+        return Err(LarkError::invalid(
+            "operation_key",
+            "operation key must be a hyphenated UUID",
         ));
     }
     Ok(value)
@@ -33,8 +34,9 @@ fn user(option: &RequestOption) -> Result<(), LarkError> {
         .as_deref()
         .is_none_or(|v| v.trim().is_empty())
     {
-        return Err(LarkError::IllegalParam(
-            "Spark features require a user access token".into(),
+        return Err(LarkError::missing(
+            "user_access_token",
+            "Spark features require a user access token",
         ));
     }
     Ok(())

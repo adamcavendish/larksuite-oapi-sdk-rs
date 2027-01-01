@@ -52,16 +52,18 @@ impl<'a> MailMessageChanges<'a> {
             && self.remove_label_ids.is_empty()
             && self.add_folder.is_none()
         {
-            return Err(LarkError::IllegalParam(
-                "expected a label or folder change".into(),
+            return Err(LarkError::missing(
+                "modification",
+                "expected a label or folder change",
             ));
         }
         if self
             .add_folder
             .is_some_and(|id| id.trim().is_empty() || id.trim().eq_ignore_ascii_case("TRASH"))
         {
-            return Err(LarkError::IllegalParam(
-                "expected a nonblank folder other than Trash".into(),
+            return Err(LarkError::invalid(
+                "folder_id",
+                "expected a nonblank folder other than Trash",
             ));
         }
         if self
@@ -70,8 +72,9 @@ impl<'a> MailMessageChanges<'a> {
             .chain(self.remove_label_ids)
             .any(|id| id.trim().is_empty())
         {
-            return Err(LarkError::IllegalParam(
-                "expected nonblank label IDs".into(),
+            return Err(LarkError::missing(
+                "label_ids",
+                "expected nonblank label IDs",
             ));
         }
         if self
@@ -79,8 +82,9 @@ impl<'a> MailMessageChanges<'a> {
             .iter()
             .any(|id| self.remove_label_ids.contains(id))
         {
-            return Err(LarkError::IllegalParam(
-                "cannot add and remove the same label".into(),
+            return Err(LarkError::conflict(
+                "label_ids",
+                "cannot add and remove the same label",
             ));
         }
         Ok(())

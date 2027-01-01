@@ -2635,8 +2635,9 @@ impl<'a> ArchiveRuleResource<'a> {
         option: &RequestOption,
     ) -> Result<DelReportArchiveRuleResp, LarkError> {
         if !matches!(employee_type, "employee_id" | "employee_no") {
-            return Err(LarkError::IllegalParam(
-                "expected employee_id or employee_no".into(),
+            return Err(LarkError::missing(
+                "employee_id",
+                "expected employee_id or employee_no",
             ));
         }
         self.delete_rows(body, Some(employee_type), option).await
@@ -3104,7 +3105,7 @@ fn validate_employee_request(
 ) -> Result<(), LarkError> {
     validate_user_or_tenant_json(config, option)?;
     if employee_type.trim().is_empty() {
-        return Err(LarkError::IllegalParam("employee_type is required".into()));
+        return Err(LarkError::missing_parameter("employee_type"));
     }
     Ok(())
 }
@@ -3255,15 +3256,17 @@ impl<'a> QueryUserTaskQuery<'a> {
     fn validate(&self) -> Result<(), LarkError> {
         let ids = self.body.user_ids.as_deref().unwrap_or_default();
         if !(1..=50).contains(&ids.len()) || ids.iter().any(|id| id.trim().is_empty()) {
-            return Err(LarkError::IllegalParam(
-                "expected 1–50 nonblank user IDs".into(),
+            return Err(LarkError::out_of_range(
+                "user_ids",
+                "expected 1–50 nonblank user IDs",
             ));
         }
         let from = self.body.check_date_from.unwrap_or_default();
         let to = self.body.check_date_to.unwrap_or_default();
         if from > to || !valid_workday(from) || !valid_workday(to) {
-            return Err(LarkError::IllegalParam(
-                "expected an ordered YYYYMMDD date range".into(),
+            return Err(LarkError::out_of_range(
+                "date_range",
+                "expected an ordered YYYYMMDD date range",
             ));
         }
         Ok(())

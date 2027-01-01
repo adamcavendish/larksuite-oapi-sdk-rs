@@ -18,33 +18,36 @@ pub use types::*;
 const MAX_RECORDS: usize = 200;
 const MAX_SELECT_FIELDS: usize = 100;
 
-fn validate_count(name: &str, len: usize, max: usize) -> Result<(), LarkError> {
+fn validate_count(name: &'static str, len: usize, max: usize) -> Result<(), LarkError> {
     if !(1..=max).contains(&len) {
-        return Err(LarkError::IllegalParam(format!(
-            "{name} must contain 1..={max} entries"
-        )));
+        return Err(LarkError::out_of_range(
+            name,
+            format!("{name} must contain 1..={max} entries"),
+        ));
     }
     Ok(())
 }
 
-fn validate_selection(name: &str, values: &[String], max: usize) -> Result<(), LarkError> {
+fn validate_selection(name: &'static str, values: &[String], max: usize) -> Result<(), LarkError> {
     validate_count(name, values.len(), max)?;
     let mut seen = HashSet::with_capacity(values.len());
     if values
         .iter()
         .any(|value| value.is_empty() || !seen.insert(value))
     {
-        return Err(LarkError::IllegalParam(format!(
-            "{name} requires distinct nonblank values"
-        )));
+        return Err(LarkError::invalid(
+            name,
+            format!("{name} requires distinct nonblank values"),
+        ));
     }
     Ok(())
 }
 
 fn validate_fields(fields: &RecordFields) -> Result<(), LarkError> {
     if fields.keys().any(|key| key.trim().is_empty()) {
-        return Err(LarkError::IllegalParam(
-            "field references must not be blank".into(),
+        return Err(LarkError::missing(
+            "fields",
+            "field references must not be blank",
         ));
     }
     Ok(())
@@ -54,7 +57,7 @@ fn record_request<'a>(
     config: &'a Config,
     method: http::Method,
     path: &'static str,
-    params: &[(&str, &str)],
+    params: &[(&'static str, &str)],
     option: &'a RequestOption,
 ) -> Result<RestRequest<'a>, LarkError> {
     validate_user_or_tenant_json(config, option)?;
@@ -116,18 +119,21 @@ impl RecordResource<'_> {
         option: &RequestOption,
     ) -> Result<ListRecordHistoryResp, LarkError> {
         if query.table_id.trim().is_empty() || query.record_id.trim().is_empty() {
-            return Err(LarkError::IllegalParam(
-                "table_id and record_id are required".into(),
+            return Err(LarkError::missing(
+                "record_id",
+                "table_id and record_id are required",
             ));
         }
         if !(1..=50).contains(&query.page_size) {
-            return Err(LarkError::IllegalParam(
-                "page_size must be in 1..=50".into(),
+            return Err(LarkError::out_of_range(
+                "page_size",
+                "page_size must be in 1..=50",
             ));
         }
         if query.max_version.is_some_and(|v| v <= 0) {
-            return Err(LarkError::IllegalParam(
-                "max_version must be positive".into(),
+            return Err(LarkError::out_of_range(
+                "max_version",
+                "max_version must be positive",
             ));
         }
         let option = with_app_id(self.config, option)?;
@@ -235,7 +241,10 @@ impl RecordResource<'_> {
         validate_count("update_records", body.update_records.len(), MAX_RECORDS)?;
         for (id, fields) in &body.update_records {
             if id.trim().is_empty() || id.trim() != id {
-                return Err(LarkError::IllegalParam("invalid update_records key".into()));
+                return Err(LarkError::invalid(
+                    "update_records",
+                    "invalid update_records key",
+                ));
             }
             validate_fields(fields)?;
         }

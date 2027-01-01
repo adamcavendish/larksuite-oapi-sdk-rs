@@ -538,7 +538,9 @@ async fn complete_can_resume_once_without_retrying_other_requests() {
     let reply = ReplyMessageReqBody::default().uuid("one-reply");
     assert!(matches!(
         client.im().message.reply("msg", &reply, &user).await,
-        Err(LarkError::ServerTimeout(_))
+        Err(LarkError::Transport(
+            larksuite_oapi_sdk_rs::TransportError::Status { status: 504, .. }
+        ))
     ));
     let requests = requests.lock().unwrap();
     assert_eq!(requests.len(), 4);
@@ -816,9 +818,10 @@ async fn complete_does_not_follow_redirects() {
         .await
         .err()
         .unwrap();
-    assert!(
-        matches!(err, LarkError::Http(aioduct::Error::Status(status)) if status.as_u16() == 302)
-    );
+    assert!(matches!(
+        err,
+        LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status { status: 302, .. })
+    ));
     assert_eq!(requests.lock().unwrap().len(), 1);
 }
 

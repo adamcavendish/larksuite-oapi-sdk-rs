@@ -60,7 +60,7 @@ impl SparkSqlResult {
             .filter(|result| !result.is_empty())
             .map(serde_json::from_str)
             .transpose()
-            .map_err(LarkError::from)
+            .map_err(LarkError::json_decode)
     }
 }
 
@@ -101,7 +101,7 @@ impl AppResource<'_> {
         require_app_user(option)?;
         let app_id = required_segment("app_id", request.app_id)?;
         if request.sql.trim().is_empty() {
-            return Err(LarkError::IllegalParam("sql is required".into()));
+            return Err(LarkError::missing_parameter("sql"));
         }
         RestRequest::new(
             self.config,

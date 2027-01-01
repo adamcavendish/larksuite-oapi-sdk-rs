@@ -92,7 +92,7 @@ impl CopyBaseReqBody {
     }
 }
 
-fn check_optional(name: &str, value: Option<&str>) -> Result<(), LarkError> {
+fn check_optional(name: &'static str, value: Option<&str>) -> Result<(), LarkError> {
     if let Some(value) = value {
         required(name, value)?;
     }

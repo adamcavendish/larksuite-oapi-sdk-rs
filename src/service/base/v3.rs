@@ -552,8 +552,9 @@ impl<'a> SearchBaseTemplateQuery<'a> {
     fn keyword(&self) -> Result<&str, LarkError> {
         let keyword = self.keyword.trim();
         if keyword.is_empty() {
-            return Err(LarkError::IllegalParam(
-                "template keyword must not be blank".to_owned(),
+            return Err(LarkError::missing(
+                "keyword",
+                "template keyword must not be blank",
             ));
         }
         Ok(keyword)
@@ -576,9 +577,10 @@ fn validate_template_limit(limit: Option<i32>) -> Result<(), LarkError> {
     if let Some(limit) = limit
         && !(1..=MAX_BASE_TEMPLATE_LIMIT).contains(&limit)
     {
-        return Err(LarkError::IllegalParam(format!(
-            "template limit must be between 1 and {MAX_BASE_TEMPLATE_LIMIT}"
-        )));
+        return Err(LarkError::out_of_range(
+            "limit",
+            format!("template limit must be between 1 and {MAX_BASE_TEMPLATE_LIMIT}"),
+        ));
     }
     Ok(())
 }
@@ -2243,7 +2245,7 @@ fn with_app_id(config: &Config, option: &RequestOption) -> Result<RequestOption,
         .insert(
             http::HeaderName::from_static("x-app-id"),
             http::HeaderValue::from_str(config.app_id())
-                .map_err(|err| LarkError::IllegalParam(err.to_string()))?,
+                .map_err(|_| LarkError::invalid_parameter("x-app-id"))?,
         );
     Ok(option)
 }

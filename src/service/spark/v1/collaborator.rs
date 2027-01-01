@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::require_app_user;
-use super::sensitive_response::{decode_response, invalid_response, required_segment};
+use super::sensitive_response::{decode_response, required_segment};
 use crate::config::Config;
 use crate::constants::AccessTokenType;
 use crate::error::LarkError;
@@ -287,7 +287,7 @@ impl CollaboratorResource<'_> {
         let data: Option<ListData> = decode_response(RESOURCE, &response)?;
         let items = data
             .and_then(|data| data.items)
-            .ok_or_else(|| invalid_response(RESOURCE, &response, "missing data.items"))?;
+            .ok_or_else(|| response.missing_field("data.items"))?;
         items
             .into_iter()
             .map(|item| item.project(&response))
@@ -316,13 +316,11 @@ impl CollaboratorResource<'_> {
         let data: Option<SettingsData> = decode_response(RESOURCE, &response)?;
         let settings = data
             .and_then(|data| data.settings)
-            .ok_or_else(|| invalid_response(RESOURCE, &response, "missing data.settings"))?;
+            .ok_or_else(|| response.missing_field("data.settings"))?;
         if !settings.values_are_valid() {
-            return Err(invalid_response(
-                RESOURCE,
-                &response,
-                "invalid collaborator policy",
-            ));
+            return Err(
+                response.invalid_field("data.settings", crate::ResponseFieldFailure::Invalid)
+            );
         }
         Ok(settings)
     }
@@ -431,8 +429,9 @@ impl CollaboratorResource<'_> {
     ) -> Result<CollaboratorSettingsUpdate, LarkError> {
         require_app_user(option)?;
         if *patch == CollaboratorSettingsPatch::default() {
-            return Err(LarkError::IllegalParam(
-                "set at least one collaborator policy field".into(),
+            return Err(LarkError::missing(
+                "policy",
+                "set at least one collaborator policy field",
             ));
         }
         let response = RestRequest::new(
@@ -456,11 +455,9 @@ impl CollaboratorResource<'_> {
                     && change.field.allows(change.after.as_deref())
             })
         {
-            return Err(invalid_response(
-                RESOURCE,
-                &response,
-                "invalid collaborator policy",
-            ));
+            return Err(
+                response.invalid_field("data.settings", crate::ResponseFieldFailure::Invalid)
+            );
         }
         Ok(data)
     }
@@ -469,7 +466,10 @@ impl CollaboratorResource<'_> {
 fn require_write_app_id(app_id: &str) -> Result<&str, LarkError> {
     let app_id = app_id.trim();
     valid_id(app_id, "app_").then_some(app_id).ok_or_else(|| {
-        LarkError::IllegalParam("app_id must be a valid Spark app ID starting with app_".into())
+        LarkError::invalid(
+            "app_id",
+            "app_id must be a valid Spark app ID starting with app_",
+        )
     })
 }
 
@@ -497,8 +497,9 @@ impl<'a> TryFrom<&'a CollaboratorIdentity> for WriteIdentity<'a> {
             CollaboratorIdentity::Chat(id) if valid_id(id.trim(), "oc_") => {
                 Ok(Self::Chat(id.trim()))
             }
-            _ => Err(LarkError::IllegalParam(
-                "collaborator identity must contain a valid external ID for its type".into(),
+            _ => Err(LarkError::invalid(
+                "collaborator",
+                "collaborator identity must contain a valid external ID for its type",
             )),
         }
     }
@@ -514,8 +515,7 @@ struct MemberRoleBody<'a> {
 }
 
 fn decode_write_data<T: serde::de::DeserializeOwned>(response: &ApiResp) -> Result<T, LarkError> {
-    decode_response(RESOURCE, response)?
-        .ok_or_else(|| invalid_response(RESOURCE, response, "missing data"))
+    decode_response(RESOURCE, response)?.ok_or_else(|| response.missing_field("data"))
 }
 
 fn decode_mutation(response: &ApiResp) -> Result<CollaboratorMutation, LarkError> {
@@ -564,8 +564,9 @@ struct WireCollaborator {
 
 impl WireCollaborator {
     fn project(self, response: &ApiResp) -> Result<Collaborator, LarkError> {
-        self.into_collaborator()
-            .ok_or_else(|| invalid_response(RESOURCE, response, "invalid collaborator identity"))
+        self.into_collaborator().ok_or_else(|| {
+            response.invalid_field("data.member", crate::ResponseFieldFailure::Invalid)
+        })
     }
 
     fn into_collaborator(self) -> Option<Collaborator> {

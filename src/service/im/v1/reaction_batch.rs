@@ -54,15 +54,17 @@ impl<'a> BatchMessageReactionsQuery<'a> {
     ) -> Result<Self, LarkError> {
         let queries: Vec<_> = queries.into_iter().take(MAX_QUERIES + 1).collect();
         if !(1..=MAX_QUERIES).contains(&queries.len()) {
-            return Err(LarkError::IllegalParam(format!(
-                "expected 1–{MAX_QUERIES} message queries"
-            )));
+            return Err(LarkError::out_of_range(
+                "queries",
+                format!("expected 1–{MAX_QUERIES} message queries"),
+            ));
         }
         if queries.iter().any(|query| {
             !valid_id(query.message_id, "om_") || query.page_token.is_some_and(str::is_empty)
         }) {
-            return Err(LarkError::IllegalParam(
-                "expected an om_ message ID and a nonempty cursor if supplied".into(),
+            return Err(LarkError::invalid(
+                "message_id",
+                "expected an om_ message ID and a nonempty cursor if supplied",
             ));
         }
         Ok(Self {
@@ -197,8 +199,9 @@ impl MessageReactionResource<'_> {
                 .flatten()
                 .any(|s| s.trim().is_empty())
         {
-            return Err(LarkError::IllegalParam(
-                "expected positive page_size_per_message and nonblank reaction and ID types".into(),
+            return Err(LarkError::invalid(
+                "page_size_per_message",
+                "expected positive page_size_per_message and nonblank reaction and ID types",
             ));
         }
         validate_user_or_tenant_json(self.config, option)?;

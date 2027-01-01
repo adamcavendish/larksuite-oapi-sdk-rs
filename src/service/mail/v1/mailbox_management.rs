@@ -315,15 +315,15 @@ pub struct Template {
 redacted_debug!(Template);
 
 fn validate_template(template: Option<&Template>) -> Result<(), LarkError> {
-    let template =
-        template.ok_or_else(|| LarkError::IllegalParam("template is required".into()))?;
+    let template = template.ok_or_else(|| LarkError::missing_parameter("template"))?;
     if template
         .name
         .as_deref()
         .is_some_and(|name| name.chars().count() > 100)
     {
-        return Err(LarkError::IllegalParam(
-            "template name exceeds 100 characters".into(),
+        return Err(LarkError::out_of_range(
+            "name",
+            "template name exceeds 100 characters",
         ));
     }
     if template
@@ -331,8 +331,9 @@ fn validate_template(template: Option<&Template>) -> Result<(), LarkError> {
         .as_deref()
         .is_some_and(|subject| subject.chars().count() > 1000)
     {
-        return Err(LarkError::IllegalParam(
-            "template subject exceeds 1000 characters".into(),
+        return Err(LarkError::out_of_range(
+            "subject",
+            "template subject exceeds 1000 characters",
         ));
     }
     if template
@@ -340,8 +341,9 @@ fn validate_template(template: Option<&Template>) -> Result<(), LarkError> {
         .as_deref()
         .is_some_and(|body| body.len() > 3 * 1024 * 1024)
     {
-        return Err(LarkError::IllegalParam(
-            "template content exceeds 3 MiB".into(),
+        return Err(LarkError::out_of_range(
+            "content",
+            "template content exceeds 3 MiB",
         ));
     }
     Ok(())
@@ -581,8 +583,9 @@ impl MultiEntityResource<'_> {
             .is_none_or(|q| !(1..=50).contains(&q.chars().count()))
             || body.size.is_some_and(|size| !(1..=20).contains(&size))
         {
-            return Err(LarkError::IllegalParam(
-                "query requires 1 to 50 characters and size must be between 1 and 20".into(),
+            return Err(LarkError::out_of_range(
+                "query",
+                "query requires 1 to 50 characters and size must be between 1 and 20",
             ));
         }
         RestRequest::new(
@@ -663,7 +666,7 @@ impl UserMailboxLabelResource<'_> {
             .and_then(|label| label.name.as_deref())
             .is_none_or(|name| name.trim().is_empty())
         {
-            return Err(LarkError::IllegalParam("a label name is required".into()));
+            return Err(LarkError::missing("name", "a label name is required"));
         }
         RestRequest::new(
             self.config,
@@ -721,8 +724,9 @@ impl UserMailboxLabelResource<'_> {
             .as_ref()
             .is_none_or(|label| label.name.is_none() && label.background_color.is_none())
         {
-            return Err(LarkError::IllegalParam(
-                "a label name or background color is required".into(),
+            return Err(LarkError::missing(
+                "label",
+                "a label name or background color is required",
             ));
         }
         RestRequest::new(

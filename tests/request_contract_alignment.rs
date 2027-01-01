@@ -305,7 +305,7 @@ async fn download_errors_keep_diagnostic_ids_and_redact_typed_and_raw_requests()
         .download("private-id", &tenant())
         .await
         .unwrap_err();
-    assert!(matches!(partial, LarkError::Http(_)));
+    assert!(matches!(partial, LarkError::Transport(_)));
     assert!(partial.to_string().contains("partial-id"));
     assert!(!format!("{partial:?} {partial}").contains("private-"));
     let photo = client

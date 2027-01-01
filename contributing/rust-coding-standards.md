@@ -161,15 +161,6 @@ assert_eq!(
   `expect` for tests and justified programmer invariants, and document any
   public panic condition under `# Panics`.
 
-*Transitional note:* While existing modules converge onto the value-typed
-`LarkError` model, legacy foreign-error variants (`LarkError::Http`,
-`LarkError::Json`, `DPoPError::Serialize`), opaque `String` variants,
-hand-written `Display`/`Error` impls, and standalone legacy error types still
-exist in `src/error.rs` and adjacent modules. New error types, variants, and
-call sites must follow the value-typed rules above without adding new foreign
-error fields, synthesized `aioduct::Error::Other` wrappers, string-matching
-classifiers, or local `Result` aliases.
-
 ## Features and tests
 
 - Keep features additive. Gate modules, exports, implementations, examples

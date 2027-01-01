@@ -165,7 +165,7 @@ impl FormDataBuilder {
         name: impl Into<String>,
         path: impl AsRef<Path>,
         content_type: Option<impl Into<String>>,
-    ) -> Result<Self, std::io::Error> {
+    ) -> Result<Self, LarkError> {
         let path = path.as_ref();
         let data = std::fs::read(path)?;
         let filename = path

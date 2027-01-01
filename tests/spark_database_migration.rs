@@ -165,7 +165,10 @@ async fn database_migration_apply_does_not_retry_server_timeouts() {
         .apply_db_migration("app", &user())
         .await
         .unwrap_err();
-    assert!(matches!(error, LarkError::ServerTimeout(_)));
+    assert!(matches!(
+        error,
+        LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status { status: 504, .. })
+    ));
     assert_eq!(requests.lock().unwrap().len(), 1);
     handle.abort();
 }
@@ -543,10 +546,19 @@ mod recovery {
                 assert_eq!(requests.lock().unwrap().len(), operation * 3 + failure + 1);
                 assert!(!format!("{error:?} {error}").contains("private-"));
                 match failure {
-                    0 => assert!(matches!(error, LarkError::ServerTimeout(_))),
+                    0 => assert!(matches!(
+                        error,
+                        LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status {
+                            status: 504,
+                            ..
+                        })
+                    )),
                     1 => assert!(matches!(
                         error,
-                        LarkError::Http(aioduct::Error::Status(code)) if code == 307
+                        LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status {
+                            status: 307,
+                            ..
+                        })
                     )),
                     _ => assert!(
                         matches!(error,LarkError::Api(e) if e.code == 99991663 && e.error.as_ref().unwrap().log_id.as_deref() == Some("safe-id"))
@@ -582,7 +594,7 @@ mod recovery {
                 .await
                 .unwrap_err(),
         ] {
-            assert!(matches!(error, LarkError::Http(_)));
+            assert!(matches!(error, LarkError::Transport(_)));
             assert!(!format!("{error:?} {error}").contains("private-"));
         }
         assert_eq!(requests.lock().unwrap().len(), 4);

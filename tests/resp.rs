@@ -93,44 +93,29 @@ fn file_name_disposition_without_filename() {
 
 #[test]
 fn code_error_success() {
-    let err = CodeError {
-        code: 0,
-        msg: "ok".to_string(),
-        error: None,
-    };
+    let err = CodeError::new(0, "ok");
     assert!(err.success());
 }
 
 #[test]
 fn code_error_not_success() {
-    let err = CodeError {
-        code: 99991671,
-        msg: "invalid token".to_string(),
-        error: None,
-    };
+    let err = CodeError::new(99991671, "invalid token");
     assert!(!err.success());
 }
 
 #[test]
 fn code_error_display_without_log_id() {
-    let err = CodeError {
-        code: 100,
-        msg: "bad request".to_string(),
-        error: None,
-    };
+    let err = CodeError::new(100, "bad request");
     assert_eq!(format!("{err}"), "code: 100, msg: bad request");
 }
 
 #[test]
 fn code_error_display_with_log_id() {
-    let err = CodeError {
-        code: 200,
-        msg: "something".to_string(),
-        error: Some(CodeErrorInfo {
-            log_id: Some("log-abc".to_string()),
-            ..Default::default()
-        }),
-    };
+    let mut err = CodeError::new(200, "something");
+    err.error = Some(CodeErrorInfo {
+        log_id: Some("log-abc".to_string()),
+        ..Default::default()
+    });
     assert_eq!(
         format!("{err}"),
         "code: 200, msg: something, log_id: log-abc"
@@ -139,42 +124,32 @@ fn code_error_display_with_log_id() {
 
 #[test]
 fn code_error_display_with_error_but_no_log_id() {
-    let err = CodeError {
-        code: 300,
-        msg: "err".to_string(),
-        error: Some(CodeErrorInfo {
-            log_id: None,
-            ..Default::default()
-        }),
-    };
+    let mut err = CodeError::new(300, "err");
+    err.error = Some(CodeErrorInfo {
+        log_id: None,
+        ..Default::default()
+    });
     assert_eq!(format!("{err}"), "code: 300, msg: err");
 }
 
 #[test]
 fn code_error_is_std_error() {
-    let err: Box<dyn std::error::Error> = Box::new(CodeError {
-        code: 1,
-        msg: "test".to_string(),
-        error: None,
-    });
+    let err: Box<dyn std::error::Error> = Box::new(CodeError::new(1, "test"));
     assert!(err.to_string().contains("code: 1"));
 }
 
 #[test]
 fn code_error_serde_roundtrip() {
-    let err = CodeError {
-        code: 42,
-        msg: "test error".to_string(),
-        error: Some(CodeErrorInfo {
-            log_id: Some("lid".to_string()),
-            troubleshooter: Some("http://help".to_string()),
-            details: None,
-            permission_violations: None,
-            field_violations: None,
-            helps: None,
-            message: None,
-        }),
-    };
+    let mut err = CodeError::new(42, "test error");
+    err.error = Some(CodeErrorInfo {
+        log_id: Some("lid".to_string()),
+        troubleshooter: Some("http://help".to_string()),
+        details: None,
+        permission_violations: None,
+        field_violations: None,
+        helps: None,
+        message: None,
+    });
     let json = serde_json::to_string(&err).unwrap();
     let deserialized: CodeError = serde_json::from_str(&json).unwrap();
     assert_eq!(deserialized.code, 42);
@@ -293,7 +268,7 @@ fn check_status_accepts_only_success_and_keeps_the_original_response() {
         response.status_code = code;
         let error = response.check_status().unwrap_err();
         assert!(
-            matches!(error, larksuite_oapi_sdk_rs::LarkError::Http(aioduct::Error::Status(status)) if status.as_u16() == code)
+            matches!(error, larksuite_oapi_sdk_rs::LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status {status, ..}) if status == code)
         );
         assert!(!error.to_string().contains("private body"));
         assert_eq!(response.request_id(), Some("req-1"));

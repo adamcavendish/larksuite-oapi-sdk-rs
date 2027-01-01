@@ -130,7 +130,7 @@ pub(super) async fn emit_message_event(
 
     let (decision, delivery) = state
         .begin_delivery(event)
-        .map_err(|pending| LarkError::Event(pending.detail))?;
+        .map_err(|_| crate::EventError::DeliveryPending)?;
     match decision {
         ChannelDecision::Accepted(message) => {
             for handler in &handlers.messages {

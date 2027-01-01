@@ -30,8 +30,9 @@ impl SparkUsageRange {
 
     fn validate(&self) -> Result<(), LarkError> {
         if self.end_time < self.start_time {
-            return Err(LarkError::IllegalParam(
-                "end_time precedes start_time".into(),
+            return Err(LarkError::conflict(
+                "end_time",
+                "end_time precedes start_time",
             ));
         }
         Ok(())
@@ -245,8 +246,9 @@ impl AppAvailableScopeResource<'_> {
             AvailableScopeMode::AllowAll | AvailableScopeMode::DenyAll
         ) && (body.department_ids.is_some() || body.user_ids.is_some())
         {
-            return Err(LarkError::IllegalParam(
-                "member lists require a partial scope".into(),
+            return Err(LarkError::conflict(
+                "scope",
+                "member lists require a partial scope",
             ));
         }
         if body
@@ -256,7 +258,10 @@ impl AppAvailableScopeResource<'_> {
             .flatten()
             .any(|id| id.trim().is_empty())
         {
-            return Err(LarkError::IllegalParam("scope IDs must be nonblank".into()));
+            return Err(LarkError::invalid(
+                "scope_ids",
+                "scope IDs must be nonblank",
+            ));
         }
         RestRequest::new(
             self.config,
@@ -332,7 +337,7 @@ impl ReleaseNodeResult {
                 || !url::Url::parse(link)
                     .is_ok_and(|url| matches!(url.scheme(), "http" | "https") && url.has_host())
         }) {
-            return Err(LarkError::IllegalParam("invalid approval_url".into()));
+            return Err(LarkError::invalid_parameter("approval_url"));
         }
         if self
             .operator
@@ -343,8 +348,9 @@ impl ReleaseNodeResult {
                 .as_ref()
                 .is_some_and(|message| message.chars().count() > 1024)
         {
-            return Err(LarkError::IllegalParam(
-                "release result exceeds field limits".into(),
+            return Err(LarkError::out_of_range(
+                "result",
+                "release result exceeds field limits",
             ));
         }
         Ok(())
@@ -419,8 +425,9 @@ impl AppResource<'_> {
         validate_path_id("app_id", app_id)?;
         validate_path_id("release_id", release_id)?;
         if body.node_task_id.trim().is_empty() || (body.action.is_none() && body.result.is_none()) {
-            return Err(LarkError::IllegalParam(
-                "provide node_task_id and action or result".into(),
+            return Err(LarkError::missing(
+                "node_task_id",
+                "provide node_task_id and action or result",
             ));
         }
         if let Some(result) = &body.result {

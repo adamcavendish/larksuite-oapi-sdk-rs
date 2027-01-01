@@ -201,9 +201,10 @@ impl_resp!(SetViewCardResp, ViewCard);
 
 fn validate_order(rules: &[ViewOrderRule], max: usize) -> Result<(), LarkError> {
     if rules.len() > max {
-        return Err(LarkError::IllegalParam(format!(
-            "expected at most {max} view order rules"
-        )));
+        return Err(LarkError::out_of_range(
+            "order",
+            format!("expected at most {max} view order rules"),
+        ));
     }
     for rule in rules {
         required("field", &rule.field)?;
@@ -304,8 +305,9 @@ impl ViewResource<'_> {
             required("field", field)?;
             required("operator", operator)?;
             if matches!(operator.as_str(), "empty" | "non_empty") && value.is_some() {
-                return Err(LarkError::IllegalParam(
-                    "empty and non_empty take no operand".into(),
+                return Err(LarkError::conflict(
+                    "operand",
+                    "empty and non_empty take no operand",
                 ));
             }
         }

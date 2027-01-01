@@ -14,9 +14,10 @@ use crate::constants::{
     GRANT_TYPE_JWT_BEARER, OAUTH_TOKEN_URL_PATH, TENANT_ACCESS_TOKEN_INTERNAL_URL_PATH,
     TENANT_ACCESS_TOKEN_KEY_PREFIX, TENANT_ACCESS_TOKEN_URL_PATH,
 };
-use crate::dpop::DPoPKey;
-use crate::error::LarkError;
+use crate::dpop::{DPoPError, DPoPKey};
+use crate::error::{LarkError, OAuthRejection, ResponseFieldFailure, TokenError};
 use crate::req::{ApiReq, ReqBody, RequestOption};
+use crate::resp::ApiResp;
 use crate::transport;
 
 /// An issued access token together with the protocol metadata needed to send
@@ -122,13 +123,15 @@ impl TokenManager {
         rejected: Option<&str>,
     ) -> Result<String, LarkError> {
         if config.client_assertion_provider.is_some() {
-            return Err(LarkError::ClientAssertion(
-                "AppAccessToken is not available in ClientAssertion mode".to_string(),
-            ));
+            return Err(TokenError::AppTokenUnsupported.into());
         }
 
         let cache_key = app_access_token_cache_key(&config.app_id, &config.app_secret);
-        if let Some(token) = self.cache.get(&cache_key).await?
+        if let Some(token) = self
+            .cache
+            .get(&cache_key)
+            .await
+            .map_err(|error| error.redact_provider(TokenError::CacheRead))?
             && usable_token(&token, rejected)
         {
             return Ok(token);
@@ -137,9 +140,7 @@ impl TokenManager {
         let resp = match config.app_type {
             AppType::SelfBuilt => self.fetch_self_built_app_token(config).await,
             AppType::Marketplace => {
-                let ticket = app_ticket.ok_or_else(|| {
-                    LarkError::Token("app ticket is required for marketplace apps".to_string())
-                })?;
+                let ticket = app_ticket.ok_or(TokenError::MissingAppTicket)?;
                 self.fetch_marketplace_app_token(config, ticket).await
             }
         }?;
@@ -182,7 +183,11 @@ impl TokenManager {
             &config.app_secret,
             tenant_key.unwrap_or_default(),
         );
-        if let Some(token) = self.cache.get(&cache_key).await?
+        if let Some(token) = self
+            .cache
+            .get(&cache_key)
+            .await
+            .map_err(|error| error.redact_provider(TokenError::CacheRead))?
             && usable_token(&token, rejected)
         {
             return Ok(IssuedToken::bearer(token));
@@ -191,9 +196,7 @@ impl TokenManager {
         let resp = match config.app_type {
             AppType::SelfBuilt => self.fetch_self_built_tenant_token(config).await,
             AppType::Marketplace => {
-                let ticket = app_ticket.ok_or_else(|| {
-                    LarkError::Token("app ticket is required for marketplace apps".to_string())
-                })?;
+                let ticket = app_ticket.ok_or(TokenError::MissingAppTicket)?;
                 self.fetch_marketplace_tenant_token(config, tenant_key, ticket)
                     .await
             }
@@ -214,8 +217,8 @@ impl TokenManager {
             return;
         }
         let ttl = Duration::from_secs(expires_in.saturating_sub(EXPIRY_DELTA_SECONDS));
-        if let Err(e) = self.cache.set(key, token, ttl).await {
-            tracing::warn!("access token save cache: {e}");
+        if self.cache.set(key, token, ttl).await.is_err() {
+            tracing::warn!("failed to cache access token");
         }
     }
 
@@ -241,18 +244,8 @@ impl TokenManager {
             app_secret: &config.app_secret,
         };
 
-        let resp = self
-            .token_request::<AppAccessTokenResp>(config, APP_ACCESS_TOKEN_INTERNAL_URL_PATH, &body)
-            .await?;
-
-        if resp.code != 0 {
-            return Err(LarkError::Token(format!(
-                "app access token response error: code={}, msg={}",
-                resp.code, resp.msg
-            )));
-        }
-
-        Ok(resp)
+        self.token_request::<AppAccessTokenResp>(config, APP_ACCESS_TOKEN_INTERNAL_URL_PATH, &body)
+            .await
     }
 
     async fn fetch_self_built_tenant_token(
@@ -264,22 +257,12 @@ impl TokenManager {
             app_secret: &config.app_secret,
         };
 
-        let resp = self
-            .token_request::<TenantAccessTokenResp>(
-                config,
-                TENANT_ACCESS_TOKEN_INTERNAL_URL_PATH,
-                &body,
-            )
-            .await?;
-
-        if resp.code != 0 {
-            return Err(LarkError::Token(format!(
-                "tenant access token response error: code={}, msg={}",
-                resp.code, resp.msg
-            )));
-        }
-
-        Ok(resp)
+        self.token_request::<TenantAccessTokenResp>(
+            config,
+            TENANT_ACCESS_TOKEN_INTERNAL_URL_PATH,
+            &body,
+        )
+        .await
     }
 
     async fn fetch_marketplace_app_token(
@@ -293,18 +276,8 @@ impl TokenManager {
             app_ticket,
         };
 
-        let resp = self
-            .token_request::<AppAccessTokenResp>(config, APP_ACCESS_TOKEN_URL_PATH, &body)
-            .await?;
-
-        if resp.code != 0 {
-            return Err(LarkError::Token(format!(
-                "marketplace app access token response error: code={}, msg={}",
-                resp.code, resp.msg
-            )));
-        }
-
-        Ok(resp)
+        self.token_request::<AppAccessTokenResp>(config, APP_ACCESS_TOKEN_URL_PATH, &body)
+            .await
     }
 
     async fn fetch_marketplace_tenant_token(
@@ -320,18 +293,8 @@ impl TokenManager {
             tenant_key: tenant_key.unwrap_or_default(),
         };
 
-        let resp = self
-            .token_request::<TenantAccessTokenResp>(config, TENANT_ACCESS_TOKEN_URL_PATH, &body)
-            .await?;
-
-        if resp.code != 0 {
-            return Err(LarkError::Token(format!(
-                "marketplace tenant access token response error: code={}, msg={}",
-                resp.code, resp.msg
-            )));
-        }
-
-        Ok(resp)
+        self.token_request::<TenantAccessTokenResp>(config, TENANT_ACCESS_TOKEN_URL_PATH, &body)
+            .await
     }
 
     async fn token_request<T: for<'de> Deserialize<'de>>(
@@ -349,15 +312,7 @@ impl TokenManager {
         let option = RequestOption::default();
         let api_resp = transport::raw_send(config, &api_req, &option, None).await?;
 
-        if api_resp.status_code != 200 {
-            return Err(LarkError::Token(format!(
-                "token request failed with status {}",
-                api_resp.status_code
-            )));
-        }
-
-        let resp: T = serde_json::from_slice(&api_resp.raw_body)?;
-        Ok(resp)
+        token_payload(&api_resp, path)
     }
 
     async fn oauth_token_request(
@@ -366,7 +321,7 @@ impl TokenManager {
         url: &str,
         body: &impl Serialize,
         extra_headers: Option<http::HeaderMap>,
-    ) -> Result<(u16, OAuthTokenResp, Option<DPoPKey>), LarkError> {
+    ) -> Result<(ApiResp, OAuthTokenResp, Option<DPoPKey>), LarkError> {
         let destination = crate::url_resolver::resolve(config.platform_url_resolver.as_ref(), url)?;
         let url = destination.as_str();
         let mut api_req = ApiReq::new(http::Method::POST, url);
@@ -380,24 +335,10 @@ impl TokenManager {
                 .get_or_insert_with(http::HeaderMap::new)
                 .extend(extra_headers.clone());
         }
-        let api_resp =
+        let mut api_resp =
             transport::raw_send_resolved_absolute_url(config, &api_req, &option, None).await?;
 
-        // A policy denial can arrive at a non-200 HTTP status. Preserve its
-        // business code rather than reducing it to an HTTP status string.
-        let parsed = serde_json::from_slice::<OAuthTokenResp>(&api_resp.raw_body);
-        if api_resp.status_code != 200
-            && !matches!(&parsed, Ok(resp) if resp.code != 0)
-            && !(config.app_type == AppType::Marketplace
-                && matches!(&parsed, Ok(resp) if !resp.error.is_empty() || !resp.error_description.is_empty()))
-        {
-            return Err(LarkError::Token(format!(
-                "oauth token request failed with status {}",
-                api_resp.status_code
-            )));
-        }
-
-        let mut parsed = parsed?;
+        let mut parsed = decode_assertion_response(&api_resp, config.app_type)?;
         // Checking for rotation must not generate a replacement for a removed key.
         if let Some(key) = &signing_key
             && config.dpop_key.is_none()
@@ -405,14 +346,12 @@ impl TokenManager {
             let current = config
                 .dpop_key_store
                 .load(&config.dpop_key_id)
-                .map_err(|err| LarkError::DPoPBinding(err.to_string()))?;
+                .map_err(|reason| api_resp.dpop_grant_error(reason))?;
             if current
                 .as_ref()
                 .is_none_or(|current| current.thumbprint() != key.thumbprint())
             {
-                return Err(LarkError::DPoPBinding(
-                    "DPoP key changed during token issuance".into(),
-                ));
+                return Err(api_resp.dpop_grant_error(DPoPError::KeyChanged));
             }
         }
         if config.app_type != AppType::Marketplace
@@ -432,15 +371,13 @@ impl TokenManager {
                 )
                 .await?;
                 signing_key = None;
-                parsed = serde_json::from_slice(&plain.raw_body)?;
+                parsed = decode_assertion_response(&plain, config.app_type)?;
+                api_resp = plain;
             } else {
-                return Err(LarkError::DPoPBinding(format!(
-                    "token endpoint returned {:?} for a DPoP request",
-                    parsed.token_type
-                )));
+                return Err(api_resp.dpop_grant_error(DPoPError::ExpectedBoundToken));
             }
         }
-        Ok((api_resp.status_code, parsed, signing_key))
+        Ok((api_resp, parsed, signing_key))
     }
 
     async fn get_tenant_token_by_client_assertion(
@@ -459,7 +396,7 @@ impl TokenManager {
                 GRANT_TYPE_CLIENT_CREDENTIALS,
                 tenant_key
                     .filter(|key| !key.trim().is_empty())
-                    .ok_or_else(|| LarkError::IllegalParam("tenant key is empty".to_string()))?,
+                    .ok_or_else(|| LarkError::missing("tenant_key", "tenant key is empty"))?,
             ),
             AppType::SelfBuilt => (GRANT_TYPE_JWT_BEARER, tenant_key.unwrap_or_default()),
         };
@@ -472,7 +409,11 @@ impl TokenManager {
         );
 
         if config.enable_token_cache
-            && let Some(token) = self.cache.get(&token_key).await?
+            && let Some(token) = self
+                .cache
+                .get(&token_key)
+                .await
+                .map_err(|error| error.redact_provider(TokenError::CacheRead))?
         {
             if let Ok(cached) = serde_json::from_str::<CachedIssuedToken>(&token) {
                 let binding = if cached.token_type.eq_ignore_ascii_case("DPoP") {
@@ -511,16 +452,16 @@ impl TokenManager {
             // Reissue without deleting a newer value another request may have stored.
         }
 
-        let provider = config.client_assertion_provider.as_ref().ok_or_else(|| {
-            LarkError::ClientAssertion("client assertion provider is not configured".to_string())
-        })?;
-        let assertion = provider.retrieve_token(&aud).await.map_err(|e| {
-            LarkError::ClientAssertion(format!("retrieve client assertion token failed: {e}"))
-        })?;
+        let provider = config
+            .client_assertion_provider
+            .as_ref()
+            .ok_or(TokenError::MissingAssertionProvider)?;
+        let assertion = provider
+            .retrieve_token(&aud)
+            .await
+            .map_err(|error| error.redact_provider(TokenError::AssertionProvider))?;
         if assertion.value.is_empty() {
-            return Err(LarkError::ClientAssertion(
-                "client assertion token is empty".to_string(),
-            ));
+            return Err(TokenError::EmptyAssertion.into());
         }
 
         let request_url = if let Some(ref target) = assertion.target_info {
@@ -540,7 +481,7 @@ impl TokenManager {
             headers.insert(
                 crate::constants::HEADER_X_TARGET_SERVICE,
                 http::HeaderValue::from_str(&aud)
-                    .map_err(|e| LarkError::ClientAssertion(e.to_string()))?,
+                    .map_err(|_| LarkError::invalid_parameter("target_service"))?,
             );
             Some(headers)
         } else {
@@ -553,90 +494,29 @@ impl TokenManager {
             client_id: &config.app_id,
             tenant_key: (config.app_type == AppType::Marketplace).then_some(tenant_key),
         };
-        let (status_code, resp, signing_key) = self
+        let (api_resp, resp, signing_key) = self
             .oauth_token_request(config, &request_url, &body, extra_headers)
             .await?;
 
+        if resp.access_token.trim().is_empty() {
+            return Err(api_resp.missing_field("access_token"));
+        }
         if config.app_type == AppType::Marketplace {
-            if status_code != 200
-                || resp.code != 0
-                || !resp.error.is_empty()
-                || !resp.error_description.is_empty()
-            {
-                let mut message = format!("ISV tenant token exchange failed (HTTP {status_code})");
-                if !resp.error.is_empty() {
-                    message.push_str(&format!(", error: {}", resp.error));
-                }
-                if !resp.error_description.is_empty() {
-                    message.push_str(&format!(", error_description: {}", resp.error_description));
-                }
-                return Err(LarkError::OAuthTokenRejected {
-                    code: resp.code,
-                    message,
-                    challenge_url: resp
-                        .data
-                        .as_ref()
-                        .and_then(|data| data.challenge_url.clone()),
-                    hint: resp.data.as_ref().and_then(|data| data.cli_hint.clone()),
-                });
+            if resp.expires_in == 0 {
+                return Err(api_resp.invalid_field("expires_in", ResponseFieldFailure::Invalid));
             }
-            if resp.access_token.is_empty()
-                || resp.expires_in == 0
-                || !resp.token_type.eq_ignore_ascii_case("Bearer")
-            {
-                let message = if resp.access_token.is_empty() {
-                    "access_token is empty"
-                } else if resp.expires_in == 0 {
-                    "expires_in must be positive"
-                } else {
-                    "token_type must be Bearer"
-                };
-                return Err(LarkError::ClientAssertion(format!(
-                    "invalid ISV tenant token response: {message}"
-                )));
+            if !resp.token_type.eq_ignore_ascii_case("Bearer") {
+                return Err(api_resp.invalid_field("token_type", ResponseFieldFailure::Invalid));
             }
         }
-
-        if resp.code != 0 {
-            let message = if !resp.error_description.is_empty() {
-                &resp.error_description
-            } else if !resp.msg.is_empty() {
-                &resp.msg
-            } else {
-                &resp.error
-            };
-            return Err(LarkError::OAuthTokenRejected {
-                code: resp.code,
-                message: message.to_string(),
-                challenge_url: resp
-                    .data
-                    .as_ref()
-                    .and_then(|data| data.challenge_url.clone()),
-                hint: resp.data.as_ref().and_then(|data| data.cli_hint.clone()),
-            });
-        }
-        if resp.access_token.is_empty() {
-            let msg = if !resp.error_description.is_empty() {
-                &resp.error_description
-            } else if !resp.error.is_empty() {
-                &resp.error
-            } else {
-                "oauth token response missing access token"
-            };
-            return Err(LarkError::ClientAssertion(msg.to_string()));
-        }
-
         let token_type = if resp.token_type.is_empty() {
             "Bearer"
         } else {
             &resp.token_type
         };
         let dpop_binding = if token_type.eq_ignore_ascii_case("DPoP") {
-            let key = signing_key.ok_or_else(|| {
-                LarkError::DPoPBinding(
-                    "token endpoint returned DPoP without a request proof".into(),
-                )
-            })?;
+            let key =
+                signing_key.ok_or_else(|| api_resp.dpop_grant_error(DPoPError::MissingProofKey))?;
             Some(crate::dpop::DPoPBinding::new(
                 resp.access_token.clone(),
                 key,
@@ -653,9 +533,9 @@ impl TokenManager {
                 .map(|binding| binding.key_thumbprint()),
         };
         if config.enable_token_cache && usable_token(&resp.access_token, rejected) {
-            let cached = serde_json::to_string(&cached)?;
-            if let Err(e) = self.cache.set(&token_key, &cached, ttl).await {
-                tracing::warn!("client assertion tenant access token save cache: {e}");
+            let cached = serde_json::to_string(&cached).map_err(LarkError::json_encode)?;
+            if self.cache.set(&token_key, &cached, ttl).await.is_err() {
+                tracing::warn!("failed to cache client assertion tenant access token");
             }
         }
 
@@ -713,7 +593,7 @@ fn dpop_option(config: &Config, url: &str) -> Result<(RequestOption, Option<DPoP
     let mut headers = http::HeaderMap::new();
     headers.insert(
         "DPoP",
-        http::HeaderValue::from_str(&proof).map_err(|e| LarkError::DPoPBinding(e.to_string()))?,
+        http::HeaderValue::from_str(&proof).map_err(|_| DPoPError::InvalidProofHeader)?,
     );
     option.headers = Some(headers);
     Ok((option, Some(key)))
@@ -758,18 +638,28 @@ impl AppTicketManager {
 
     pub async fn get(&self, config: &Config) -> Result<Option<String>, LarkError> {
         let key = format!("{APP_TICKET_KEY_PREFIX}-{}", config.app_id);
-        let ticket = self.cache.get(&key).await?;
+        let ticket = self
+            .cache
+            .get(&key)
+            .await
+            .map_err(|error| error.redact_provider(TokenError::CacheRead))?;
 
         if ticket.is_none() {
             self.apply_app_ticket(config).await?;
         }
 
-        self.cache.get(&key).await
+        self.cache
+            .get(&key)
+            .await
+            .map_err(|error| error.redact_provider(TokenError::CacheRead))
     }
 
     pub async fn set(&self, app_id: &str, value: &str, ttl: Duration) -> Result<(), LarkError> {
         let key = format!("{APP_TICKET_KEY_PREFIX}-{app_id}");
-        self.cache.set(&key, value, ttl).await
+        self.cache
+            .set(&key, value, ttl)
+            .await
+            .map_err(|error| error.redact_provider(TokenError::CacheWrite))
     }
 
     pub(crate) async fn apply_app_ticket(&self, config: &Config) -> Result<(), LarkError> {
@@ -783,8 +673,8 @@ impl AppTicketManager {
         api_req.supported_access_token_types = vec![AccessTokenType::None];
 
         let option = RequestOption::default();
-        transport::raw_send(config, &api_req, &option, None).await?;
-
+        let response = transport::raw_send(config, &api_req, &option, None).await?;
+        token_payload::<ResendAppTicketResponse>(&response, APPLY_APP_TICKET_PATH)?;
         Ok(())
     }
 }
@@ -811,10 +701,6 @@ struct MarketplaceTenantAccessTokenReq<'a> {
 #[derive(Deserialize)]
 struct AppAccessTokenResp {
     #[serde(default)]
-    code: i64,
-    #[serde(default)]
-    msg: String,
-    #[serde(default)]
     expire: u64,
     #[serde(default)]
     app_access_token: String,
@@ -822,10 +708,6 @@ struct AppAccessTokenResp {
 
 #[derive(Deserialize)]
 struct TenantAccessTokenResp {
-    #[serde(default)]
-    code: i64,
-    #[serde(default)]
-    msg: String,
     #[serde(default)]
     expire: u64,
     #[serde(default)]
@@ -851,14 +733,6 @@ struct OAuthTokenReq<'a> {
 #[derive(Deserialize)]
 struct OAuthTokenResp {
     #[serde(default)]
-    code: i64,
-    #[serde(default)]
-    msg: String,
-    #[serde(default)]
-    error: String,
-    #[serde(default)]
-    error_description: String,
-    #[serde(default)]
     access_token: String,
     #[serde(default)]
     expires_in: u64,
@@ -874,8 +748,6 @@ struct OAuthTokenResp {
     #[serde(default)]
     status_message: Option<String>,
     #[serde(default)]
-    data: Option<OAuthTokenErrorData>,
-    #[serde(default)]
     #[allow(dead_code)]
     token_type: String,
 }
@@ -888,10 +760,91 @@ struct CachedIssuedToken {
     dpop_jkt: Option<String>,
 }
 
-#[derive(Deserialize)]
-struct OAuthTokenErrorData {
-    challenge_url: Option<String>,
-    cli_hint: Option<String>,
+fn token_payload<T: for<'de> Deserialize<'de>>(
+    response: &ApiResp,
+    path: &str,
+) -> Result<T, LarkError> {
+    if let Some(error) = response.private_rejection("access token request rejected") {
+        return Err(error.into());
+    }
+    if response.status_code != 200 {
+        return Err(response.status_error());
+    }
+    // Legacy endpoints may omit a success code. Never accept a malformed
+    // code, absent token or blank token as authorization to send a resource.
+    #[derive(Deserialize)]
+    struct Grant {
+        #[serde(default, rename = "code")]
+        _code: i64,
+        app_access_token: Option<String>,
+        tenant_access_token: Option<String>,
+    }
+    if path != APPLY_APP_TICKET_PATH {
+        let grant: Grant = response.decode_private()?;
+        let (field, token) = match path {
+            APP_ACCESS_TOKEN_INTERNAL_URL_PATH | APP_ACCESS_TOKEN_URL_PATH => {
+                ("app_access_token", grant.app_access_token)
+            }
+            _ => ("tenant_access_token", grant.tenant_access_token),
+        };
+        let token = token.ok_or_else(|| response.missing_field(field))?;
+        if token.trim().is_empty() {
+            return Err(response.invalid_field(field, ResponseFieldFailure::Invalid));
+        }
+    }
+    response.decode_private()
+}
+
+fn decode_assertion_response(
+    response: &ApiResp,
+    app_type: AppType,
+) -> Result<OAuthTokenResp, LarkError> {
+    // Inspect rejection signals before decoding any credentials. A malformed
+    // success field must never mask a denial or reach the token cache.
+    #[derive(Deserialize)]
+    struct Grant {
+        code: Option<i64>,
+        error: Option<serde_json::Value>,
+        error_description: Option<serde_json::Value>,
+        log_id: Option<serde_json::Value>,
+    }
+    let grant: Grant = match response.decode_private() {
+        Ok(grant) => grant,
+        Err(_) if response.status_code != 200 => return Err(response.status_error()),
+        Err(error) => return Err(error),
+    };
+    let code = grant.code.filter(|code| *code != 0);
+    let error = grant
+        .error
+        .as_ref()
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    let has_description = grant
+        .error_description
+        .as_ref()
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|message| !message.is_empty());
+    if code.is_some() || !error.is_empty() || (app_type == AppType::Marketplace && has_description)
+    {
+        let id = [
+            grant.log_id.as_ref(),
+            grant.error.as_ref().and_then(|value| value.get("log_id")),
+        ]
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .find(|id| !id.trim().is_empty());
+        return Err(LarkError::OAuthTokenRejected {
+            code,
+            reason: OAuthRejection::from_name(error),
+            status: Some(response.status_code),
+            log_id: response.diagnostic_id().or(id).map(str::to_owned),
+        });
+    }
+    if response.status_code != 200 {
+        return Err(response.status_error());
+    }
+    response.decode_private()
 }
 
 pub(crate) fn resolve_oauth_base_url(config: &Config) -> String {
@@ -908,12 +861,12 @@ pub(crate) fn resolve_oauth_base_url(config: &Config) -> String {
 }
 
 pub(crate) fn extract_aud_from_url(url: &str) -> Result<String, LarkError> {
-    let parsed = url::Url::parse(url)
-        .map_err(|e| LarkError::ClientAssertion(format!("invalid oauth base url: {e}")))?;
+    let parsed =
+        url::Url::parse(url).map_err(|_| LarkError::invalid_parameter("oauth_base_url"))?;
     parsed
         .host_str()
         .map(|h| h.to_string())
-        .ok_or_else(|| LarkError::ClientAssertion("oauth base url has no host".to_string()))
+        .ok_or_else(|| LarkError::invalid_parameter("oauth_base_url"))
 }
 
 // ── Public token endpoint types (matching Go SDK) ──
@@ -1014,7 +967,7 @@ pub(crate) async fn token_endpoint<Req: Serialize, Resp: for<'de> Deserialize<'d
     let option = RequestOption::default();
     let api_resp = transport::raw_send(config, &api_req, &option, None).await?;
 
-    let resp: Resp = serde_json::from_slice(&api_resp.raw_body)?;
+    let resp: Resp = token_payload(&api_resp, path)?;
     Ok((api_resp, resp))
 }
 

@@ -913,8 +913,9 @@ impl CostCenterV2Resource<'_> {
             .page_size
             .is_some_and(|size| !(1..=100).contains(&size))
         {
-            return Err(LarkError::IllegalParam(
-                "page_size must be between 1 and 100".into(),
+            return Err(LarkError::out_of_range(
+                "page_size",
+                "page_size must be between 1 and 100",
             ));
         }
         RestRequest::new(
@@ -947,8 +948,9 @@ impl CostCenterV2Resource<'_> {
             .page_size
             .is_some_and(|size| !(1..=100).contains(&size))
         {
-            return Err(LarkError::IllegalParam(
-                "page_size must be between 1 and 100".into(),
+            return Err(LarkError::out_of_range(
+                "page_size",
+                "page_size must be between 1 and 100",
             ));
         }
         RestRequest::new(
@@ -1178,8 +1180,9 @@ impl ProcessStartResource<'_> {
                 .as_deref()
                 .is_none_or(|id| id.trim().is_empty())
         {
-            return Err(LarkError::IllegalParam(
-                "a user-initiated process requires initiator_id".into(),
+            return Err(LarkError::missing(
+                "initiator_id",
+                "a user-initiated process requires initiator_id",
             ));
         }
         RestRequest::new(

@@ -115,10 +115,10 @@ impl<'a> NoteResource<'a> {
         validate_user_json(self.config, option)?;
         validate_path_id("note_id", query.note_id)?;
         if query.locale.trim().is_empty() {
-            return Err(LarkError::IllegalParam("blank transcript locale".into()));
+            return Err(LarkError::missing("locale", "blank transcript locale"));
         }
         if matches!(query.cursor_id, Some("" | "0")) {
-            return Err(LarkError::IllegalParam("invalid transcript cursor".into()));
+            return Err(LarkError::invalid("cursor", "invalid transcript cursor"));
         }
         let response = RestRequest::new(
             self.config,
@@ -135,9 +135,7 @@ impl<'a> NoteResource<'a> {
         .send_response::<NoteTranscriptData, NoteTranscriptResp>()
         .await?;
         if response.data.is_none() {
-            return Err(response
-                .api_resp
-                .invalid_sensitive_response("VC note transcript", "missing page data"));
+            return Err(response.api_resp.missing_field("data"));
         }
         Ok(response)
     }

@@ -556,7 +556,7 @@ impl<'a> NodeResource<'a> {
             .as_deref()
             .is_none_or(|kind| kind.trim().is_empty())
         {
-            return Err(LarkError::IllegalParam("missing document type".into()));
+            return Err(LarkError::missing("document_type", "missing document type"));
         }
         if let Some(parent) = body
             .parent_wiki_token
@@ -583,9 +583,7 @@ impl<'a> NodeResource<'a> {
             .and_then(MoveDocsToWikiData::outcome)
             .is_none()
         {
-            return Err(response
-                .api_resp
-                .invalid_sensitive_response("Wiki move", "missing move outcome"));
+            return Err(response.api_resp.missing_field("data"));
         }
         Ok(response)
     }
@@ -731,8 +729,9 @@ fn require_user_token_for_department(
             .as_deref()
             .is_none_or(|token| token.trim().is_empty())
     {
-        return Err(LarkError::IllegalParam(
-            "Wiki department membership changes require a user access token".into(),
+        return Err(LarkError::missing(
+            "user_access_token",
+            "Wiki department membership changes require a user access token",
         ));
     }
     Ok(())

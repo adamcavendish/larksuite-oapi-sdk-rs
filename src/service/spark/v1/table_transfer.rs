@@ -2,7 +2,7 @@
 
 use serde::Deserialize;
 
-use super::sensitive_response::{invalid_response, required_segment};
+use super::sensitive_response::required_segment;
 use super::{AppTableResource, SparkEnvironment, require_app_user};
 use crate::constants::AccessTokenType;
 use crate::error::LarkError;
@@ -124,15 +124,16 @@ impl_resp!(SparkTableImportResp, SparkTableImportResult);
 fn table_name(table: &str) -> Result<&str, LarkError> {
     let table = table.trim();
     if table.is_empty() {
-        return Err(LarkError::IllegalParam("a table name is required".into()));
+        return Err(LarkError::missing("table_name", "a table name is required"));
     }
     Ok(table)
 }
 
 fn validate_file(name: &str, size: usize) -> Result<(), LarkError> {
     if size > MAX_BYTES {
-        return Err(LarkError::IllegalParam(
-            "Spark table import exceeds 1 MiB".into(),
+        return Err(LarkError::out_of_range(
+            "file",
+            "Spark table import exceeds 1 MiB",
         ));
     }
     if name.contains(['/', '\\', '"'])
@@ -142,8 +143,9 @@ fn validate_file(name: &str, size: usize) -> Result<(), LarkError> {
                 && (ext.eq_ignore_ascii_case("csv") || ext.eq_ignore_ascii_case("json"))
         })
     {
-        return Err(LarkError::IllegalParam(
-            "expected a bare CSV or JSON file name".into(),
+        return Err(LarkError::invalid(
+            "file_name",
+            "expected a bare CSV or JSON file name",
         ));
     }
     Ok(())
@@ -165,8 +167,9 @@ impl AppTableResource<'_> {
         let app_id = required_segment("app_id", query.app_id)?;
         let table = table_name(query.table)?;
         if !(1..=MAX_ROWS).contains(&query.limit) {
-            return Err(LarkError::IllegalParam(
-                "expected a row limit of 1 to 5000".into(),
+            return Err(LarkError::out_of_range(
+                "limit",
+                "expected a row limit of 1 to 5000",
             ));
         }
         let download = RestRequest::new(
@@ -232,29 +235,22 @@ async fn read_export(download: DownloadStreamResp) -> Result<DownloadResp, LarkE
     } = download;
     // The transport replays buffered non-2xx JSON through the stream as well.
     api_resp.raw_body.clear();
-    while let Some(chunk) = body
-        .next_chunk()
-        .await
-        .map_err(|_| resource.body_error(&api_resp))?
-    {
+    while let Some(chunk) = body.next_chunk().await? {
         if chunk.len() > MAX_BYTES - api_resp.raw_body.len() {
-            return Err(invalid_response(resource, &api_resp, "file exceeds 1 MiB"));
+            return Err(api_resp.body_too_large());
         }
         api_resp.raw_body.extend_from_slice(&chunk);
     }
     // A gateway may send a business error with HTTP 200 and a file media type.
     // Check only top-level objects, leaving JSON arrays and other file bytes intact.
     if api_resp.raw_body.trim_ascii_start().starts_with(b"{")
-        && let Err(error @ LarkError::Api(_)) = api_resp.decode_json::<serde::de::IgnoredAny>()
+        && let Err(error @ LarkError::Api(_)) =
+            api_resp.decode_json_for::<serde::de::IgnoredAny>(Some(resource))
     {
-        return Err(resource.redact_error(&api_resp, error));
+        return Err(error);
     }
     if api_resp.status_code != 200 {
-        return Err(invalid_response(
-            resource,
-            &api_resp,
-            "unexpected HTTP status",
-        ));
+        return Err(api_resp.status_error());
     }
     Ok(DownloadResp {
         data: api_resp.raw_body.clone(),

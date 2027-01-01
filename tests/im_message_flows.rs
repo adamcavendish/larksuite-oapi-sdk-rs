@@ -132,7 +132,7 @@ async fn im_writes_retry_after_504_only_with_a_nonblank_uuid() {
             if uuid == Some(" ") {
                 assert!(matches!(
                     result,
-                    Err(LarkError::InvalidParameter { field: "uuid", .. })
+                    Err(LarkError::IllegalParam(reason)) if reason.field == "uuid"
                 ));
                 assert!(requests.is_empty());
             } else if uuid == Some("same-message") {
@@ -146,7 +146,12 @@ async fn im_writes_retry_after_504_only_with_a_nonblank_uuid() {
                     );
                 }
             } else {
-                assert!(matches!(result, Err(LarkError::ServerTimeout(_))));
+                assert!(matches!(
+                    result,
+                    Err(LarkError::Transport(
+                        larksuite_oapi_sdk_rs::TransportError::Status { status: 504, .. }
+                    ))
+                ));
                 assert_eq!(requests.len(), 1);
             }
             handle.abort();
@@ -251,7 +256,7 @@ async fn forwarding_retries_only_the_same_target_with_a_nonblank_uuid() {
                 if uuid == Some(" ") {
                     assert!(matches!(
                         result,
-                        Err(LarkError::InvalidParameter { field: "uuid", .. })
+                        Err(LarkError::IllegalParam(reason)) if reason.field == "uuid"
                     ));
                     assert!(sent.is_empty());
                 } else if uuid == Some("stable") {
@@ -259,7 +264,12 @@ async fn forwarding_retries_only_the_same_target_with_a_nonblank_uuid() {
                     assert_eq!(sent.len(), 2);
                 } else {
                     assert!(
-                        matches!(result, Err(LarkError::ServerTimeout(_))),
+                        matches!(
+                            result,
+                            Err(LarkError::Transport(
+                                larksuite_oapi_sdk_rs::TransportError::Status { status: 504, .. }
+                            ))
+                        ),
                         "{operation:?} {uuid:?}: {result:?}"
                     );
                     assert_eq!(sent.len(), 1);
@@ -292,7 +302,7 @@ async fn forwarding_never_follows_redirects_even_with_a_uuid() {
                     .await;
                 server.abort();
                 assert!(
-                    matches!(result, Err(LarkError::Http(aioduct::Error::Status(code))) if code == status)
+                    matches!(result, Err(LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status {status: code, ..})) if code == status)
                 );
                 assert_eq!(requests.lock().unwrap().len(), 1);
             }
@@ -562,11 +572,21 @@ async fn im_uploads_do_not_replay_after_a_gateway_timeout_redirect_or_token_reje
             assert!(body.contains("upload-content"));
             let error = result.unwrap_err();
             match status {
-                307 => assert!(
-                    matches!(error, LarkError::Http(aioduct::Error::Status(code)) if code == 307)
-                ),
+                307 => assert!(matches!(
+                    error,
+                    LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status {
+                        status: 307,
+                        ..
+                    })
+                )),
                 401 => assert!(matches!(error, LarkError::Api(error) if error.code == 99991663)),
-                _ => assert!(matches!(error, LarkError::ServerTimeout(_))),
+                _ => assert!(matches!(
+                    error,
+                    LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status {
+                        status: 504,
+                        ..
+                    })
+                )),
             }
         }
     }
@@ -628,9 +648,7 @@ async fn creates_and_replies_reject_redirects_with_or_without_a_key() {
                     .await
                     .map(|_| ())
             };
-            assert!(
-                matches!(result, Err(LarkError::Http(aioduct::Error::Status(code))) if code == 307)
-            );
+            assert_eq!(result.unwrap_err().status(), Some(307));
             assert_eq!(requests.lock().unwrap().len(), 1);
             handle.abort();
         }
@@ -684,10 +702,7 @@ fn interactive_message_update_requires_shared_card_patch() {
         assert!(CreateMessageReqBody::interactive_card("oc_group", &document).is_ok());
         assert!(matches!(
             PatchMessageReqBody::interactive_card(&document),
-            Err(LarkError::InvalidParameter {
-                field: "config.update_multi",
-                ..
-            })
+            Err(LarkError::IllegalParam(reason)) if reason.field == "config.update_multi"
         ));
     }
 }
@@ -1110,10 +1125,13 @@ async fn batch_diagnostics_hide_ids_and_bodies_for_typed_and_raw_reads() {
     };
     assert_eq!(error.code, 9499);
     assert_eq!(error.error.unwrap().log_id.as_deref(), Some("safe-id"));
-    assert!(matches!(limited, LarkError::RateLimited(_)));
+    assert!(matches!(
+        limited,
+        LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status { status: 429, .. })
+    ));
     assert!(limited.to_string().contains("99991400"));
     assert!(limited.to_string().contains("safe-id"));
-    assert!(matches!(malformed, LarkError::Http(_)));
+    assert!(matches!(malformed, LarkError::Transport(_)));
     for (method, path) in [
         (
             http::Method::GET,
@@ -1889,7 +1907,7 @@ async fn raw_delivery_only_replays_an_unambiguous_key_in_the_protocol_field() {
                     );
                 }
             } else {
-                assert!(matches!(result, Err(LarkError::ServerTimeout(_))));
+                assert_eq!(result.unwrap_err().status(), Some(504));
                 assert_eq!(sent.len(), 1);
             }
         }
@@ -1973,7 +1991,7 @@ async fn delivery_reuses_the_resolved_target_and_refuses_a_lost_forwarding_key()
         .await;
     assert!(matches!(
         result,
-        Err(LarkError::InvalidParameter { field: "uuid", .. })
+        Err(LarkError::IllegalParam(reason)) if reason.field == "uuid"
     ));
     server.abort();
     let sent = requests.lock().unwrap();
@@ -2181,10 +2199,7 @@ async fn invalid_raw_message_paths_and_gateway_bases_fail_before_token_lookup() 
             .await;
         assert!(matches!(
             result,
-            Err(LarkError::InvalidParameter {
-                field: "base_url",
-                ..
-            })
+            Err(LarkError::IllegalParam(reason)) if reason.field == "base_url"
         ));
     }
     let option = RequestOption {
@@ -2199,10 +2214,7 @@ async fn invalid_raw_message_paths_and_gateway_bases_fail_before_token_lookup() 
         .await;
     assert!(matches!(
         result,
-        Err(LarkError::InvalidParameter {
-            field: "file_upload",
-            ..
-        })
+        Err(LarkError::IllegalParam(reason)) if reason.field == "file_upload"
     ));
     server.abort();
     assert!(requests.lock().unwrap().is_empty());

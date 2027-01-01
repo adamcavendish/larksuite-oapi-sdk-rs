@@ -135,9 +135,10 @@ impl TodoOperation<'_> {
             }
             _ => return Ok(()),
         };
-        Err(LarkError::IllegalParam(format!(
-            "todo_items[{index}].{field} must not be blank"
-        )))
+        Err(LarkError::missing(
+            "todo_items",
+            format!("todo_items[{index}].{field} must not be blank"),
+        ))
     }
 }
 
@@ -398,8 +399,9 @@ pub struct MinutesResource<'a> {
 fn validate_minute_token(minute_token: &str) -> Result<(), LarkError> {
     validate_path_id("minute_token", minute_token)?;
     if minute_token.chars().any(is_unsafe_token_char) {
-        return Err(LarkError::IllegalParam(
-            "expected a bare minute token".into(),
+        return Err(LarkError::invalid(
+            "minute_token",
+            "expected a bare minute token",
         ));
     }
     Ok(())
@@ -483,7 +485,7 @@ impl<'a> MinutesResource<'a> {
         validate_user_json(self.config, option)?;
         validate_minute_token(minute_token)?;
         if topic.trim().is_empty() {
-            return Err(LarkError::IllegalParam("topic must not be blank".into()));
+            return Err(LarkError::missing("topic", "topic must not be blank"));
         }
 
         #[derive(Serialize)]
@@ -520,7 +522,7 @@ impl<'a> MinutesResource<'a> {
         validate_user_json(self.config, option)?;
         validate_minute_token(minute_token)?;
         if summary.trim().is_empty() {
-            return Err(LarkError::IllegalParam("summary must not be blank".into()));
+            return Err(LarkError::missing("summary", "summary must not be blank"));
         }
 
         #[derive(Serialize)]
@@ -558,8 +560,9 @@ impl<'a> MinutesResource<'a> {
         validate_user_json(self.config, option)?;
         validate_minute_token(minute_token)?;
         if operations.is_empty() {
-            return Err(LarkError::IllegalParam(
-                "todo_items must not be empty".into(),
+            return Err(LarkError::missing(
+                "todo_items",
+                "todo_items must not be empty",
             ));
         }
         for (index, operation) in operations.iter().enumerate() {
@@ -620,7 +623,7 @@ impl<'a> MinutesResource<'a> {
             || file_token.contains(['?', '#', '%'])
             || file_token.chars().any(char::is_control)
         {
-            return Err(LarkError::IllegalParam("invalid file_token".into()));
+            return Err(LarkError::invalid_parameter("file_token"));
         }
         RestRequest::new(
             self.config,

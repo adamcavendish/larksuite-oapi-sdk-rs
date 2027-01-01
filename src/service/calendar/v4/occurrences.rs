@@ -44,8 +44,9 @@ impl<'a> CalendarEventResource<'a> {
         validate_path_id("calendar_id", calendar_id)?;
         validate_user_or_tenant_json(self.config, option)?;
         if start_time > end_time || start_time.abs_diff(end_time) >= (VIEW_SECONDS << MAX_DEPTH) {
-            return Err(LarkError::IllegalParam(
-                "calendar view requires ordered Unix seconds spanning at most 1024 windows of 40 days".into(),
+            return Err(LarkError::out_of_range(
+                "time_range",
+                "calendar view requires ordered Unix seconds spanning at most 1024 windows of 40 days",
             ));
         }
 
@@ -66,12 +67,9 @@ impl<'a> CalendarEventResource<'a> {
                     .await;
                 match response {
                     Ok(response) => {
-                        let data = response.data.ok_or_else(|| {
-                            response.api_resp.invalid_sensitive_response(
-                                "Calendar event",
-                                "missing instance view data",
-                            )
-                        })?;
+                        let data = response
+                            .data
+                            .ok_or_else(|| response.api_resp.missing_field("data"))?;
                         results.extend(data.items.into_iter().filter(|item| {
                             occurrence_key(item).is_none_or(|key| seen.insert(key))
                         }));
@@ -164,15 +162,11 @@ impl InstancesEventIterator<'_> {
             }
             .instances_by_query(&query, option)
             .await?;
-            let data = response.data.ok_or_else(|| {
-                response
-                    .api_resp
-                    .invalid_sensitive_response("Calendar event", "missing instances data")
-            })?;
+            let data = response
+                .data
+                .ok_or_else(|| response.api_resp.missing_field("data"))?;
             if data.has_more == Some(true) && data.page_token.as_deref().is_none_or(str::is_empty) {
-                return Err(response
-                    .api_resp
-                    .invalid_sensitive_response("Calendar event", "missing instances cursor"));
+                return Err(response.api_resp.missing_field("data.page_token"));
             }
             Ok((Some(data.items), data.page_token, data.has_more))
         })

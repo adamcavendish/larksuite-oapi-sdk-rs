@@ -28,8 +28,9 @@ impl FileResource<'_> {
         validate_user_or_tenant_json(self.config, option)?;
         validate_path_id("file_token", file_token)?;
         if file_type.trim().is_empty() || new_title.trim().is_empty() {
-            return Err(LarkError::IllegalParam(
-                "file_type and new_title are required".into(),
+            return Err(LarkError::missing(
+                "new_title",
+                "file_type and new_title are required",
             ));
         }
         RestRequest::new(
@@ -161,20 +162,22 @@ impl<'a> CreateFileCommentV2ReqBody<'a> {
 
     fn validate(&self) -> Result<(), LarkError> {
         if self.file_type.trim().is_empty() || self.reply_elements.is_empty() {
-            return Err(LarkError::IllegalParam(
-                "file_type and reply_elements are required".into(),
+            return Err(LarkError::missing(
+                "reply_elements",
+                "file_type and reply_elements are required",
             ));
         }
         if let Some(anchor) = &self.anchor {
             if anchor.block_id.trim().is_empty() {
-                return Err(LarkError::IllegalParam(
-                    "anchor.block_id is required".into(),
-                ));
+                return Err(LarkError::missing_parameter("anchor.block_id"));
             }
             if anchor.sheet_row.is_some() != anchor.sheet_col.is_some()
                 || anchor.sheet_col.is_some_and(|col| col > 100_000)
             {
-                return Err(LarkError::IllegalParam("invalid sheet coordinates".into()));
+                return Err(LarkError::invalid(
+                    "coordinates",
+                    "invalid sheet coordinates",
+                ));
             }
         }
         let mut characters = 0;
@@ -193,12 +196,16 @@ impl<'a> CreateFileCommentV2ReqBody<'a> {
                 }
             };
             if !valid {
-                return Err(LarkError::IllegalParam("invalid comment element".into()));
+                return Err(LarkError::invalid(
+                    "reply_elements",
+                    "invalid comment element",
+                ));
             }
         }
         if characters > 10_000 {
-            return Err(LarkError::IllegalParam(
-                "combined comment text exceeds 10000 characters".into(),
+            return Err(LarkError::out_of_range(
+                "text",
+                "combined comment text exceeds 10000 characters",
             ));
         }
         Ok(())

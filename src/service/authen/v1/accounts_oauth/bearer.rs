@@ -4,7 +4,8 @@ use super::{
     AccountsGrant, AccountsPost, AccountsTokenResponse, DevicePoll, decode_grant, grant_rejection,
 };
 use crate::constants::{ERR_CODE_DEVICE_AUTHORIZATION_PENDING, OAUTH_TOKEN_URL_PATH};
-use crate::error::LarkError;
+use crate::dpop::DPoPError;
+use crate::error::{LarkError, TimeoutPhase, TransportError};
 use crate::req::RequestOption;
 use crate::resp::ApiResp;
 use crate::service::authen::v1::{
@@ -94,7 +95,7 @@ impl AccessToken<'_> {
             let request = self.send_oauth_request(body, OAuthGrant::Device, option);
             let response = timeout_at(poll.deadline, request)
                 .await
-                .map_err(|_| LarkError::ClientTimeout("device authorization expired".into()))??;
+                .map_err(|_| TransportError::timeout(TimeoutPhase::Workflow))??;
             if let Some(token) = poll.accept(&response)? {
                 return Ok(token.into_v2(response));
             }
@@ -124,9 +125,7 @@ impl AccessToken<'_> {
 impl DevicePoll {
     fn accept(&mut self, response: &ApiResp) -> Result<Option<BearerTokenResp>, LarkError> {
         if Instant::now() >= self.deadline {
-            return Err(LarkError::ClientTimeout(
-                "device authorization expired".into(),
-            ));
+            return Err(TransportError::timeout(TimeoutPhase::Workflow).into());
         }
         let token: AccountsTokenResponse = decode_grant(response, BEARER_OPERATION)?;
         if matches!(response.status_code, 200 | 400)
@@ -162,16 +161,14 @@ impl BearerTokenResp {
             .as_deref()
             .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("DPoP"))
         {
-            return Err(LarkError::DPoPBinding(
-                "Bearer request returned a DPoP token without a proof key".into(),
-            ));
+            return Err(response.dpop_grant_error(DPoPError::MissingProofKey));
         }
         if data
             .access_token
             .as_deref()
             .is_none_or(|value| value.trim().is_empty())
         {
-            return Err(grant_rejection(response, BEARER_OPERATION));
+            return Err(response.missing_field("access_token"));
         }
         data.refresh_token = data.refresh_token.filter(|value| !value.trim().is_empty());
         data.token_type = data.token_type.filter(|value| !value.is_empty());

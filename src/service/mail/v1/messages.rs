@@ -208,8 +208,9 @@ pub(super) fn validate_mailbox(
 
 pub(super) fn validate_message_ids(ids: &[&str]) -> Result<(), LarkError> {
     if ids.is_empty() || ids.iter().any(|id| id.trim().is_empty()) {
-        return Err(LarkError::IllegalParam(
-            "expected nonblank message IDs".into(),
+        return Err(LarkError::missing(
+            "message_ids",
+            "expected nonblank message IDs",
         ));
     }
     Ok(())
@@ -253,16 +254,18 @@ impl UserMailboxMessageResource<'_> {
         if query.page.page_size.is_some_and(|n| !(1..=20).contains(&n))
             || query.page.page_token.is_some_and(str::is_empty)
         {
-            return Err(LarkError::IllegalParam(
-                "invalid message list pagination".into(),
+            return Err(LarkError::invalid(
+                "pagination",
+                "invalid message list pagination",
             ));
         }
         if query.folder_id.is_some_and(|s| s.trim().is_empty())
             || query.label_id.is_some_and(|s| s.trim().is_empty())
             || (query.folder_id.is_some() && query.label_id.is_some())
         {
-            return Err(LarkError::IllegalParam(
-                "choose a nonblank folder_id or label_id".into(),
+            return Err(LarkError::conflict(
+                "folder_id",
+                "choose a nonblank folder_id or label_id",
             ));
         }
         RestRequest::new(

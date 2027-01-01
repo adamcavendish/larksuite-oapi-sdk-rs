@@ -12,6 +12,8 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
+use crate::{JsonError, LarkError};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DPoPMode {
     #[default]
@@ -31,7 +33,7 @@ impl DPoPClock for SystemDPoPClock {
     fn now_unix_seconds(&self) -> Result<i64, DPoPError> {
         Ok(std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|e| DPoPError::Clock(e.to_string()))?
+            .map_err(|_| DPoPError::Clock)?
             .as_secs() as i64)
     }
 }
@@ -48,15 +50,13 @@ pub struct OffsetDPoPClock {
 }
 
 impl OffsetDPoPClock {
-    pub fn new(max_offset_seconds: i64) -> Result<Self, DPoPError> {
+    pub fn new(max_offset_seconds: i64) -> Result<Self, LarkError> {
         Self::with_base(Arc::new(SystemDPoPClock), max_offset_seconds)
     }
 
-    pub fn with_base(base: Arc<dyn DPoPClock>, max_offset_seconds: i64) -> Result<Self, DPoPError> {
+    pub fn with_base(base: Arc<dyn DPoPClock>, max_offset_seconds: i64) -> Result<Self, LarkError> {
         if max_offset_seconds < 0 {
-            return Err(DPoPError::Clock(
-                "maximum clock offset must be non-negative".into(),
-            ));
+            return Err(DPoPError::NegativeOffsetLimit.into());
         }
         Ok(Self {
             base,
@@ -65,16 +65,17 @@ impl OffsetDPoPClock {
         })
     }
 
-    pub fn adjust_to_server_time(&self, server_unix_seconds: i64) -> Result<(), DPoPError> {
+    pub fn adjust_to_server_time(&self, server_unix_seconds: i64) -> Result<(), LarkError> {
         let local = self.base.now_unix_seconds()?;
         let offset = server_unix_seconds
             .checked_sub(local)
-            .ok_or_else(|| DPoPError::Clock("server clock offset overflow".into()))?;
+            .ok_or(DPoPError::ClockOverflow)?;
         if offset.unsigned_abs() > self.max_offset_seconds as u64 {
-            return Err(DPoPError::Clock(format!(
-                "server clock offset {offset}s exceeds limit {}s",
-                self.max_offset_seconds
-            )));
+            return Err(DPoPError::OffsetLimit {
+                offset,
+                limit: self.max_offset_seconds,
+            }
+            .into());
         }
         self.offset_seconds.store(offset, Ordering::Relaxed);
         Ok(())
@@ -86,26 +87,80 @@ impl DPoPClock for OffsetDPoPClock {
         self.base
             .now_unix_seconds()?
             .checked_add(self.offset_seconds.load(Ordering::Relaxed))
-            .ok_or_else(|| DPoPError::Clock("adjusted clock overflow".into()))
+            .ok_or(DPoPError::ClockOverflow)
     }
 }
 
 fn encode_part<T: Serialize>(value: &T) -> Result<String, DPoPError> {
-    Ok(URL_SAFE_NO_PAD.encode(serde_json::to_vec(value)?))
+    Ok(URL_SAFE_NO_PAD.encode(
+        serde_json::to_vec(value)
+            .map_err(|error| DPoPError::Serialize(JsonError::encode(error).redacted()))?,
+    ))
 }
 
-#[derive(Debug, thiserror::Error)]
+/// Proof creation, token binding, and local DPoP provider failures.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum DPoPError {
+    /// No access token was supplied for the binding.
     #[error("DPoP access token is empty")]
     EmptyAccessToken,
-    #[error("invalid DPoP URL: {0}")]
-    InvalidUrl(String),
+    /// The target is not a valid HTTP(S) URL.
+    #[error("invalid HTTP(S) proof target")]
+    InvalidUrl,
+    /// A proof claim could not be serialized.
     #[error("failed to serialize DPoP proof: {0}")]
-    Serialize(#[from] serde_json::Error),
-    #[error("failed to read DPoP clock: {0}")]
-    Clock(String),
-    #[error("DPoP key store error: {0}")]
-    KeyStore(String),
+    Serialize(#[source] JsonError),
+    /// The proof clock was unavailable.
+    #[error("failed to read DPoP clock")]
+    Clock,
+    /// A negative limit was supplied when creating a clock.
+    #[error("maximum clock offset must be non-negative")]
+    NegativeOffsetLimit,
+    /// An offset calculation overflowed the supported range.
+    #[error("DPoP clock offset overflow")]
+    ClockOverflow,
+    /// The server timestamp would exceed the configured correction limit.
+    #[error("server clock offset {offset}s exceeds limit {limit}s")]
+    OffsetLimit {
+        /// Requested signed offset, in seconds.
+        offset: i64,
+        /// Maximum absolute offset, in seconds.
+        limit: i64,
+    },
+    /// The proof key store failed.
+    #[error("DPoP key store unavailable")]
+    KeyStore,
+    /// The configured key bytes could not initialize a P-256 signing key.
+    #[error("invalid P-256 private key")]
+    InvalidKey,
+    /// A fixed key cannot be rotated in place.
+    #[error("cannot rotate an explicitly configured DPoP key")]
+    FixedKey,
+    /// The signing key changed while the grant was in progress.
+    #[error("DPoP key changed during token issuance")]
+    KeyChanged,
+    /// The selected user token and binding disagree.
+    #[error("selected token does not match the DPoP binding")]
+    TokenMismatch,
+    /// The resource does not select a user access token.
+    #[error("the request does not select a user access token")]
+    WrongTokenKind,
+    /// A caller-supplied header would override a proof or bound token.
+    #[error("Authorization and DPoP headers cannot be overridden for a DPoP request")]
+    HeaderConflict,
+    /// A bound token does not form a legal Authorization header.
+    #[error("invalid DPoP authorization header")]
+    InvalidAuthorization,
+    /// A proof does not form a legal DPoP header.
+    #[error("invalid DPoP proof header")]
+    InvalidProofHeader,
+    /// A Bearer token was returned where DPoP was required.
+    #[error("token endpoint did not return a DPoP token")]
+    ExpectedBoundToken,
+    /// A DPoP token was returned to a caller without a proof key.
+    #[error("token endpoint returned DPoP without a request proof")]
+    MissingProofKey,
 }
 
 pub trait DPoPKeyStore: Send + Sync + std::fmt::Debug {
@@ -143,8 +198,8 @@ impl MemoryDPoPKeyStore {
         Self::default()
     }
 
-    pub fn load_or_generate(&self, key_id: &str) -> Result<DPoPKey, DPoPError> {
-        <Self as DPoPKeyStore>::load_or_generate(self, key_id)
+    pub fn load_or_generate(&self, key_id: &str) -> Result<DPoPKey, LarkError> {
+        <Self as DPoPKeyStore>::load_or_generate(self, key_id).map_err(Into::into)
     }
 }
 
@@ -152,14 +207,14 @@ impl DPoPKeyStore for MemoryDPoPKeyStore {
     fn load(&self, key_id: &str) -> Result<Option<DPoPKey>, DPoPError> {
         self.keys
             .lock()
-            .map_err(|_| DPoPError::KeyStore("memory key store lock poisoned".into()))
+            .map_err(|_| DPoPError::KeyStore)
             .map(|keys| keys.get(key_id).cloned())
     }
 
     fn save(&self, key_id: &str, key: &DPoPKey) -> Result<(), DPoPError> {
         self.keys
             .lock()
-            .map_err(|_| DPoPError::KeyStore("memory key store lock poisoned".into()))?
+            .map_err(|_| DPoPError::KeyStore)?
             .insert(key_id.to_string(), key.clone());
         Ok(())
     }
@@ -167,7 +222,7 @@ impl DPoPKeyStore for MemoryDPoPKeyStore {
     fn remove(&self, key_id: &str) -> Result<(), DPoPError> {
         self.keys
             .lock()
-            .map_err(|_| DPoPError::KeyStore("memory key store lock poisoned".into()))?
+            .map_err(|_| DPoPError::KeyStore)?
             .remove(key_id);
         Ok(())
     }
@@ -199,9 +254,9 @@ impl DPoPKey {
         self.signing_key.to_bytes().into()
     }
 
-    pub fn from_private_key_bytes(bytes: [u8; 32]) -> Result<Self, DPoPError> {
-        let signing_key = SigningKey::from_bytes((&bytes).into())
-            .map_err(|e| DPoPError::KeyStore(format!("invalid P-256 private key: {e}")))?;
+    pub fn from_private_key_bytes(bytes: [u8; 32]) -> Result<Self, LarkError> {
+        let signing_key =
+            SigningKey::from_bytes((&bytes).into()).map_err(|_| DPoPError::InvalidKey)?;
         Ok(Self {
             signing_key,
             kid: None,
@@ -217,8 +272,9 @@ impl DPoPKey {
         self.kid.as_deref()
     }
 
-    pub fn proof(&self, method: &str, uri: &str, iat: i64) -> Result<String, DPoPError> {
+    pub fn proof(&self, method: &str, uri: &str, iat: i64) -> Result<String, LarkError> {
         self.proof_with_access_token(method, uri, iat, None)
+            .map_err(Into::into)
     }
 
     /// Generate a resource proof bound to an access token. Token endpoint
@@ -229,8 +285,9 @@ impl DPoPKey {
         uri: &str,
         iat: i64,
         access_token: &str,
-    ) -> Result<String, DPoPError> {
+    ) -> Result<String, LarkError> {
         self.proof_with_access_token(method, uri, iat, Some(access_token))
+            .map_err(Into::into)
     }
 
     fn proof_with_access_token(
@@ -285,7 +342,7 @@ impl DPoPKey {
 // Lark signs the RFC 3986 target. Check the raw authority first because
 // the URL parser can repair a missing host by consuming a path segment.
 fn proof_target(uri: &str) -> Result<String, DPoPError> {
-    let invalid = || DPoPError::InvalidUrl("invalid HTTP(S) proof target".into());
+    let invalid = || DPoPError::InvalidUrl;
     let (scheme, rest) = uri.split_once("://").ok_or_else(invalid)?;
     let target = rest.split(['?', '#']).next().unwrap_or_default();
     let (authority, path) = target.split_once('/').unwrap_or((target, ""));
@@ -339,10 +396,10 @@ impl std::fmt::Debug for DPoPBinding {
 }
 
 impl DPoPBinding {
-    pub fn new(access_token: impl Into<String>, key: DPoPKey) -> Result<Self, DPoPError> {
+    pub fn new(access_token: impl Into<String>, key: DPoPKey) -> Result<Self, LarkError> {
         let access_token = access_token.into();
         if access_token.is_empty() {
-            return Err(DPoPError::EmptyAccessToken);
+            return Err(DPoPError::EmptyAccessToken.into());
         }
         Ok(Self { access_token, key })
     }
@@ -358,11 +415,11 @@ impl DPoPBinding {
     // Lark's WebSocket discovery proof carries only jti, htm, htu and iat.
     // Keep the access-token hash on ordinary resource proofs.
     #[cfg(feature = "ws")]
-    pub(crate) fn websocket_proof(&self, uri: &str, iat: i64) -> Result<String, DPoPError> {
+    pub(crate) fn websocket_proof(&self, uri: &str, iat: i64) -> Result<String, LarkError> {
         self.key.proof("POST", uri, iat)
     }
 
-    pub fn proof(&self, method: &str, uri: &str, iat: i64) -> Result<String, DPoPError> {
+    pub fn proof(&self, method: &str, uri: &str, iat: i64) -> Result<String, LarkError> {
         self.key
             .resource_proof(method, uri, iat, &self.access_token)
     }
@@ -479,7 +536,7 @@ mod tests {
             "https://@example.com/",
         ] {
             assert!(
-                matches!(proof_target(uri), Err(DPoPError::InvalidUrl(_))),
+                matches!(proof_target(uri), Err(DPoPError::InvalidUrl)),
                 "{uri}"
             );
         }

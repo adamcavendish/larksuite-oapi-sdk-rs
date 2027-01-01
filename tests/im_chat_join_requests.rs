@@ -221,10 +221,19 @@ async fn handle_does_not_follow_redirects_or_retry_a_gateway_timeout() {
         if status == 307 {
             assert!(matches!(
                 error,
-                LarkError::Http(aioduct::Error::Status(code)) if code == http::StatusCode::TEMPORARY_REDIRECT
+                LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status {
+                    status: 307,
+                    ..
+                })
             ));
         } else {
-            assert!(matches!(error, LarkError::ServerTimeout(_)));
+            assert!(matches!(
+                error,
+                LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status {
+                    status: 504,
+                    ..
+                })
+            ));
         }
         assert_eq!(requests.lock().unwrap().len(), 1);
         server.abort();
@@ -265,6 +274,12 @@ async fn handle_sends_once_when_the_client_times_out() {
         .handle("oc_1", None, &items, &user_options())
         .await
         .unwrap_err();
-    assert!(matches!(error, LarkError::ClientTimeout(_)), "{error}");
+    assert!(
+        matches!(
+            error,
+            LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Timeout { .. })
+        ),
+        "{error}"
+    );
     server.await.unwrap();
 }

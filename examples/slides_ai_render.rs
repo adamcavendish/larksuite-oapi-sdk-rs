@@ -16,7 +16,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let image = response
         .data
         .and_then(|data| data.slide_image)
-        .ok_or_else(|| std::io::Error::other("Slides AI returned no image"))?;
+        .ok_or_else(|| response.api_resp.missing_field("data.slide_image"))?;
     let bytes = image.decode()?;
 
     println!(

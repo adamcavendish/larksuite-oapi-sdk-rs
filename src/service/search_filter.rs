@@ -16,18 +16,18 @@ pub(super) struct TimeRange<'a> {
 }
 
 impl TimeRange<'_> {
-    pub(super) fn validate(&self, field: &str) -> Result<(), LarkError> {
+    pub(super) fn validate(&self, field: &'static str) -> Result<(), LarkError> {
         self.validate_order(field, true)
     }
 
-    pub(super) fn validate_strict(&self, field: &str) -> Result<(), LarkError> {
+    pub(super) fn validate_strict(&self, field: &'static str) -> Result<(), LarkError> {
         self.validate_order(field, false)
     }
 
-    fn validate_order(&self, field: &str, allow_equal: bool) -> Result<(), LarkError> {
+    fn validate_order(&self, field: &'static str, allow_equal: bool) -> Result<(), LarkError> {
         let parse = |value: &str| {
             OffsetDateTime::parse(value, &Rfc3339).map_err(|_| {
-                LarkError::IllegalParam(format!("expected an RFC 3339 {field} with offset"))
+                LarkError::invalid(field, format!("expected an RFC 3339 {field} with offset"))
             })
         };
         let start = self.start_time.map(parse).transpose()?;
@@ -40,7 +40,7 @@ impl TimeRange<'_> {
             } else {
                 "start_time must precede end_time"
             };
-            return Err(LarkError::IllegalParam(reason.into()));
+            return Err(LarkError::conflict(field, reason));
         }
         Ok(())
     }
@@ -48,8 +48,9 @@ impl TimeRange<'_> {
 
 pub(super) fn validate_keyword(query: Option<&str>) -> Result<(), LarkError> {
     if query.is_some_and(|s| s.trim().is_empty() || s.chars().count() > 50) {
-        return Err(LarkError::IllegalParam(
-            "expected a nonblank query of up to 50 characters".into(),
+        return Err(LarkError::invalid(
+            "query",
+            "expected a nonblank query of up to 50 characters",
         ));
     }
     Ok(())
@@ -57,10 +58,13 @@ pub(super) fn validate_keyword(query: Option<&str>) -> Result<(), LarkError> {
 
 pub(super) fn validate_page(page: PageQuery<'_>) -> Result<(), LarkError> {
     if page.page_size.is_some_and(|n| !(1..=30).contains(&n)) {
-        return Err(LarkError::IllegalParam("page_size must be 1–30".into()));
+        return Err(LarkError::out_of_range(
+            "page_size",
+            "page_size must be 1–30",
+        ));
     }
     if page.page_token.is_some_and(str::is_empty) {
-        return Err(LarkError::IllegalParam("empty page_token".into()));
+        return Err(LarkError::missing("page_token", "empty page_token"));
     }
     Ok(())
 }
@@ -71,8 +75,9 @@ pub(super) fn validate_open_ids(ids: &[&str]) -> Result<(), LarkError> {
             .iter()
             .any(|id| !id.starts_with("ou_") || id.len() == 3 || id.contains(char::is_whitespace))
     {
-        return Err(LarkError::IllegalParam(
-            "expected a nonempty list of open IDs".into(),
+        return Err(LarkError::missing(
+            "open_ids",
+            "expected a nonempty list of open IDs",
         ));
     }
     Ok(())

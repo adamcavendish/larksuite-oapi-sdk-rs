@@ -50,8 +50,9 @@ impl<'a> CommentTarget<'a> {
 
 fn validate_id(id: &str) -> Result<(), LarkError> {
     if !id.bytes().all(|b| b.is_ascii_digit()) || !id.parse::<i64>().is_ok_and(|n| n > 0) {
-        return Err(LarkError::IllegalParam(
-            "expected a positive 64-bit OKR ID".into(),
+        return Err(LarkError::invalid(
+            "okr_id",
+            "expected a positive 64-bit OKR ID",
         ));
     }
     Ok(())
@@ -102,8 +103,9 @@ impl<'a> CommentContent<'a> {
             {
                 Ok(Cow::Borrowed(value))
             }
-            _ => Err(LarkError::IllegalParam(
-                "expected nonblank text or OKR content blocks".into(),
+            _ => Err(LarkError::missing(
+                "content",
+                "expected nonblank text or OKR content blocks",
             )),
         }
     }
@@ -127,8 +129,9 @@ fn wildcard(content: &JsonValue) -> Result<String, LarkError> {
         }
     }
     if length == 0 {
-        return Err(LarkError::IllegalParam(
-            "select-all requires text or a mention".into(),
+        return Err(LarkError::missing(
+            "selection",
+            "select-all requires text or a mention",
         ));
     }
     Ok("*".repeat(length))
@@ -300,8 +303,9 @@ impl OkrCommentResource<'_> {
         let target = target.checked()?;
         let size = page.page_size.unwrap_or(100);
         if !(1..=100).contains(&size) {
-            return Err(LarkError::IllegalParam(
-                "page_size must be between 1 and 100".into(),
+            return Err(LarkError::out_of_range(
+                "page_size",
+                "page_size must be between 1 and 100",
             ));
         }
         RestRequest::new(
@@ -365,8 +369,9 @@ impl OkrCommentResource<'_> {
             }
             CommentAnchor::SelectAll if !entity => (Some(Cow::Owned(wildcard(&content)?)), None),
             _ => {
-                return Err(LarkError::IllegalParam(
-                    "invalid selection for this OKR target".into(),
+                return Err(LarkError::conflict(
+                    "selection",
+                    "invalid selection for this OKR target",
                 ));
             }
         };

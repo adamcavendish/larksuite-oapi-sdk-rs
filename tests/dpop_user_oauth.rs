@@ -8,7 +8,8 @@ use common::{http_response, http_response_with_headers, mock_server_with_request
 use http::{HeaderMap, HeaderValue};
 use larksuite_oapi_sdk_rs::service::authen::DeviceAuthorization;
 use larksuite_oapi_sdk_rs::{
-    DPoPClock, DPoPError, DPoPKey, LarkClient, LarkError, OffsetDPoPClock, RequestOption,
+    DPoPClock, DPoPError, DPoPKey, LarkClient, LarkError, OAuthRejection, OffsetDPoPClock,
+    RequestOption,
 };
 use serde_json::{Value, json};
 
@@ -266,7 +267,15 @@ async fn device_authorization_defaults_missing_interval_to_five_seconds() {
     let result = oauth
         .poll_device_token_dpop(&default_interval, &key, &clock)
         .await;
-    assert!(matches!(result, Err(LarkError::Token(message)) if message.contains("expired")));
+    assert!(matches!(
+        result,
+        Err(LarkError::Transport(
+            larksuite_oapi_sdk_rs::TransportError::Timeout {
+                phase: larksuite_oapi_sdk_rs::TimeoutPhase::Workflow,
+                ..
+            }
+        ))
+    ));
     assert_eq!(requests.lock().unwrap().len(), 1);
 
     let explicit_interval = oauth.request_device_authorization_dpop(None).await.unwrap();
@@ -294,19 +303,41 @@ async fn device_poll_stops_on_terminal_or_ambiguous_responses() {
                 200,
                 r#"{"access_token":"bearer-uat","token_type":"Bearer"}"#,
             ),
-            Some("DPoP token"),
+            Some(LarkError::DPoPGrant {
+                reason: DPoPError::ExpectedBoundToken,
+                status: Some(200),
+                log_id: None,
+            }),
         ),
         (
             http_response(400, r#"{"error":"access_denied"}"#),
-            Some("access_denied"),
+            Some(LarkError::OAuthTokenRejected {
+                reason: OAuthRejection::AccessDenied,
+                code: None,
+                status: Some(400),
+                log_id: None,
+            }),
         ),
         (
             http_response(400, r#"{"error":"expired_token"}"#),
-            Some("expired_token"),
+            Some(LarkError::OAuthTokenRejected {
+                reason: OAuthRejection::ExpiredToken,
+                code: None,
+                status: Some(400),
+                log_id: None,
+            }),
         ),
         (
             http_response_with_headers(307, "Location: /elsewhere\r\n", ""),
-            Some("HTTP 307"),
+            Some(
+                larksuite_oapi_sdk_rs::TransportError::Status {
+                    status: 307,
+                    code: None,
+                    log_id: None,
+                    request_id: None,
+                }
+                .into(),
+            ),
         ),
         (
             "HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n{".into(),
@@ -325,9 +356,9 @@ async fn device_poll_stops_on_terminal_or_ambiguous_responses() {
             .await
             .unwrap_err();
         if let Some(expected) = expected {
-            assert!(error.to_string().contains(expected), "{error}");
+            assert_eq!(error, expected);
         } else {
-            assert!(matches!(error, LarkError::Http(_)), "{error}");
+            assert!(matches!(error, LarkError::Transport(_)), "{error}");
         }
         assert_eq!(requests.lock().unwrap().len(), 1);
         server.abort();
@@ -350,7 +381,15 @@ async fn device_expiry_bounds_the_wait_and_in_flight_response() {
     device.expires_in = 1;
     device.interval = u64::MAX;
     let result = oauth.poll_device_token_dpop(&device, &key, &clock).await;
-    assert!(matches!(result, Err(LarkError::Token(message)) if message.contains("expired")));
+    assert!(matches!(
+        result,
+        Err(LarkError::Transport(
+            larksuite_oapi_sdk_rs::TransportError::Timeout {
+                phase: larksuite_oapi_sdk_rs::TimeoutPhase::Workflow,
+                ..
+            }
+        ))
+    ));
     assert!(requests.lock().unwrap().is_empty());
 
     device.expires_in = 2;
@@ -361,7 +400,12 @@ async fn device_expiry_bounds_the_wait_and_in_flight_response() {
     )
     .await
     .expect("device expiry should bound the HTTP request");
-    assert!(matches!(result, Err(LarkError::ClientTimeout(_))));
+    assert!(matches!(
+        result,
+        Err(LarkError::Transport(
+            larksuite_oapi_sdk_rs::TransportError::Timeout { .. }
+        ))
+    ));
     assert_eq!(requests.lock().unwrap().len(), 1);
     drop(release);
     server.abort();
@@ -494,7 +538,7 @@ async fn an_explicit_clock_rejection_retries_once_with_a_new_proof() {
                 panic!("expected OAuth rejection");
             };
             assert_eq!(error.code, 20153);
-            assert!(error.msg.contains("HTTP 401"));
+            assert_eq!(error.status, Some(401));
         } else {
             assert_eq!(result.unwrap().binding.access_token(), "new-uat");
         }
@@ -583,9 +627,9 @@ async fn accounts_requests_reject_redirects_without_a_url_resolver() {
         .oauth
         .refresh_dpop("old-refresh", &DPoPKey::generate(), &clock)
         .await;
-    assert!(matches!(result, Err(LarkError::Token(message)) if message.contains("HTTP 307")));
+    assert!(matches!(result, Err(error) if error.status() == Some(307)));
     let result = authen.oauth.sync_dpop_clock(&clock).await;
-    assert!(matches!(result, Err(LarkError::Token(message)) if message.contains("HTTP 307")));
+    assert!(matches!(result, Err(error) if error.status() == Some(307)));
     let requests = requests.lock().unwrap();
     assert_eq!(requests.len(), 2);
     assert!(requests[0].starts_with("POST /oauth/v3/token "));
@@ -662,7 +706,12 @@ async fn accounts_deadline_covers_the_response_body() {
                 .await
                 .map(|_| ())
         };
-        assert!(matches!(result, Err(LarkError::ClientTimeout(_))));
+        assert!(matches!(
+            result,
+            Err(LarkError::Transport(
+                larksuite_oapi_sdk_rs::TransportError::Timeout { .. }
+            ))
+        ));
         assert_eq!(requests.lock().unwrap().len(), 1);
         assert_eq!(clock.now_unix_seconds().unwrap(), LOCAL_TIME);
         drop(release);
@@ -939,8 +988,28 @@ async fn bearer_poll_stops_at_a_denial_or_an_ambiguous_response() {
             .await
             .err()
             .unwrap();
-        assert!(matches!(error, LarkError::Api(_)));
-        assert!(!format!("{error:?}").contains("leaked"));
+        let wire: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(error.status(), Some(status));
+        assert_eq!(
+            error.api_code(),
+            wire.get("code").and_then(serde_json::Value::as_i64)
+        );
+        if wire
+            .get("access_token")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|value| value.trim().is_empty())
+        {
+            assert!(matches!(
+                error,
+                LarkError::MissingResponseField {
+                    field: "access_token",
+                    ..
+                }
+            ));
+        } else {
+            assert!(error.oauth_rejection().is_some());
+        }
+        assert!(!format!("{error:?} {error}").contains("leaked"));
         assert_eq!(requests.lock().unwrap().len(), 1);
         server.abort();
     }
@@ -964,7 +1033,12 @@ async fn both_bearer_endpoints_reject_unbound_dpop_tokens() {
         oauth.poll_device_token_bearer(&device()).await.unwrap_err(),
         oauth.refresh_bearer("old").await.unwrap_err(),
     ] {
-        assert!(matches!(error, LarkError::DPoPBinding(_)));
+        assert_eq!(error.dpop(), Some(&DPoPError::MissingProofKey));
+        assert_eq!(error.status(), Some(200));
+        assert_eq!(
+            error.submission_state(),
+            larksuite_oapi_sdk_rs::SubmissionState::InvalidReceipt
+        );
         assert!(!format!("{error:?}").contains("leaked"));
     }
     assert_eq!(requests.lock().unwrap().len(), 4);
@@ -1074,10 +1148,19 @@ async fn bearer_poll_bounds_wait_and_body_by_device_expiry() {
             .await
             .expect("device expiry must bound the full request");
             if interval == 0 {
-                assert!(matches!(error, LarkError::Token(_)));
+                assert!(matches!(
+                    error.transport(),
+                    Some(larksuite_oapi_sdk_rs::TransportError::Timeout {
+                        phase: larksuite_oapi_sdk_rs::TimeoutPhase::Workflow,
+                        ..
+                    })
+                ));
                 assert!(requests.lock().unwrap().is_empty());
             } else {
-                assert!(matches!(error, LarkError::ClientTimeout(_)));
+                assert!(matches!(
+                    error,
+                    LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Timeout { .. })
+                ));
                 assert_eq!(requests.lock().unwrap().len(), 1);
             }
         }

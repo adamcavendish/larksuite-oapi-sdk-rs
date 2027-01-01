@@ -124,8 +124,9 @@ impl UserResource<'_> {
     ) -> Result<BatchQueryUserProfilesResp, LarkError> {
         validate_user_json(self.config, option)?;
         if query.user_ids.is_empty() || query.user_ids.iter().any(|id| id.trim().is_empty()) {
-            return Err(LarkError::IllegalParam(
-                "user_ids must contain nonblank IDs".into(),
+            return Err(LarkError::invalid(
+                "user_ids",
+                "user_ids must contain nonblank IDs",
             ));
         }
         RestRequest::new(

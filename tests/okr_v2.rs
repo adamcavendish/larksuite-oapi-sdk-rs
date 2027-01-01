@@ -891,11 +891,27 @@ async fn comment_writes_require_a_user_and_never_replay() {
         for error in comment_write_errors(&client, &user_option()).await {
             assert!(!format!("{error} {error:?}").contains("private-"));
             match status {
-                504 => assert!(matches!(error, LarkError::ServerTimeout(_))),
-                429 => assert!(matches!(error, LarkError::RateLimited(_))),
-                307 => assert!(
-                    matches!(error, LarkError::Http(aioduct::Error::Status(code)) if code == 307)
-                ),
+                504 => assert!(matches!(
+                    error,
+                    LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status {
+                        status: 504,
+                        ..
+                    })
+                )),
+                429 => assert!(matches!(
+                    error,
+                    LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status {
+                        status: 429,
+                        ..
+                    })
+                )),
+                307 => assert!(matches!(
+                    error,
+                    LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status {
+                        status: 307,
+                        ..
+                    })
+                )),
                 _ => {
                     let LarkError::Api(e) = error else {
                         panic!("expected token rejection")
@@ -1072,7 +1088,7 @@ async fn comment_diagnostics_protect_typed_and_raw_identifiers_and_content() {
         .await
         .unwrap();
     let error = comments.get("811124", &option).await.unwrap_err();
-    assert!(matches!(error, LarkError::Http(_)));
+    assert!(matches!(error, LarkError::Transport(_)));
     assert!(!format!("{error:?} {error}").contains("private-"));
     for error in comment_write_errors(&client, &option).await {
         assert!(!format!("{error:?} {error}").contains("private-"));

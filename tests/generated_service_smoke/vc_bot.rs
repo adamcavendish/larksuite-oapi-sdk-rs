@@ -196,12 +196,18 @@ async fn countdown_once_does_not_replay_timeouts_redirects_or_token_errors() {
             .await
             .unwrap_err();
         if status == 504 {
-            assert!(matches!(error, LarkError::ServerTimeout(_)));
+            assert!(matches!(
+                error,
+                LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status {
+                    status: 504,
+                    ..
+                })
+            ));
         } else if status == 401 {
             assert!(matches!(error, LarkError::Api(error) if error.code == 99991663));
         } else {
             assert!(
-                matches!(error, LarkError::Http(aioduct::Error::Status(code)) if code.as_u16() == status),
+                matches!(error, LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status {status: code, ..}) if code == status),
                 "{error:?}"
             );
         }
@@ -568,11 +574,27 @@ mod controls {
             for error in control_errors(&client, ID, &tenant()).await {
                 assert!(!format!("{error} {error:?}").contains("private-"));
                 match status {
-                    504 => assert!(matches!(error, LarkError::ServerTimeout(_))),
-                    429 => assert!(matches!(error, LarkError::RateLimited(_))),
-                    307 => assert!(
-                        matches!(error, LarkError::Http(aioduct::Error::Status(code)) if code == 307)
-                    ),
+                    504 => assert!(matches!(
+                        error,
+                        LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status {
+                            status: 504,
+                            ..
+                        })
+                    )),
+                    429 => assert!(matches!(
+                        error,
+                        LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status {
+                            status: 429,
+                            ..
+                        })
+                    )),
+                    307 => assert!(matches!(
+                        error,
+                        LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status {
+                            status: 307,
+                            ..
+                        })
+                    )),
                     _ => {
                         let LarkError::Api(e) = error else {
                             panic!("expected token rejection")
@@ -614,7 +636,7 @@ mod controls {
             .invite(ID, BotInvite::Selected(&["ou_private-user"]), &option)
             .await
             .unwrap_err();
-        assert!(matches!(error, LarkError::Http(_)));
+        assert!(matches!(error, LarkError::Transport(_)));
         assert!(!format!("{error:?} {error}").contains("private-"));
         let error = bot.end(ID, &option).await.unwrap_err();
         assert!(!format!("{error:?} {error}").contains("private-"));

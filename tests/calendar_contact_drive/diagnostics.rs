@@ -197,9 +197,21 @@ async fn response_and_gateway_logs_hide_ids_even_without_body_logging() {
         assert!(!format!("{err:?}").contains("private-"));
         assert!(matches!(
             (status, err),
-            (200, LarkError::Http(_))
-                | (429, LarkError::RateLimited(_))
-                | (504, LarkError::ServerTimeout(_))
+            (200, LarkError::Transport(_))
+                | (
+                    429,
+                    LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status {
+                        status: 429,
+                        ..
+                    })
+                )
+                | (
+                    504,
+                    LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status {
+                        status: 504,
+                        ..
+                    })
+                )
         ));
     }
     assert_eq!(requests.lock().unwrap().len(), 3);
@@ -271,8 +283,8 @@ async fn scheduling_omits_private_payloads_and_preserves_error_codes_and_ids() {
     for error in [&malformed, &rejected, &forbidden] {
         assert!(!format!("{error:?}").contains("private-"));
     }
-    assert!(matches!(malformed, LarkError::Http(_)));
-    assert!(matches!(forbidden, LarkError::Http(_)));
+    assert!(matches!(malformed, LarkError::Transport(_)));
+    assert!(matches!(forbidden, LarkError::Transport(_)));
     let LarkError::Api(error) = rejected else {
         panic!("expected the room check error");
     };
@@ -324,7 +336,7 @@ async fn contact_search_redacts_queries_results_and_echoed_errors() {
     assert_eq!(error.error.unwrap().log_id.as_deref(), Some("safe-id"));
     for _ in 0..2 {
         let error = users.search(&query, &user()).await.unwrap_err();
-        assert!(matches!(error, LarkError::Http(_)));
+        assert!(matches!(error, LarkError::Transport(_)));
         assert!(!format!("{error:?}").contains("private-"));
     }
     let requests = requests.lock().unwrap();
@@ -466,7 +478,9 @@ async fn version_writes_hide_tokens_and_versions_but_keep_diagnostic_ids() {
         .unwrap_err();
     assert!(!format!("{error:?} {error}").contains("private-"));
     assert!(
-        matches!(error, LarkError::RateLimited(message) if message.contains("safe-id") && message.contains("1061004"))
+        error.status() == Some(429)
+            && error.log_id() == Some("safe-id")
+            && error.api_code() == Some(1061004)
     );
 
     for path in [
@@ -533,7 +547,7 @@ async fn preview_diagnostics_hide_tokens_versions_reasons_and_downloads() {
         .preview_result("private-file", None, &option)
         .await
         .unwrap_err();
-    assert!(matches!(malformed, LarkError::Http(_)));
+    assert!(matches!(malformed, LarkError::Transport(_)));
     assert!(!format!("{malformed:?} {malformed}").contains("private-"));
     let denied = media
         .preview_result("private-file", Some(version), &option)
@@ -629,7 +643,9 @@ async fn secure_label_diagnostics_keep_approval_codes_and_hide_labels_and_target
         .unwrap_err();
     assert!(!format!("{limited} {limited:?}").contains("private-"));
     assert!(
-        matches!(limited, LarkError::RateLimited(msg) if msg.contains("99991400") && msg.contains("safe-id"))
+        limited.status() == Some(429)
+            && limited.api_code() == Some(99991400)
+            && limited.log_id() == Some("safe-id")
     );
     let mut raw = ApiReq::new(
         http::Method::PATCH,
@@ -704,7 +720,9 @@ async fn permission_requests_keep_quota_and_refusal_codes_but_hide_tokens_and_no
         .unwrap_err();
     assert!(!format!("{limited} {limited:?}").contains("private-"));
     assert!(
-        matches!(limited, LarkError::RateLimited(msg) if msg.contains("1063006") && msg.contains("safe-id"))
+        limited.status() == Some(429)
+            && limited.api_code() == Some(1063006)
+            && limited.log_id() == Some("safe-id")
     );
     for _ in 0..2 {
         let error = members

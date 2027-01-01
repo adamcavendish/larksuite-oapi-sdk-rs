@@ -116,7 +116,7 @@ impl MediaResource<'_> {
         validate_path_id("file_token", file_token)?;
         let version = version.map(str::trim);
         if version == Some("") {
-            return Err(LarkError::IllegalParam("version cannot be blank".into()));
+            return Err(LarkError::missing("version", "version cannot be blank"));
         }
         RestRequest::new(
             self.config,

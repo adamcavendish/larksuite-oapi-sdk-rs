@@ -6,8 +6,9 @@ use crate::error::LarkError;
 
 fn validate_token(token: Option<&str>) -> Result<(), LarkError> {
     if token.is_some_and(|token| !token.is_ascii() || token.len() > 64) {
-        return Err(LarkError::IllegalParam(
-            "client_token must contain at most 64 ASCII characters".into(),
+        return Err(LarkError::out_of_range(
+            "client_token",
+            "client_token must contain at most 64 ASCII characters",
         ));
     }
     Ok(())
@@ -87,8 +88,9 @@ impl CreateSessionMessageReqBody {
     pub(super) fn validate(&self) -> Result<(), LarkError> {
         validate_token(self.client_token.as_deref())?;
         if !(1..=1000).contains(&self.content_blocks.len()) {
-            return Err(LarkError::IllegalParam(
-                "expected 1 to 1000 content blocks".into(),
+            return Err(LarkError::out_of_range(
+                "blocks",
+                "expected 1 to 1000 content blocks",
             ));
         }
         let mut length = 0;
@@ -98,8 +100,9 @@ impl CreateSessionMessageReqBody {
             }
         }
         if !(1..=20_000).contains(&length) {
-            return Err(LarkError::IllegalParam(
-                "expected 1 to 20000 characters after joining nonblank blocks".into(),
+            return Err(LarkError::out_of_range(
+                "blocks",
+                "expected 1 to 20000 characters after joining nonblank blocks",
             ));
         }
         Ok(())

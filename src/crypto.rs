@@ -2,10 +2,12 @@ use aes::cipher::{BlockModeDecrypt, BlockModeEncrypt, KeyIvInit};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
+use crate::{EventError, LarkError};
+
 type Aes256CbcDec = cbc::Decryptor<aes::Aes256>;
 type Aes256CbcEnc = cbc::Encryptor<aes::Aes256>;
 
-pub fn event_decrypt(encrypt_key: &str, encrypted: &str) -> Result<String, crate::LarkError> {
+pub fn event_decrypt(encrypt_key: &str, encrypted: &str) -> Result<String, LarkError> {
     let key = {
         let mut hasher = Sha256::new();
         hasher.update(encrypt_key.as_bytes());
@@ -13,33 +15,28 @@ pub fn event_decrypt(encrypt_key: &str, encrypted: &str) -> Result<String, crate
     };
 
     let cipher_bytes =
-        base64::Engine::decode(&base64::engine::general_purpose::STANDARD, encrypted)
-            .map_err(|e| crate::LarkError::Crypto(format!("base64 decode failed: {e}")))?;
+        base64::Engine::decode(&base64::engine::general_purpose::STANDARD, encrypted)?;
 
     if cipher_bytes.len() < 16 {
-        return Err(crate::LarkError::Crypto(
-            "encrypted data too short".to_string(),
-        ));
+        return Err(EventError::TruncatedCiphertext.into());
     }
 
     let iv = &cipher_bytes[..16];
     let mut data = cipher_bytes[16..].to_vec();
 
-    let decryptor = Aes256CbcDec::new_from_slices(&key, iv)
-        .map_err(|e| crate::LarkError::Crypto(format!("cipher init failed: {e}")))?;
+    let decryptor = Aes256CbcDec::new_from_slices(&key, iv).map_err(|_| EventError::Cipher)?;
 
     let decrypted = decryptor
         .decrypt_padded::<aes::cipher::block_padding::Pkcs7>(&mut data)
-        .map_err(|e| crate::LarkError::Crypto(format!("decryption failed: {e}")))?;
+        .map_err(|_| EventError::Decryption)?;
 
-    String::from_utf8(decrypted.to_vec())
-        .map_err(|e| crate::LarkError::Crypto(format!("utf8 decode failed: {e}")))
+    String::from_utf8(decrypted.to_vec()).map_err(|_| EventError::Utf8.into())
 }
 
 /// Encrypt a plaintext string using the same AES-256-CBC scheme Lark uses for
 /// encrypted event callbacks. Useful for constructing mock event payloads in
 /// tests. The inverse of [`event_decrypt`].
-pub fn event_encrypt(encrypt_key: &str, plaintext: &str) -> Result<String, crate::LarkError> {
+pub fn event_encrypt(encrypt_key: &str, plaintext: &str) -> Result<String, LarkError> {
     let key = {
         let mut hasher = Sha256::new();
         hasher.update(encrypt_key.as_bytes());
@@ -49,8 +46,7 @@ pub fn event_encrypt(encrypt_key: &str, plaintext: &str) -> Result<String, crate
     let iv = uuid::Uuid::new_v4();
     let iv = &iv.as_bytes()[..16];
 
-    let encryptor = Aes256CbcEnc::new_from_slices(&key, iv)
-        .map_err(|e| crate::LarkError::Crypto(format!("cipher init failed: {e}")))?;
+    let encryptor = Aes256CbcEnc::new_from_slices(&key, iv).map_err(|_| EventError::Cipher)?;
 
     let encrypted =
         encryptor.encrypt_padded_vec::<aes::cipher::block_padding::Pkcs7>(plaintext.as_bytes());
@@ -113,9 +109,8 @@ pub fn verify_signature_sha1(
 pub fn encrypted_event_msg(
     data: &impl serde::Serialize,
     encrypt_key: &str,
-) -> Result<String, crate::LarkError> {
-    let json_bytes = serde_json::to_string(data)
-        .map_err(|e| crate::LarkError::Crypto(format!("json serialize failed: {e}")))?;
+) -> Result<String, LarkError> {
+    let json_bytes = serde_json::to_string(data).map_err(LarkError::json_encode)?;
     let encrypted = event_encrypt(encrypt_key, &json_bytes)?;
     Ok(format!(r#"{{"encrypt":"{encrypted}"}}"#))
 }

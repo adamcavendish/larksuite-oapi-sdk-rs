@@ -278,15 +278,16 @@ fn validate_ids(ids: &[&str]) -> Result<(), LarkError> {
             .iter()
             .any(|id| id.is_empty() || id.contains(char::is_whitespace))
     {
-        return Err(LarkError::IllegalParam("expected nonblank user IDs".into()));
+        return Err(LarkError::missing("user_ids", "expected nonblank user IDs"));
     }
     Ok(())
 }
 
 fn validate_search(keyword: &str, filtered: bool, page: PageQuery<'_>) -> Result<(), LarkError> {
     if keyword.trim().is_empty() && !filtered {
-        return Err(LarkError::IllegalParam(
-            "expected a keyword or filter".into(),
+        return Err(LarkError::missing(
+            "keyword",
+            "expected a keyword or filter",
         ));
     }
     validate_page(page)
@@ -294,7 +295,7 @@ fn validate_search(keyword: &str, filtered: bool, page: PageQuery<'_>) -> Result
 
 fn validate_id_type(value: Option<&str>) -> Result<(), LarkError> {
     if value.is_some_and(|id| id.trim().is_empty()) {
-        return Err(LarkError::IllegalParam("blank user_id_type".into()));
+        return Err(LarkError::missing("user_id_type", "blank user_id_type"));
     }
     Ok(())
 }
@@ -347,16 +348,18 @@ impl TaskV2Resource<'_> {
         if query.page.page_size.is_some_and(|n| n <= 0)
             || query.page.page_token.is_some_and(str::is_empty)
         {
-            return Err(LarkError::IllegalParam(
-                "invalid related task pagination".into(),
+            return Err(LarkError::invalid(
+                "pagination",
+                "invalid related task pagination",
             ));
         }
         if query
             .task_updated_time
             .is_some_and(|t| t.is_empty() || !t.bytes().all(|b| b.is_ascii_digit()))
         {
-            return Err(LarkError::IllegalParam(
-                "expected a decimal task_updated_time".into(),
+            return Err(LarkError::invalid(
+                "task_updated_time",
+                "expected a decimal task_updated_time",
             ));
         }
         RestRequest::new(
@@ -387,8 +390,9 @@ impl TasklistV2Resource<'_> {
         validate_id_type(query.user_id_type)?;
         validate_search(query.query, query.filter.is_some(), query.page)?;
         if query.query.chars().count() > 50 {
-            return Err(LarkError::IllegalParam(
-                "task list keyword exceeds 50 characters".into(),
+            return Err(LarkError::out_of_range(
+                "keyword",
+                "task list keyword exceeds 50 characters",
             ));
         }
         if let Some(filter) = query.filter {

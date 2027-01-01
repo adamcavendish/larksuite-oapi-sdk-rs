@@ -337,7 +337,13 @@ async fn export_rejects_partial_files_and_bounds_chunked_downloads() {
     .expect("export waited beyond the size limit")
     .unwrap_err();
     assert!(error.to_string().contains("large-id"));
-    assert!(error.to_string().contains("1 MiB"));
+    assert!(matches!(
+        error.transport(),
+        Some(larksuite_oapi_sdk_rs::TransportError::Body {
+            reason: larksuite_oapi_sdk_rs::BodyFailure::TooLarge,
+            ..
+        })
+    ));
     server.abort();
 }
 
@@ -438,13 +444,16 @@ async fn import_never_replays_but_export_retries_gateway_timeouts() {
     let tables = sdk.spark().app_table;
     let import = || SparkTableImportRequest::new("app_x", "orders", "orders.csv", b"id\n".to_vec());
     let error = tables.import_data(import(), &user()).await.unwrap_err();
-    assert!(matches!(error, LarkError::ServerTimeout(_)));
+    assert!(matches!(
+        error,
+        LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status { status: 504, .. })
+    ));
     assert!(error.to_string().contains("timeout-id"));
     assert!(!format!("{error:?} {error}").contains("private-"));
     assert_eq!(requests.lock().unwrap().len(), 1);
     assert!(matches!(
         tables.import_data(import(), &user()).await,
-        Err(LarkError::Http(_))
+        Err(LarkError::Transport(_))
     ));
     assert_eq!(requests.lock().unwrap().len(), 2);
     let result = tables
@@ -644,7 +653,7 @@ async fn transfer_diagnostics_redact_typed_and_raw_calls_and_keep_error_ids() {
     }
     let malformed = tables.import_data(import(), &user()).await.unwrap_err();
     assert!(!format!("{malformed:?} {malformed}").contains("private-"));
-    assert!(matches!(malformed, LarkError::Http(_)));
+    assert!(matches!(malformed, LarkError::Transport(_)));
     tables
         .list_tables(&SparkTableListQuery::new("neighbor"), &user())
         .await

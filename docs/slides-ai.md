@@ -133,7 +133,7 @@ let first = response
     .data
     .as_ref()
     .and_then(|data| data.slide_images.first())
-    .ok_or_else(|| std::io::Error::other("Slides AI returned no image"))?;
+    .ok_or_else(|| response.api_resp.missing_field("data.slide_images[0]"))?;
 let bytes = first.decode()?;
 println!("rendered {} bytes as {:?}", bytes.len(), first.format);
 
@@ -146,7 +146,7 @@ println!("preview: {:#?}", preview.data);
 # }
 ```
 
-`SlideImage::decode()` only returns image bytes. Choosing a filename, writing to
+`SlideImage::decode()` returns image bytes or `LarkError::InvalidBase64`. Choosing a filename, writing to
 disk, converting formats, and displaying the image remain caller-owned.
 
 ## Deliberate exclusions

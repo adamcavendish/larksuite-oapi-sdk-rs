@@ -165,10 +165,8 @@ fn zero_attempts_fail_when_building_the_client() {
     let result = LarkClient::builder("app", "secret").max_attempts(0).build();
     assert!(matches!(
         result,
-        Err(LarkError::InvalidParameter {
-            field: "max_attempts",
-            ..
-        })
+        Err(LarkError::IllegalParam(error))
+            if error.field == "max_attempts" && error.kind == larksuite_oapi_sdk_rs::ParameterKind::OutOfRange
     ));
 }
 
@@ -309,8 +307,11 @@ async fn download_file_404_returns_error() {
         .build()
         .unwrap();
 
-    let result = client
+    let error = client
         .download_file(&format!("http://{addr}/missing"))
-        .await;
-    assert!(result.is_err());
+        .await
+        .unwrap_err();
+    assert_eq!(error.status(), Some(404));
+    assert_eq!(error.api_code(), None);
+    assert!(!format!("{error:?} {error}").contains("/missing"));
 }

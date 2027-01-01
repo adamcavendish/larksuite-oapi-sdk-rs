@@ -71,9 +71,9 @@ use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
 
 # async fn remove(client: &LarkClient, space_id: &str, token: &str, option: &RequestOption) -> Result<Option<String>, LarkError> {
 let wiki = client.wiki_v2();
-let node = wiki.space.node_by_token(token, option).await?.data
-    .and_then(|data| data.node)
-    .ok_or_else(|| LarkError::IllegalParam("No Wiki node to delete".into()))?;
+let response = wiki.space.node_by_token(token, option).await?;
+let node = response.data.and_then(|data| data.node)
+    .ok_or_else(|| response.api_resp.missing_field("data.node"))?;
 let query = DeleteNodeQuery::from_node(space_id, &node, "wiki", DeleteChildren::Promote)?;
 let receipt = wiki.node.delete_with_options(&query, option).await?;
 let task_id = receipt.task_id().map(str::to_owned);

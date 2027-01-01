@@ -54,12 +54,13 @@ pub(super) fn markdown_to_post(
     }
     content.push(json!([{ "tag": "md", "text": markdown }]));
 
-    Ok(serde_json::to_string(&json!({
+    serde_json::to_string(&json!({
         "zh_cn": {
             "title": title,
             "content": content,
         }
-    }))?)
+    }))
+    .map_err(LarkError::json_encode)
 }
 
 fn escape_attr(value: &str) -> String {

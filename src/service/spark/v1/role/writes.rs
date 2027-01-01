@@ -4,8 +4,8 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use super::{
-    RoleFields, RoleMembers, RoleResource, app_id, decode_response, invalid_response, member_ids,
-    object, role_id, valid_id,
+    RoleFields, RoleMembers, RoleResource, app_id, decode_response, member_ids, object, role_id,
+    valid_id,
 };
 use crate::JsonValue;
 use crate::constants::AccessTokenType;
@@ -119,8 +119,9 @@ impl<'a> RoleMemberBatch<'a> {
     fn validate(&self) -> Result<(), LarkError> {
         let total = self.users.len() + self.departments.len() + self.chats.len();
         if !(1..=100).contains(&total) {
-            return Err(LarkError::IllegalParam(
-                "expected 1 to 100 role members".into(),
+            return Err(LarkError::out_of_range(
+                "members",
+                "expected 1 to 100 role members",
             ));
         }
         for (ids, prefix) in [
@@ -132,7 +133,7 @@ impl<'a> RoleMemberBatch<'a> {
                 .iter()
                 .any(|id| !valid_id(id, prefix) || id.contains(','))
             {
-                return Err(LarkError::IllegalParam("invalid role member ID".into()));
+                return Err(LarkError::invalid("member_id", "invalid role member ID"));
             }
         }
         Ok(())
@@ -195,7 +196,7 @@ impl RoleResource<'_> {
     ) -> Result<RoleWriteResult, LarkError> {
         validate_user_json(self.config, option)?;
         if body.name.is_empty() {
-            return Err(LarkError::IllegalParam("role name is required".into()));
+            return Err(LarkError::missing("role_name", "role name is required"));
         }
         let expected = body.role_id.map(role_id).transpose()?;
         let response = RestRequest::new(
@@ -224,8 +225,9 @@ impl RoleResource<'_> {
         validate_user_json(self.config, option)?;
         let role = role_id(role)?;
         if body.name == Some("") || (body.name.is_none() && body.description.is_none()) {
-            return Err(LarkError::IllegalParam(
-                "provide a nonblank role name or a description".into(),
+            return Err(LarkError::missing(
+                "role_name",
+                "provide a nonblank role name or a description",
             ));
         }
         let response = RestRequest::new(
@@ -271,11 +273,7 @@ impl RoleResource<'_> {
             && (data.get("role_id").and_then(Value::as_str) != Some(role)
                 || data.get("deleted").and_then(Value::as_bool) != Some(true))
         {
-            return Err(invalid_response(
-                SparkRoleDetail,
-                &response,
-                "invalid role deletion acknowledgement",
-            ));
+            return Err(response.invalid_field("data", crate::ResponseFieldFailure::Invalid));
         }
         Ok(RoleDeletion {
             role_id: role.to_owned(),
@@ -346,13 +344,7 @@ fn acknowledgement(
     response: &ApiResp,
     expected: Option<&str>,
 ) -> Result<RoleWriteResult, LarkError> {
-    let invalid = || {
-        invalid_response(
-            resource,
-            response,
-            "invalid or mismatched role acknowledgement",
-        )
-    };
+    let invalid = || response.invalid_field("data.role", crate::ResponseFieldFailure::Invalid);
     let mut data = object(resource, response)?;
     let fields = data
         .get_mut("role")
@@ -383,9 +375,9 @@ fn member_change(
     };
     let mut group = |key: &str, prefix: &str| match data.remove(key) {
         None => Ok(None),
-        Some(value) => member_ids(value, prefix)
-            .map(Some)
-            .ok_or_else(|| invalid_response(resource, response, "invalid role member group")),
+        Some(value) => member_ids(value, prefix).map(Some).ok_or_else(|| {
+            response.invalid_field("data.members", crate::ResponseFieldFailure::Invalid)
+        }),
     };
     let members = RoleMembers {
         users: group("users", "ou_")?,

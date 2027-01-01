@@ -3,12 +3,12 @@
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use super::sensitive_response::{decode_response, invalid_response};
+use super::sensitive_response::decode_response;
 use crate::config::Config;
 use crate::constants::AccessTokenType;
 use crate::error::LarkError;
 use crate::req::RequestOption;
-use crate::resp::{ApiResp, CodeError};
+use crate::resp::ApiResp;
 use crate::service::common::{RestRequest, validate_user_json};
 use crate::transport::SensitiveResource::{
     self, SparkRoleDetail, SparkRoleList, SparkRoleMembers, SparkUserRoles,
@@ -146,14 +146,15 @@ impl RoleResource<'_> {
         let app = app_id(query.app_id)?;
         let name = query.name.map(str::trim);
         if !(1..=100).contains(&query.limit) || name == Some("") {
-            return Err(LarkError::IllegalParam(
-                "expected limit 1..=100 and a nonblank role name if supplied".into(),
+            return Err(LarkError::out_of_range(
+                "limit",
+                "expected limit 1..=100 and a nonblank role name if supplied",
             ));
         }
         let next = query
             .offset
             .checked_add(u64::from(query.limit))
-            .ok_or_else(|| LarkError::IllegalParam("role offset overflow".into()))?;
+            .ok_or_else(|| LarkError::out_of_range("offset", "role offset overflow"))?;
         let response = RestRequest::new(
             self.config,
             http::Method::GET,
@@ -168,7 +169,7 @@ impl RoleResource<'_> {
         .send_raw()
         .await?;
         let mut data = object(SparkRoleList, &response)?;
-        let invalid = || invalid_response(SparkRoleList, &response, "invalid role page");
+        let invalid = || response.invalid_field("data", crate::ResponseFieldFailure::Invalid);
         let has_more = data
             .get("has_more")
             .and_then(Value::as_bool)
@@ -206,7 +207,7 @@ impl RoleResource<'_> {
             .and_then(parse_role)
             .filter(|item| item.role_id == role)
             .ok_or_else(|| {
-                invalid_response(SparkRoleDetail, &response, "invalid or mismatched role")
+                response.invalid_field("data.role", crate::ResponseFieldFailure::Invalid)
             })
     }
 
@@ -264,7 +265,7 @@ impl RoleResource<'_> {
         }
         let user = user_open_id.trim();
         if !valid_id(user, "ou_") {
-            return Err(LarkError::IllegalParam("expected a user open ID".into()));
+            return Err(LarkError::invalid("open_id", "expected a user open ID"));
         }
         let response = RestRequest::new(
             self.config,
@@ -279,8 +280,9 @@ impl RoleResource<'_> {
         })?
         .send_raw()
         .await?;
-        roles(object(SparkUserRoles, &response)?.remove("roles"))
-            .ok_or_else(|| invalid_response(SparkUserRoles, &response, "invalid matching roles"))
+        roles(object(SparkUserRoles, &response)?.remove("roles")).ok_or_else(|| {
+            response.invalid_field("data.roles", crate::ResponseFieldFailure::Invalid)
+        })
     }
 }
 
@@ -295,7 +297,7 @@ fn valid_id(value: &str, prefix: &str) -> bool {
 fn app_id(value: &str) -> Result<&str, LarkError> {
     let value = value.trim();
     if !valid_id(value, "app_") {
-        return Err(LarkError::IllegalParam("expected a Spark app ID".into()));
+        return Err(LarkError::invalid("app_id", "expected a Spark app ID"));
     }
     Ok(value)
 }
@@ -307,7 +309,7 @@ fn role_id(value: &str) -> Result<&str, LarkError> {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
     {
-        return Err(LarkError::IllegalParam("invalid Spark role ID".into()));
+        return Err(LarkError::invalid("role_id", "invalid Spark role ID"));
     }
     Ok(value)
 }
@@ -316,8 +318,7 @@ fn object(
     resource: SensitiveResource,
     response: &ApiResp,
 ) -> Result<Map<String, Value>, LarkError> {
-    decode_response(resource, response)?
-        .ok_or_else(|| invalid_response(resource, response, "missing data object"))
+    decode_response(resource, response)?.ok_or_else(|| response.missing_field("data"))
 }
 
 fn count(value: &Value) -> Option<u64> {
@@ -387,15 +388,33 @@ fn parse_role(mut value: Value) -> Option<SparkRole> {
 }
 
 fn unsupported_chat_filter(code: i64, response: &ApiResp) -> bool {
-    // Inspect the legacy message only here, before redaction discards the detail.
-    matches!(response.status_code, 200..=299 | 400)
-        && (matches!(code, 3344040 | 400004040)
-            || (code == 2
-                && serde_json::from_slice::<CodeError>(&response.raw_body).is_ok_and(|e| {
-                    e.effective_message()
-                        .to_ascii_lowercase()
-                        .contains("member_type")
-                })))
+    if !matches!(response.status_code, 200..=299 | 400) {
+        return false;
+    }
+    if matches!(code, 3344040 | 400004040) {
+        return true;
+    }
+    // Some legacy servers use code 2 for unrelated parameters. The read-only
+    // compatibility fallback requires the specific field name. Keep both
+    // untrusted messages local to this check, outside the returned error.
+    #[derive(serde::Deserialize)]
+    struct LegacyDiagnostic {
+        msg: Option<String>,
+        error: Option<LegacyDetail>,
+    }
+    #[derive(serde::Deserialize)]
+    struct LegacyDetail {
+        message: Option<String>,
+    }
+    code == 2
+        && serde_json::from_slice::<LegacyDiagnostic>(&response.raw_body).is_ok_and(|diagnostic| {
+            diagnostic
+                .error
+                .and_then(|detail| detail.message)
+                .filter(|message| !message.is_empty())
+                .or(diagnostic.msg)
+                .is_some_and(|message| message.to_ascii_lowercase().contains("member_type"))
+        })
 }
 
 fn members(
@@ -412,7 +431,8 @@ fn members(
         if empty {
             return Ok(Some(Vec::new()));
         }
-        let invalid = || invalid_response(SparkRoleMembers, response, "invalid role member group");
+        let invalid =
+            || response.invalid_field("data.members", crate::ResponseFieldFailure::Invalid);
         let ids = data.remove(key).and_then(|value| member_ids(value, prefix));
         ids.map(Some).ok_or_else(invalid)
     };

@@ -1,13 +1,13 @@
 use std::cell::Cell;
 use std::collections::BTreeMap;
 
-use larksuite_oapi_sdk_rs::LarkError;
 use larksuite_oapi_sdk_rs::card::template::{TemplateMessage, TemplateVariables};
 use larksuite_oapi_sdk_rs::card::{v1, v2};
 use larksuite_oapi_sdk_rs::event::CallbackCard;
 use larksuite_oapi_sdk_rs::service::im::v1::{
     CreateMessageReqBody, PatchMessageReqBody, ReplyMessageReqBody,
 };
+use larksuite_oapi_sdk_rs::{JsonPhase, LarkError, SubmissionState};
 use serde::Serialize;
 
 const PUBLISHED_TEMPLATE_FIXTURE: &str =
@@ -71,37 +71,25 @@ fn published_template_message_matches_the_im_template_contract() {
 fn published_template_message_rejects_invalid_bindings() {
     assert!(matches!(
         TemplateMessage::new(""),
-        Err(LarkError::InvalidParameter {
-            field: "template_id",
-            ..
-        })
+        Err(LarkError::IllegalParam(message)) if message.field == "template_id"
     ));
     assert!(matches!(
         TemplateMessage::new("tpl")
             .unwrap()
             .template_version_name(""),
-        Err(LarkError::InvalidParameter {
-            field: "template_version_name",
-            ..
-        })
+        Err(LarkError::IllegalParam(message)) if message.field == "template_version_name"
     ));
     assert!(matches!(
         TemplateMessage::new("tpl")
             .unwrap()
             .template_variables(serde_json::json!(["not", "an", "object"])),
-        Err(LarkError::InvalidParameter {
-            field: "template_variable",
-            ..
-        })
+        Err(LarkError::IllegalParam(message)) if message.field == "template_variable"
     ));
     assert!(matches!(
         TemplateMessage::new("tpl")
             .unwrap()
             .template_variable("", serde_json::json!("value")),
-        Err(LarkError::InvalidParameter {
-            field: "template variable name",
-            ..
-        })
+        Err(LarkError::IllegalParam(message)) if message.field == "template_variable_name"
     ));
 }
 
@@ -147,10 +135,7 @@ fn published_template_message_retains_caller_variable_type() {
 fn typed_template_variables_must_serialize_to_an_object() {
     assert!(matches!(
         TemplateMessage::with_variables("tpl", vec!["not", "an", "object"]),
-        Err(LarkError::InvalidParameter {
-            field: "template_variable",
-            ..
-        })
+        Err(LarkError::IllegalParam(message)) if message.field == "template_variable"
     ));
 }
 
@@ -159,33 +144,21 @@ fn template_ids_versions_and_all_variable_names_must_be_nonblank() {
     for blank in ["", " ", "\n\t"] {
         assert!(matches!(
             TemplateMessage::new(blank),
-            Err(LarkError::InvalidParameter {
-                field: "template_id",
-                ..
-            })
+            Err(LarkError::IllegalParam(reason)) if reason.field == "template_id"
         ));
         assert!(matches!(
             TemplateMessage::new("template")
                 .unwrap()
                 .template_version_name(blank),
-            Err(LarkError::InvalidParameter {
-                field: "template_version_name",
-                ..
-            })
+            Err(LarkError::IllegalParam(reason)) if reason.field == "template_version_name"
         ));
         assert!(matches!(
             TemplateMessage::with_variables("template", BTreeMap::from([(blank, false)])),
-            Err(LarkError::InvalidParameter {
-                field: "template variable name",
-                ..
-            })
+            Err(LarkError::IllegalParam(reason)) if reason.field == "template_variable_name"
         ));
         assert!(matches!(
             TemplateVariables::new(serde_json::json!({(blank): false}).into()),
-            Err(LarkError::InvalidParameter {
-                field: "template variable name",
-                ..
-            })
+            Err(LarkError::IllegalParam(reason)) if reason.field == "template_variable_name"
         ));
     }
     assert_eq!(
@@ -214,8 +187,14 @@ fn serialization_failures_are_reported_without_the_application_payload() {
             .unwrap_err(),
         v2::Behavior::callback_typed(&Failing).unwrap_err(),
     ];
+    assert_eq!(failures[0], failures[1]);
+    assert_ne!(failures[0], failures[2]);
     for failure in failures {
         assert!(matches!(failure, LarkError::CardSerialization { .. }));
+        assert_eq!(failure.submission_state(), SubmissionState::NotSubmitted);
+        let reason = failure.json_error().unwrap();
+        assert_eq!(reason.phase, JsonPhase::Encode);
+        assert_eq!((reason.line, reason.column), (None, None));
         assert!(!format!("{failure:?} {failure}").contains("application data must not escape"));
     }
 }

@@ -411,10 +411,16 @@ async fn bot_v3_menu_writes_never_replay_after_redirect_timeout_or_managed_token
         .build()
         .unwrap();
     for err in write_errors(&client, &tenant()).await {
-        assert!(matches!(err,LarkError::Http(aioduct::Error::Status(status)) if status==307));
+        assert!(matches!(
+            err,
+            LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status { status: 307, .. })
+        ));
     }
     for err in write_errors(&client, &tenant()).await {
-        assert!(matches!(err, LarkError::ServerTimeout(_)));
+        assert!(matches!(
+            err,
+            LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status { status: 504, .. })
+        ));
     }
     for err in write_errors(&client, &RequestOption::default()).await {
         assert!(!format!("{err} {err:?}").contains("private-"));

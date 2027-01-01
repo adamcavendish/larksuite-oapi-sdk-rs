@@ -57,21 +57,24 @@ impl AiUsageLogQuery {
 
     fn validate(&self) -> Result<(), LarkError> {
         if self.date_start < 0 || self.date_end < self.date_start {
-            return Err(LarkError::IllegalParam(
-                "expected nonnegative, ordered Unix seconds".into(),
+            return Err(LarkError::out_of_range(
+                "time_range",
+                "expected nonnegative, ordered Unix seconds",
             ));
         }
         if self.page_size.is_some_and(|n| !(1..=500).contains(&n)) {
-            return Err(LarkError::IllegalParam(
-                "page_size must be between 1 and 500".into(),
+            return Err(LarkError::out_of_range(
+                "page_size",
+                "page_size must be between 1 and 500",
             ));
         }
         if !matches!(
             self.locale.as_deref(),
             None | Some("zh-CN" | "en-US" | "ja-JP")
         ) {
-            return Err(LarkError::IllegalParam(
-                "unsupported AI usage locale".into(),
+            return Err(LarkError::unsupported(
+                "locale",
+                "unsupported AI usage locale",
             ));
         }
         Ok(())

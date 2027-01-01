@@ -62,6 +62,16 @@ impl Route {
         })
     }
 
+    pub(super) fn is_read(self) -> bool {
+        matches!(self.operation, Read | Download)
+    }
+
+    // The five IM delivery routes define 230049 as "The message is being sent".
+    // A nonzero code in this case does not establish a rejection.
+    pub(super) fn pending_delivery(self, code: i64) -> bool {
+        matches!(self.operation, Send | Forward) && code == 230049
+    }
+
     pub(super) fn replay(self, req: &ApiReq) -> ReplayPolicy {
         match self.operation {
             Operation::Read | Operation::Download => ReplayPolicy::Standard,
@@ -114,10 +124,7 @@ impl Route {
                 let value = req
                     .path_params
                     .get(name)
-                    .ok_or(LarkError::InvalidParameter {
-                        field,
-                        requirement: "missing path parameter",
-                    })?;
+                    .ok_or_else(|| LarkError::missing(field, "missing path parameter"))?;
                 validate_path_id(field, value)?;
             } else {
                 let value = percent_encoding::percent_decode_str(actual).decode_utf8_lossy();
@@ -134,10 +141,10 @@ impl Route {
         option: &RequestOption,
     ) -> Result<(), LarkError> {
         if config.base_url.contains(['?', '#']) {
-            return Err(LarkError::InvalidParameter {
-                field: "base_url",
-                requirement: "use a base URL without a query or fragment",
-            });
+            return Err(LarkError::invalid(
+                "base_url",
+                "use a base URL without a query or fragment",
+            ));
         }
         self.validate_path(req)?;
         let tokens = &req.supported_access_token_types;
@@ -170,16 +177,16 @@ impl Route {
             || option.app_access_token.is_some()
             || (identity == Identity::Tenant && option.user_access_token.is_some())
         {
-            return Err(LarkError::InvalidParameter {
-                field: "access_token",
-                requirement: "select a supported message identity",
-            });
+            return Err(LarkError::unsupported(
+                "access_token",
+                "select a supported message identity",
+            ));
         }
         if option.file_upload && self.operation != Operation::Upload {
-            return Err(LarkError::InvalidParameter {
-                field: "file_upload",
-                requirement: "only uploads accept multipart mode",
-            });
+            return Err(LarkError::unsupported(
+                "file_upload",
+                "only uploads accept multipart mode",
+            ));
         }
         match identity {
             Identity::User => validate_user_json(config, option),
@@ -213,10 +220,10 @@ impl Route {
                     .eq([key])
             })
         {
-            return Err(LarkError::InvalidParameter {
-                field: "uuid",
-                requirement: "the gateway must preserve the forwarding key",
-            });
+            return Err(LarkError::conflict(
+                "uuid",
+                "the gateway must preserve the forwarding key",
+            ));
         }
         Ok(Some(destination))
     }
@@ -228,10 +235,10 @@ fn valid_key(key: &str) -> bool {
 
 pub(crate) fn validate_message_key(key: Option<&str>) -> Result<(), LarkError> {
     if key.is_some_and(|key| !valid_key(key)) {
-        return Err(LarkError::InvalidParameter {
-            field: "uuid",
-            requirement: "expected a nonblank key of at most 50 characters without control characters",
-        });
+        return Err(LarkError::invalid(
+            "uuid",
+            "expected a nonblank key of at most 50 characters without control characters",
+        ));
     }
     Ok(())
 }

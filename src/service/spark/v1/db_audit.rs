@@ -260,9 +260,7 @@ pub enum DbAuditPrecondition {
 impl DbAuditPrecondition {
     /// Classify an audit request failure while leaving its original diagnostics available.
     pub fn from_error(error: &LarkError) -> Option<Self> {
-        let LarkError::Api(error) = error else {
-            return None;
-        };
+        let error = error.code_error()?;
         if error.code != 400_002_476 {
             return None;
         }
@@ -275,9 +273,9 @@ impl DbAuditPrecondition {
     }
 }
 
-fn required<'a>(field: &str, value: &'a str) -> Result<&'a str, LarkError> {
+fn required<'a>(field: &'static str, value: &'a str) -> Result<&'a str, LarkError> {
     if value.trim().is_empty() {
-        return Err(LarkError::IllegalParam(format!("{field} is required")));
+        return Err(LarkError::missing_parameter(field));
     }
     Ok(value)
 }
@@ -330,13 +328,17 @@ impl DbAuditResource<'_> {
                 .iter()
                 .any(|table| table.trim().is_empty() || table.contains(','))
         {
-            return Err(LarkError::IllegalParam(
-                "tables must contain one or more nonempty names without commas".into(),
+            return Err(LarkError::invalid(
+                "tables",
+                "tables must contain one or more nonempty names without commas",
             ));
         }
         let page_size = query.page.page_size.unwrap_or(20);
         if page_size <= 0 {
-            return Err(LarkError::IllegalParam("page_size must be positive".into()));
+            return Err(LarkError::out_of_range(
+                "page_size",
+                "page_size must be positive",
+            ));
         }
         RestRequest::new(
             self.config,

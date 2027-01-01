@@ -180,13 +180,15 @@ impl AppResource<'_> {
         validate_user_json(self.config, option)?;
         let app_id = required_segment("app_id", query.app_id)?;
         if query.metric_names.is_empty() {
-            return Err(LarkError::IllegalParam(
-                "at least one metric is required".into(),
+            return Err(LarkError::missing(
+                "metrics",
+                "at least one metric is required",
             ));
         }
         if query.start > query.end {
-            return Err(LarkError::IllegalParam(
-                "start_timestamp exceeds end_timestamp".into(),
+            return Err(LarkError::conflict(
+                "start_timestamp",
+                "start_timestamp exceeds end_timestamp",
             ));
         }
         let filter = query.filter;

@@ -67,18 +67,16 @@ impl Config {
         self.dpop_key_store
             .load_or_generate(&self.dpop_key_id)
             .map(Some)
-            .map_err(|e| crate::LarkError::DPoPBinding(e.to_string()))
+            .map_err(Into::into)
     }
 
     pub(crate) fn rotate_dpop_key(&self) -> Result<(), crate::LarkError> {
         if self.dpop_key.is_some() {
-            return Err(crate::LarkError::DPoPBinding(
-                "cannot rotate an explicitly configured DPoP key; use a key store".into(),
-            ));
+            return Err(crate::DPoPError::FixedKey.into());
         }
         self.dpop_key_store
             .remove(&self.dpop_key_id)
-            .map_err(|e| crate::LarkError::DPoPBinding(e.to_string()))
+            .map_err(Into::into)
     }
     pub(crate) fn new(app_id: impl Into<String>, app_secret: impl Into<String>) -> Self {
         let timeout = Duration::from_secs(30);

@@ -147,7 +147,10 @@ impl AppResource<'_> {
         let app_id = required_segment("app_id", query.app_id)?;
         let page_size = query.page.page_size.unwrap_or(20);
         if page_size <= 0 {
-            return Err(LarkError::IllegalParam("page_size must be positive".into()));
+            return Err(LarkError::out_of_range(
+                "page_size",
+                "page_size must be positive",
+            ));
         }
         RestRequest::new(
             self.config,

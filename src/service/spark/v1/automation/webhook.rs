@@ -4,7 +4,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use super::super::sensitive_response::{decode_response, invalid_response, required_segment};
+use super::super::sensitive_response::{decode_response, required_segment};
 use super::write::{status, trigger_name};
 use super::{AutomationResource, RESOURCE};
 use crate::constants::AccessTokenType;
@@ -78,7 +78,7 @@ fn credential(
         .into_iter()
         .chain(fallback)
         .find(|value| !value.trim().is_empty())
-        .ok_or_else(|| invalid_response(RESOURCE, response, "missing webhook credential"))
+        .ok_or_else(|| response.missing_field("data.credential"))
 }
 
 fn issued_token(response: &ApiResp) -> Result<IssuedWebhookToken, LarkError> {
@@ -87,8 +87,8 @@ fn issued_token(response: &ApiResp) -> Result<IssuedWebhookToken, LarkError> {
         token_value: Option<String>,
         token: Option<String>,
     }
-    let data: TokenData = decode_response(RESOURCE, response)?
-        .ok_or_else(|| invalid_response(RESOURCE, response, "missing webhook token data"))?;
+    let data: TokenData =
+        decode_response(RESOURCE, response)?.ok_or_else(|| response.missing_field("data"))?;
     Ok(IssuedWebhookToken {
         token: credential(data.token_value, data.token, response)?,
     })
@@ -124,11 +124,9 @@ impl AutomationResource<'_> {
         if decode_response::<TokenStatus>(RESOURCE, &response)?
             .is_some_and(|s| s.token_enabled == Some(true))
         {
-            return Err(invalid_response(
-                RESOURCE,
-                &response,
-                "webhook token still enabled",
-            ));
+            return Err(
+                response.invalid_field("data.token_enabled", crate::ResponseFieldFailure::Conflict)
+            );
         }
         Ok(())
     }
@@ -211,8 +209,8 @@ impl AutomationResource<'_> {
         .without_replay()
         .send_raw()
         .await?;
-        let data: UrlData = decode_response(RESOURCE, &response)?
-            .ok_or_else(|| invalid_response(RESOURCE, &response, "missing webhook URL data"))?;
+        let data: UrlData =
+            decode_response(RESOURCE, &response)?.ok_or_else(|| response.missing_field("data"))?;
         let selected = match environment {
             AutomationWebhookEnvironment::Preview => data.preview_url,
             AutomationWebhookEnvironment::Runtime => data.runtime_url,

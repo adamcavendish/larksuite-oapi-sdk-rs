@@ -22,12 +22,13 @@ fn batch_ids(
         .map(Into::into)
         .collect();
     if !(1..=MAX_BATCH_IDS).contains(&ids.len()) {
-        return Err(LarkError::IllegalParam(format!(
-            "expected between 1 and {MAX_BATCH_IDS} IDs"
-        )));
+        return Err(LarkError::out_of_range(
+            "ids",
+            format!("expected between 1 and {MAX_BATCH_IDS} IDs"),
+        ));
     }
     if ids.iter().any(|id| !valid_id(id, prefix)) {
-        return Err(LarkError::IllegalParam(format!("expected a {prefix} ID")));
+        return Err(LarkError::invalid("ids", format!("expected a {prefix} ID")));
     }
     Ok(ids)
 }

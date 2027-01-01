@@ -35,22 +35,23 @@ pub(crate) fn resolve(
     };
     let destination = resolver.resolve(logical_url)?;
     let parsed = url::Url::parse(&destination)
-        .map_err(|_| LarkError::IllegalParam("invalid platform resolver destination".into()))?;
+        .map_err(|_| LarkError::invalid("destination", "invalid platform resolver destination"))?;
     if !matches!(parsed.scheme(), "http" | "https")
         || parsed.host_str().is_none()
         || !parsed.username().is_empty()
         || parsed.password().is_some()
         || parsed.fragment().is_some()
     {
-        return Err(LarkError::IllegalParam(
-            "platform resolver destination must be an HTTP(S) URL without userinfo or fragment"
-                .into(),
+        return Err(LarkError::invalid(
+            "destination",
+            "platform resolver destination must be an HTTP(S) URL without userinfo or fragment",
         ));
     }
     Ok(parsed.to_string())
 }
 
-pub(crate) fn diagnostic_url(raw: &str) -> String {
+#[cfg(test)]
+fn diagnostic_url(raw: &str) -> String {
     sanitized_url(raw).map_or_else(|| "<invalid destination>".into(), |url| url.into())
 }
 

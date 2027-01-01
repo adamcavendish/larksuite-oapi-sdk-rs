@@ -190,7 +190,12 @@ async fn malformed_success_never_implies_a_completed_or_resumable_copy() {
     let all = CopyTableReqBody::new("Archive").range(TableCopyRange::All);
     for body in std::iter::repeat_n(&all, invalid_submissions.len()).chain([&schema]) {
         let err = tables.copy("b", "t", body, &user()).await.unwrap_err();
-        assert!(matches!(err, LarkError::Http(_)));
+        assert!(matches!(
+            err,
+            LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::InvalidResponse { .. })
+                | LarkError::MissingResponseField { .. }
+                | LarkError::InvalidResponseField { .. }
+        ));
         assert!(!format!("{err:?}").contains("private-"));
     }
     for _ in &invalid_statuses {
@@ -198,7 +203,12 @@ async fn malformed_success_never_implies_a_completed_or_resumable_copy() {
             .get_copy_status("b", "private-task", &user())
             .await
             .unwrap_err();
-        assert!(matches!(err, LarkError::Http(_)));
+        assert!(matches!(
+            err,
+            LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::InvalidResponse { .. })
+                | LarkError::MissingResponseField { .. }
+                | LarkError::InvalidResponseField { .. }
+        ));
         assert!(!format!("{err:?}").contains("private-"));
     }
     assert_eq!(

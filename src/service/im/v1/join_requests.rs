@@ -208,8 +208,9 @@ fn require_user_token(option: &RequestOption) -> Result<(), LarkError> {
         .as_deref()
         .is_none_or(|token| token.trim().is_empty())
     {
-        return Err(LarkError::IllegalParam(
-            "IM chat join requests require a user access token".into(),
+        return Err(LarkError::missing(
+            "user_access_token",
+            "IM chat join requests require a user access token",
         ));
     }
     Ok(())

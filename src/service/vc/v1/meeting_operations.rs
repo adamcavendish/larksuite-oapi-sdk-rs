@@ -95,7 +95,7 @@ fn validate_user(user: Option<&MeetingUser>) -> Result<(), LarkError> {
         .and_then(|user| user.id.as_deref())
         .is_none_or(|id| id.trim().is_empty())
     {
-        return Err(LarkError::IllegalParam("expected a meeting user ID".into()));
+        return Err(LarkError::invalid("user_id", "expected a meeting user ID"));
     }
     Ok(())
 }
@@ -103,7 +103,7 @@ fn validate_user(user: Option<&MeetingUser>) -> Result<(), LarkError> {
 fn validate_users(users: Option<&[MeetingUser]>) -> Result<(), LarkError> {
     let users = users
         .filter(|users| !users.is_empty())
-        .ok_or_else(|| LarkError::IllegalParam("expected meeting users".into()))?;
+        .ok_or_else(|| LarkError::missing("users", "expected meeting users"))?;
     for user in users {
         validate_user(Some(user))?;
     }
@@ -112,7 +112,7 @@ fn validate_users(users: Option<&[MeetingUser]>) -> Result<(), LarkError> {
 
 fn decode_host_change(response: ApiResp) -> Result<SetHostMeetingOutcome, LarkError> {
     let resource = SensitiveResource::VC_SET_HOST;
-    let failure = match response.decode_json::<SetHostMeetingRespData>() {
+    let failure = match response.decode_json_for::<SetHostMeetingRespData>(Some(resource)) {
         Ok(raw) => {
             return Ok(SetHostMeetingOutcome::Updated(Box::new(
                 SetHostMeetingResp::from_raw_response(response, raw),
@@ -130,10 +130,10 @@ fn decode_host_change(response: ApiResp) -> Result<SetHostMeetingOutcome, LarkEr
         data: Option<serde_json::Value>,
     }
     let Ok(body) = serde_json::from_slice::<Rejection>(&response.raw_body) else {
-        return Err(resource.redact_error(&response, failure));
+        return Err(failure);
     };
     if body.code == 0 {
-        return Err(resource.redact_error(&response, failure));
+        return Err(failure);
     }
     let log_id = body
         .error
@@ -203,8 +203,9 @@ impl MeetingResource<'_> {
         validate_user_json(self.config, option)?;
         let users = body.invitees.as_deref();
         if users.is_some_and(|users| users.len() > 10) {
-            return Err(LarkError::IllegalParam(
-                "at most 10 meeting invitees".into(),
+            return Err(LarkError::out_of_range(
+                "invitees",
+                "at most 10 meeting invitees",
             ));
         }
         validate_users(users)?;

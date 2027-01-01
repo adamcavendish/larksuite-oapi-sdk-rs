@@ -51,7 +51,7 @@ where
     T: for<'de> serde::Deserialize<'de>,
 {
     serde_json::from_value(val.into())
-        .map_err(|e| LarkError::Event(format!("failed to deserialize event payload: {e}")))
+        .map_err(|e| crate::EventError::Payload(crate::JsonError::decode(e).redacted()).into())
 }
 
 /// Adapt a typed event handler into the raw `crate::JsonValue` callback the

@@ -177,8 +177,9 @@ impl UserMailboxSettingResource<'_> {
                 .as_deref()
                 .is_none_or(|html| html.trim().is_empty())
         {
-            return Err(LarkError::IllegalParam(
-                "content_html is required when enabling automatic replies".into(),
+            return Err(LarkError::missing(
+                "content_html",
+                "content_html is required when enabling automatic replies",
             ));
         }
         personal_mail_request(
@@ -204,8 +205,9 @@ impl UserMailboxSettingResource<'_> {
     ) -> Result<MailAutoReplyImageResp, LarkError> {
         if !(1..=20).contains(&file_keys.len()) || file_keys.iter().any(|key| key.trim().is_empty())
         {
-            return Err(LarkError::IllegalParam(
-                "expected 1 to 20 nonblank file keys".into(),
+            return Err(LarkError::out_of_range(
+                "file_keys",
+                "expected 1 to 20 nonblank file keys",
             ));
         }
         personal_mail_request(

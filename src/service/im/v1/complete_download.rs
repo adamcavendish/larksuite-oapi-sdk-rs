@@ -170,7 +170,7 @@ impl<'a> MessageResourceDownload<'a> {
         let ranged = match query.resource_type {
             "file" => true,
             "image" => false,
-            _ => return Err(LarkError::IllegalParam("expected file or image".into())),
+            _ => return Err(LarkError::unsupported("type", "expected file or image")),
         };
         for headers in [Some(self.config.default_headers()), option.headers.as_ref()]
             .into_iter()
@@ -181,8 +181,9 @@ impl<'a> MessageResourceDownload<'a> {
                 || headers.contains_key(ACCEPT_ENCODING)
                 || headers.contains_key("dpop")
             {
-                return Err(LarkError::IllegalParam(
-                    "complete downloads manage Range, If-Range, Accept-Encoding and DPoP".into(),
+                return Err(LarkError::conflict(
+                    "headers",
+                    "complete downloads manage Range, If-Range, Accept-Encoding and DPoP",
                 ));
             }
         }
@@ -247,7 +248,7 @@ impl CompleteMessageResourceStream<'_> {
             headers.insert(
                 RANGE,
                 HeaderValue::from_str(&range)
-                    .map_err(|_| LarkError::IllegalParam("invalid byte range".into()))?,
+                    .map_err(|_| LarkError::invalid("range", "invalid byte range"))?,
             );
             if let Some(etag) = &self.validator {
                 headers.insert(IF_RANGE, etag.clone());
@@ -283,8 +284,10 @@ impl CompleteMessageResourceStream<'_> {
                 (0, total, total)
             }
             _ => {
-                if let Err(err @ LarkError::Api(_)) = meta.decode_json::<IgnoredAny>() {
-                    return Err(RESOURCE.redact_error(meta, err));
+                if let Err(err @ LarkError::Api(_)) =
+                    meta.decode_json_for::<IgnoredAny>(Some(RESOURCE))
+                {
+                    return Err(err);
                 }
                 return Err(invalid(Failure::UnexpectedStatus));
             }
@@ -380,9 +383,10 @@ impl CompleteMessageResourceStream<'_> {
                     self.consecutive_resumes = 0;
                     None
                 }
-                Err(LarkError::Http(aioduct::Error::Hyper(ref error)))
-                    if error.is_parse() || error.is_user() || error.is_canceled() =>
-                {
+                Err(LarkError::Transport(crate::TransportError::Body {
+                    reason: crate::BodyFailure::Protocol | crate::BodyFailure::Cancelled,
+                    ..
+                })) => {
                     return Err(failure(meta, Failure::Interrupted));
                 }
                 _ => {
@@ -445,7 +449,7 @@ mod tests {
             assert!(!reasons[..index].contains(reason));
         }
         assert!(
-            LarkError::MaxRetries
+            LarkError::RepeatedPageToken
                 .message_resource_download_failure()
                 .is_none()
         );

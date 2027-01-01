@@ -54,8 +54,9 @@ impl XmlLintBody {
     fn with_lint(body: impl Serialize, lint_xml: bool) -> Result<Self, LarkError> {
         let mut body = crate::JsonValue::from_serializable(body)?.into_value();
         let serde_json::Value::Object(fields) = &mut body else {
-            return Err(LarkError::IllegalParam(
-                "Slides XML lint bodies must serialize to a JSON object".to_string(),
+            return Err(LarkError::invalid(
+                "lint_xml",
+                "Slides XML lint bodies must serialize to a JSON object",
             ));
         };
         fields.insert("lint_xml".to_string(), serde_json::Value::Bool(lint_xml));
@@ -79,8 +80,10 @@ pub struct SlideImage {
 
 impl SlideImage {
     /// Decodes the service's standard-Base64 image payload.
-    pub fn decode(&self) -> Result<Vec<u8>, base64::DecodeError> {
-        base64::engine::general_purpose::STANDARD.decode(self.data.trim())
+    pub fn decode(&self) -> Result<Vec<u8>, LarkError> {
+        base64::engine::general_purpose::STANDARD
+            .decode(self.data.trim())
+            .map_err(LarkError::from)
     }
 }
 
@@ -162,14 +165,18 @@ impl<'a> GetSlideImagesRequest<'a> {
             SlideImageSelector::Numbers(slide_numbers) => slide_numbers.len(),
         };
         if count == 0 {
-            return Err(LarkError::IllegalParam(
-                "slide image request requires at least one slide ID or number".to_string(),
+            return Err(LarkError::missing(
+                "slides",
+                "slide image request requires at least one slide ID or number",
             ));
         }
         if count > MAX_SLIDE_IMAGES_PER_REQUEST {
-            return Err(LarkError::IllegalParam(format!(
-                "slide image request supports at most {MAX_SLIDE_IMAGES_PER_REQUEST} selections"
-            )));
+            return Err(LarkError::out_of_range(
+                "selections",
+                format!(
+                    "slide image request supports at most {MAX_SLIDE_IMAGES_PER_REQUEST} selections"
+                ),
+            ));
         }
         Ok(())
     }
@@ -565,8 +572,9 @@ impl SlideImageResource<'_> {
         option: &RequestOption,
     ) -> Result<RenderSlideImageResp, LarkError> {
         if content.trim().is_empty() {
-            return Err(LarkError::IllegalParam(
-                "slide image render content cannot be empty".to_string(),
+            return Err(LarkError::missing(
+                "content",
+                "slide image render content cannot be empty",
             ));
         }
         let body = RenderSlideImageBody { content };

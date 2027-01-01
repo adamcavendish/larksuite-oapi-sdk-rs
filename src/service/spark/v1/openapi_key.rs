@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::sensitive_response::{decode_response, invalid_response, required_segment};
+use super::sensitive_response::{decode_response, required_segment};
 use crate::config::Config;
 use crate::constants::AccessTokenType;
 use crate::error::LarkError;
@@ -115,7 +115,7 @@ fn key_metadata(response: &crate::resp::ApiResp) -> Result<OpenApiKeyInfo, LarkE
     let data: Option<GetKeyData> = decode_response(resource, response)?;
     data.and_then(|data| data.info)
         .map(OpenApiKeyInfo::from)
-        .ok_or_else(|| invalid_response(resource, response, "missing data.info"))
+        .ok_or_else(|| response.missing_field("data.info"))
 }
 
 #[derive(Deserialize)]

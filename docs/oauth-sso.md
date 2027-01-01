@@ -70,7 +70,7 @@ let access_token = token
     .data
     .as_ref()
     .and_then(|data| data.access_token.as_deref())
-    .ok_or_else(|| larksuite_oapi_sdk_rs::LarkError::Token("OAuth response omitted access_token".into()))?;
+    .ok_or_else(|| token.api_resp.missing_field("access_token"))?;
 
 let mut user_option = RequestOption::default();
 user_option.user_access_token = Some(access_token.to_owned());
@@ -215,7 +215,7 @@ before relying on a grant. Missing, empty or non-string advisories leave
 the token usable. Keep the device code, token data and raw responses private.
 
 Open API v2 and Accounts v3 Bearer polling and refresh accept an omitted
-token type and reject DPoP tokens with `LarkError::DPoPBinding`. They
+token type and reject DPoP tokens with `LarkError::DPoPGrant`. They
 never switch endpoints, follow redirects or replay a failed refresh.
 A timeout or interrupted response can leave rotation uncertain. Reconcile
 the stored credential or ask the user to authorize again before proceeding.

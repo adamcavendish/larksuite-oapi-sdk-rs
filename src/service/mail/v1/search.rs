@@ -139,15 +139,17 @@ impl<'a> SearchUserMailboxQuery<'a> {
         if self.page.page_size.is_some_and(|n| !(1..=15).contains(&n))
             || self.page.page_token.is_some_and(str::is_empty)
         {
-            return Err(LarkError::IllegalParam(
-                "invalid mailbox search pagination".into(),
+            return Err(LarkError::invalid(
+                "pagination",
+                "invalid mailbox search pagination",
             ));
         }
         if self.query.is_some_and(|q| q.chars().count() > 50)
             || (self.query.is_none_or(|q| q.trim().is_empty()) && self.filter.is_none())
         {
-            return Err(LarkError::IllegalParam(
-                "expected a keyword of up to 50 characters or a filter".into(),
+            return Err(LarkError::missing(
+                "keyword",
+                "expected a keyword of up to 50 characters or a filter",
             ));
         }
         if let Some(f) = self.filter {
@@ -156,13 +158,14 @@ impl<'a> SearchUserMailboxQuery<'a> {
                 .flatten()
             {
                 if values.is_empty() || values.iter().any(|v| v.trim().is_empty()) {
-                    return Err(LarkError::IllegalParam(
-                        "expected nonblank mailbox filter values".into(),
+                    return Err(LarkError::invalid(
+                        "filters",
+                        "expected nonblank mailbox filter values",
                     ));
                 }
             }
             if f.subject.is_some_and(|v| v.trim().is_empty()) {
-                return Err(LarkError::IllegalParam("blank subject filter".into()));
+                return Err(LarkError::missing("subject", "blank subject filter"));
             }
             if let Some(range) = f.create_time {
                 range.validate("receipt time")?;

@@ -205,7 +205,7 @@ async fn invalid_destination_or_resolver_failure_does_not_send_or_echo_secret() 
     let client = LarkClient::builder("app", "secret")
         .base_url(format!("http://{addr}"))
         .platform_url_resolver(Arc::new(|_: &str| {
-            Err(LarkError::IllegalParam("route unavailable".into()))
+            Err(LarkError::invalid_parameter("route"))
         }))
         .build()
         .unwrap();
@@ -420,9 +420,7 @@ async fn registration_rejects_redirect_before_parsing_success_shaped_body() {
     )
     .await
     .unwrap_err();
-    assert!(
-        matches!(err, LarkError::Registration(ref message) if message == "registration redirect refused")
-    );
+    assert!(err.status() == Some(302));
     assert_eq!(requests.lock().unwrap().len(), 1);
     server.abort();
 }

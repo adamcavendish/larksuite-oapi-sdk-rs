@@ -1352,6 +1352,30 @@ async fn channel_send_rejects_invalid_or_ambiguous_uuids_without_request() {
 }
 
 #[tokio::test]
+async fn channel_send_does_not_retry_based_on_server_text() {
+    let (addr, _handle, requests) =
+        mock_json_server_with_requests(vec![r#"{"code":998877,"msg":"format error"}"#]).await;
+    let client = client_for(addr);
+    let error = client
+        .channel_messaging()
+        .send(
+            &SendInput {
+                chat_id: Some("oc_group".into()),
+                markdown: Some("do not send twice".into()),
+                ..Default::default()
+            },
+            &tenant_option(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.api_code(), Some(998877));
+    let sent = requests.lock().unwrap();
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].starts_with("POST /open-apis/im/v1/messages?"));
+    assert!(sent[0].contains(r#""msg_type":"post""#));
+}
+
+#[tokio::test]
 async fn channel_send_retries_format_error_as_text() {
     let (addr, _handle, requests) = mock_json_server_with_requests(vec![
         r#"{"code":230001,"msg":"format error"}"#,
@@ -1468,6 +1492,32 @@ async fn message_dispatch_fetches_bot_identity_before_policy() {
 
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert!(*message_called.lock().unwrap());
+}
+
+#[cfg(feature = "channel")]
+#[tokio::test]
+async fn bot_identity_requires_the_success_payload() {
+    let (addr, _handle, requests) = mock_json_server_with_requests(vec![
+        r#"{"code":0,"msg":"private-message"}"#,
+        r#"{"code":"invalid","bot":{"open_id":"private-id"}}"#,
+    ])
+    .await;
+    let client = client_for(addr);
+    for invalid in [false, true] {
+        let error = super::identity::fetch_bot_identity(&client, &RequestOption::default())
+            .await
+            .unwrap_err();
+        assert_eq!(error.status(), Some(200));
+        assert_eq!(error.json_error().is_some(), invalid);
+        if !invalid {
+            assert!(matches!(
+                error,
+                crate::LarkError::MissingResponseField { field: "bot", .. }
+            ));
+        }
+        assert!(!format!("{error:?} {error}").contains("private-"));
+    }
+    assert_eq!(requests.lock().unwrap().len(), 2);
 }
 
 #[cfg(feature = "channel")]
@@ -1610,7 +1660,7 @@ async fn failed_message_handler_allows_redelivery_and_success_suppresses_duplica
                 let n = calls.fetch_add(1, Ordering::SeqCst);
                 Box::pin(async move {
                     if n == 0 {
-                        Err(crate::LarkError::Event("worker unavailable".into()))
+                        Err(crate::LarkError::Event(crate::EventError::Handler))
                     } else {
                         Ok(())
                     }
@@ -1670,7 +1720,7 @@ async fn pending_message_survives_eviction_and_is_released_on_cancellation_or_ob
                 && observations.fetch_add(1, Ordering::SeqCst) == 0;
             Box::pin(async move {
                 if fail {
-                    return Err(crate::LarkError::Event("observer failed".into()));
+                    return Err(crate::LarkError::Event(crate::EventError::Handler));
                 }
                 Ok(())
             })
@@ -1701,9 +1751,10 @@ async fn pending_message_survives_eviction_and_is_released_on_cancellation_or_ob
     task.abort();
     assert!(task.await.unwrap_err().is_cancelled());
 
-    assert!(
-        matches!(deliver().await, Err(crate::LarkError::Event(msg)) if msg == "observer failed")
-    );
+    assert!(matches!(
+        deliver().await,
+        Err(crate::LarkError::Event(crate::EventError::Handler))
+    ));
     deliver().await.unwrap();
     deliver().await.unwrap();
     assert_eq!(calls.load(Ordering::SeqCst), 3);

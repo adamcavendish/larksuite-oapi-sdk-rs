@@ -355,15 +355,16 @@ impl CreateAgentAgentAttachmentReqBody {
         let form = match self {
             Self::File(name, bytes) | Self::Image(name, bytes) => {
                 if name.trim().is_empty() || bytes.is_empty() || bytes.len() > limit * 1024 * 1024 {
-                    return Err(LarkError::IllegalParam(
-                        "invalid attachment name or size".into(),
+                    return Err(LarkError::invalid(
+                        "attachment",
+                        "invalid attachment name or size",
                     ));
                 }
                 form.file("file", name, bytes, None::<String>)
             }
             Self::Document(url) | Self::Bitable(url) => {
                 if url.trim().is_empty() {
-                    return Err(LarkError::IllegalParam("doc_url is required".into()));
+                    return Err(LarkError::missing_parameter("doc_url"));
                 }
                 form.field("doc_url", url)
             }
@@ -578,20 +579,22 @@ impl AgentChatResource<'_> {
         validate_path_id("agent_id", agent_id)?;
         validate_user_or_tenant_json(self.config, option)?;
         if body.stream == Some(true) {
-            return Err(LarkError::IllegalParam(
-                "the JSON chat method does not support streaming".into(),
+            return Err(LarkError::unsupported(
+                "stream",
+                "the JSON chat method does not support streaming",
             ));
         }
         let Some(message) = &body.user_message else {
-            return Err(LarkError::IllegalParam("user_message is required".into()));
+            return Err(LarkError::missing_parameter("user_message"));
         };
         if message
             .content
             .as_ref()
             .is_some_and(|items| items.len() > 100)
         {
-            return Err(LarkError::IllegalParam(
-                "user_message.content exceeds 100 elements".into(),
+            return Err(LarkError::out_of_range(
+                "user_message.content",
+                "user_message.content exceeds 100 elements",
             ));
         }
         RestRequest::new(
@@ -774,8 +777,9 @@ impl TenantAppStatResource<'_> {
             .page_size
             .is_some_and(|size| !(1..=100).contains(&size))
         {
-            return Err(LarkError::IllegalParam(
-                "page_size must be between 1 and 100".into(),
+            return Err(LarkError::out_of_range(
+                "page_size",
+                "page_size must be between 1 and 100",
             ));
         }
         RestRequest::new(

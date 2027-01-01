@@ -2602,10 +2602,9 @@ impl<'a> MetaResource<'a> {
             .as_ref()
             .is_none_or(|meta| super::validate_bare_token(&meta.token).is_err())
         {
-            return Err(response.api_resp.invalid_sensitive_response(
-                "Drive root folder",
-                "missing or invalid folder token",
-            ));
+            return Err(response
+                .api_resp
+                .invalid_field("data.token", crate::ResponseFieldFailure::Invalid));
         }
         Ok(response)
     }

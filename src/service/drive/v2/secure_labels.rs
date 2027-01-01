@@ -89,12 +89,13 @@ impl SecureLabelsResource<'_> {
         validate_user_json(self.config, option)?;
         let size = query.page.page_size.unwrap_or(10);
         if !(1..=10).contains(&size) {
-            return Err(LarkError::IllegalParam(
-                "page_size must be between 1 and 10".into(),
+            return Err(LarkError::out_of_range(
+                "page_size",
+                "page_size must be between 1 and 10",
             ));
         }
         if !matches!(query.lang, None | Some("zh" | "en" | "ja")) {
-            return Err(LarkError::IllegalParam("lang must be zh, en or ja".into()));
+            return Err(LarkError::invalid("lang", "lang must be zh, en or ja"));
         }
         RestRequest::new(
             self.config,
@@ -132,14 +133,16 @@ impl SecureLabelsResource<'_> {
             file_type,
             "doc" | "docx" | "sheet" | "file" | "wiki" | "bitable" | "mindnote" | "slides"
         ) {
-            return Err(LarkError::IllegalParam(
-                "unsupported secure label target type".into(),
+            return Err(LarkError::unsupported(
+                "target_type",
+                "unsupported secure label target type",
             ));
         }
         let id = label_id.trim();
         if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
-            return Err(LarkError::IllegalParam(
-                "expected a decimal secure label ID".into(),
+            return Err(LarkError::invalid(
+                "label_id",
+                "expected a decimal secure label ID",
             ));
         }
         RestRequest::new(

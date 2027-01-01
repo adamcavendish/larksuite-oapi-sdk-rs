@@ -52,11 +52,27 @@ async fn writes_never_replay_redirect_or_refresh_a_rejected_tenant_token() {
         for err in rejected_writes(&client, &RequestOption::default()).await {
             assert!(!format!("{err:?}").contains("private-"));
             match status {
-                504 => assert!(matches!(err, LarkError::ServerTimeout(_))),
-                429 => assert!(matches!(err, LarkError::RateLimited(_))),
-                307 => assert!(
-                    matches!(err,LarkError::Http(aioduct::Error::Status(code)) if code==307)
-                ),
+                504 => assert!(matches!(
+                    err,
+                    LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status {
+                        status: 504,
+                        ..
+                    })
+                )),
+                429 => assert!(matches!(
+                    err,
+                    LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status {
+                        status: 429,
+                        ..
+                    })
+                )),
+                307 => assert!(matches!(
+                    err,
+                    LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status {
+                        status: 307,
+                        ..
+                    })
+                )),
                 _ => {
                     let LarkError::Api(error) = err else {
                         panic!("expected an API error")

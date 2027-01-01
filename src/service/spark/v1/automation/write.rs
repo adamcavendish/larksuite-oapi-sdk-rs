@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::super::sensitive_response::{decode_response, invalid_response, required_segment};
+use super::super::sensitive_response::{decode_response, required_segment};
 use super::{AutomationCondition, AutomationResource, AutomationTriggerCondition, RESOURCE};
 use crate::constants::AccessTokenType;
 use crate::error::LarkError;
@@ -123,19 +123,16 @@ fn write_result(response: &ApiResp) -> Result<AutomationTriggerWriteResult, Lark
         {
             Ok(trigger)
         }
-        _ => Err(invalid_response(
-            RESOURCE,
-            response,
-            "missing trigger acknowledgement",
-        )),
+        _ => Err(response.missing_field("data.trigger.name")),
     }
 }
 
 pub(super) fn trigger_name(name: &str) -> Result<&str, LarkError> {
     let name = required_segment("name", name)?;
     if name.chars().count() > 100 {
-        return Err(LarkError::IllegalParam(
-            "trigger names may contain at most 100 characters".into(),
+        return Err(LarkError::out_of_range(
+            "name",
+            "trigger names may contain at most 100 characters",
         ));
     }
     Ok(name)
@@ -144,8 +141,9 @@ pub(super) fn trigger_name(name: &str) -> Result<&str, LarkError> {
 fn description(value: Option<&str>) -> Result<Option<&str>, LarkError> {
     let value = value.map(str::trim);
     if value.is_some_and(|s| s.is_empty() || s.chars().count() > 50) {
-        return Err(LarkError::IllegalParam(
-            "trigger descriptions must contain 1 to 50 characters".into(),
+        return Err(LarkError::out_of_range(
+            "description",
+            "trigger descriptions must contain 1 to 50 characters",
         ));
     }
     Ok(value)
@@ -195,8 +193,9 @@ impl AutomationResource<'_> {
     ) -> Result<AutomationTriggerWriteResult, LarkError> {
         validate_user_json(self.config, option)?;
         if request.description.is_none() && request.condition.is_none() {
-            return Err(LarkError::IllegalParam(
-                "a trigger update requires a description or condition".into(),
+            return Err(LarkError::missing(
+                "trigger",
+                "a trigger update requires a description or condition",
             ));
         }
         let body = TriggerBody {
@@ -272,6 +271,6 @@ impl AutomationResource<'_> {
         .await?;
         decode_response::<Outcome>(RESOURCE, &response)?
             .map(|outcome| outcome.success)
-            .ok_or_else(|| invalid_response(RESOURCE, &response, "missing trigger status result"))
+            .ok_or_else(|| response.missing_field("data.success"))
     }
 }

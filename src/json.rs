@@ -20,7 +20,9 @@ impl JsonValue {
     ///
     /// Returns [`LarkError::Json`] when serialization fails.
     pub fn from_serializable(value: impl Serialize) -> Result<Self, LarkError> {
-        Ok(Self(serde_json::to_value(value)?))
+        Ok(Self(
+            serde_json::to_value(value).map_err(LarkError::json_encode)?,
+        ))
     }
 
     /// Borrows the underlying JSON representation for integration boundaries.
