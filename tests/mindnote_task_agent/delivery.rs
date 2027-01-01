@@ -1,8 +1,13 @@
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Once};
 
-use super::*;
 use larksuite_oapi_sdk_rs::{AccessTokenType, ApiReq, ReqBody};
 use tracing_subscriber::fmt::MakeWriter;
+
+use super::{
+    AppendTaskStepsReqBody, CreateNodesReqBody, LarkClient, LarkError, MindnoteElement,
+    MindnoteImage, MindnoteNode, RequestOption, TaskStep, check, client_for, http_response,
+    http_response_with_headers, json, mock_server_with_requests, success, tenant, user,
+};
 
 async fn rejected_writes(client: &LarkClient, option: &RequestOption) -> [LarkError; 4] {
     let mut child = MindnoteNode::child("private-parent");
@@ -99,6 +104,12 @@ async fn writes_never_replay_redirect_or_refresh_a_rejected_tenant_token() {
 }
 
 fn capture_logs(logs: &'static Mutex<Vec<u8>>) -> tracing::subscriber::DefaultGuard {
+    // A parallel test can register shared callsites before this thread emits
+    // anything. Keep them enabled globally and record only this thread's events.
+    static INIT: Once = Once::new();
+    INIT.call_once(|| {
+        tracing::subscriber::set_global_default(tracing_subscriber::registry()).unwrap();
+    });
     tracing::subscriber::set_default(
         tracing_subscriber::fmt()
             .with_ansi(false)
@@ -241,6 +252,8 @@ async fn raw_diagnostics_protect_routes_normalized_by_the_resolver() {
     assert_eq!(requests.lock().unwrap().len(), cases.len());
     let captured = LOGS.lock().unwrap();
     let logs = String::from_utf8_lossy(&captured);
+    assert_eq!(logs.matches("lark.request method=").count(), cases.len());
+    assert_eq!(logs.matches("lark.response status=").count(), cases.len());
     assert!(logs.contains("path=/open-apis/mindnote/v1/mindnotes/:mindnote_id/nodes"));
     assert!(!logs.contains("private-"));
     server.abort();
