@@ -104,7 +104,7 @@ pub struct AdminDeptStat {
 
 // ── Request body types ──
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Clone, Default, Serialize)]
 pub struct ResetPasswordReqBody {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub password: Option<crate::JsonValue>,
@@ -113,6 +113,8 @@ pub struct ResetPasswordReqBody {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub user_id_type: Option<String>,
 }
+
+redacted_debug!(ResetPasswordReqBody);
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct CreateBadgeReqBody {

@@ -240,7 +240,6 @@ impl Config {
 impl std::fmt::Debug for Config {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Config")
-            .field("base_url", &self.base_url)
             .field("app_id", &self.app_id)
             .field("app_type", &self.app_type)
             .field("enable_token_cache", &self.enable_token_cache)

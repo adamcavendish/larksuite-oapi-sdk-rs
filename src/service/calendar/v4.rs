@@ -242,7 +242,7 @@ pub struct Vchat {
     pub meeting_settings: Option<MeetingSettings>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MeetingSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -275,6 +275,8 @@ pub struct MeetingSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_attendees_start: Option<bool>,
 }
+
+redacted_debug!(MeetingSettings);
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -932,7 +934,7 @@ pub struct BatchFreeBusyData {
     pub freebusy_lists: Vec<UserFreebusy>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct CaldavConfData {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -944,6 +946,8 @@ pub struct CaldavConfData {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_name: Option<String>,
 }
+
+redacted_debug!(CaldavConfData);
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]

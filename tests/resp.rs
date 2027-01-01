@@ -17,6 +17,28 @@ fn make_api_resp(headers: Vec<(&str, &str)>, body: &[u8]) -> ApiResp {
 }
 
 #[test]
+fn debug_keeps_status_and_code_but_omits_headers_bytes_and_decoded_data() {
+    let response = make_api_resp(vec![("X-Request-Id", "private-id")], &[251, 253, 255]);
+    let raw: RawResponse<String> =
+        serde_json::from_str(r#"{"code":230001,"msg":"private-echo","data":"private-data"}"#)
+            .unwrap();
+    for output in [
+        format!("{response:?} {raw:?}"),
+        format!("{response:#?} {raw:#?}"),
+    ] {
+        assert!(output.contains("200") && output.contains("230001"));
+        assert!(
+            !output.contains("private") && !output.contains("251"),
+            "{output}"
+        );
+    }
+    assert_eq!(response.request_id(), Some("private-id"));
+    assert_eq!(response.raw_body, [251, 253, 255]);
+    assert_eq!(raw.data.as_deref(), Some("private-data"));
+    assert_eq!(serde_json::to_value(raw).unwrap()["msg"], "private-echo");
+}
+
+#[test]
 fn request_id_from_x_request_id() {
     let resp = make_api_resp(vec![("X-Request-Id", "req-123")], b"");
     assert_eq!(resp.request_id(), Some("req-123"));

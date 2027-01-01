@@ -1,5 +1,61 @@
 use larksuite_oapi_sdk_rs::req::{PathParams, QueryParams, ReqBody};
-use larksuite_oapi_sdk_rs::{FormDataBuilder, FormDataValue};
+use larksuite_oapi_sdk_rs::{ApiReq, FormDataBuilder, FormDataValue, RequestOption};
+
+#[test]
+fn debug_omits_request_credentials_routes_and_multipart_bytes() {
+    let mut headers = http::HeaderMap::new();
+    headers.insert("authorization", "Bearer private-header".parse().unwrap());
+    let options = RequestOption {
+        tenant_key: Some("private-tenant".into()),
+        tenant_access_token: Some("private-tenant-token".into()),
+        user_access_token: Some("private-user-token".into()),
+        app_access_token: Some("private-app-token".into()),
+        app_ticket: Some("private-ticket".into()),
+        request_id: Some("private-id".into()),
+        headers: Some(headers),
+        ..Default::default()
+    };
+    let form = FormDataBuilder::new()
+        .field("private-name", "private-text")
+        .file(
+            "private-field",
+            "private.txt",
+            vec![251, 253, 255],
+            None::<String>,
+        );
+    let fields = form.clone().build();
+    let mut request = ApiReq::new(http::Method::POST, "/private-route");
+    request.query_params.set("q", "private-query");
+    request.path_params.set("id", "private-path");
+    request.body = Some(form.clone().into_body());
+    let json = ReqBody::json(&"private-json").unwrap();
+    let encoded = ReqBody::UrlEncoded(vec![("code".into(), "private-code".into())]);
+    let values: &[&dyn std::fmt::Debug] = &[
+        &options,
+        &request,
+        &request.path_params,
+        &request.query_params,
+        &json,
+        &encoded,
+        &form,
+        &fields[0],
+        &fields[1].value,
+    ];
+    for value in values {
+        for output in [format!("{value:?}"), format!("{value:#?}")] {
+            assert!(!output.contains("private"), "{output}");
+            assert!(
+                !output.contains("251") && !output.contains(r"\xfb"),
+                "{output}"
+            );
+        }
+    }
+    assert_eq!(
+        options.user_access_token.as_deref(),
+        Some("private-user-token")
+    );
+    assert_eq!(request.query_params.encode(), "q=private-query");
+}
 
 #[test]
 fn query_params_encode_empty() {

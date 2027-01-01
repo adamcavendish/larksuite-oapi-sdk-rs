@@ -287,7 +287,7 @@ pub struct AppContactsRangeIdList {
     pub group_ids: Vec<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct EventAndCallbackEncryptStrategy {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -295,6 +295,8 @@ pub struct EventAndCallbackEncryptStrategy {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verification_token: Option<String>,
 }
+
+redacted_debug!(EventAndCallbackEncryptStrategy);
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AppConfigCallback {

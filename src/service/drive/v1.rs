@@ -798,17 +798,21 @@ pub struct GetPermissionPublicV1RespData {
     pub permission_public: Option<PermissionPublicV1>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 #[non_exhaustive]
 pub struct CreatePermissionPublicPasswordRespData {
     pub password: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+redacted_debug!(CreatePermissionPublicPasswordRespData);
+
+#[derive(Clone, Default, Deserialize)]
 #[non_exhaustive]
 pub struct UpdatePermissionPublicPasswordRespData {
     pub password: Option<String>,
 }
+
+redacted_debug!(UpdatePermissionPublicPasswordRespData);
 
 // ── Response wrappers ──
 

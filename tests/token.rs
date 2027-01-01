@@ -1,13 +1,189 @@
 mod common;
-use common::{http_response, mock_server, mock_server_with_requests};
+
+use std::sync::{Arc, Mutex};
 
 use larksuite_oapi_sdk_rs::LarkClient;
 use larksuite_oapi_sdk_rs::cache::{Cache, LocalCache};
 use larksuite_oapi_sdk_rs::error::LarkError;
-use larksuite_oapi_sdk_rs::token::{
-    AppTicketManager, ClientAssertionProvider, TargetInfo, Token, TokenManager,
+use larksuite_oapi_sdk_rs::registration::{QRCodeInfo, RegisterAppResult};
+use larksuite_oapi_sdk_rs::service::application::{v6, v7};
+use larksuite_oapi_sdk_rs::service::auth::{
+    CreateAppAccessTokenQuery, CreateAppAccessTokenReqBody,
 };
-use std::sync::{Arc, Mutex};
+use larksuite_oapi_sdk_rs::service::authen::{
+    AccessTokenRespData, CreateAccessTokenReqBody, CreateRefreshAccessTokenReqBody,
+    DeviceAuthorization, TokenInfo,
+};
+use larksuite_oapi_sdk_rs::service::ext::AuthenAccessTokenRespBody;
+use larksuite_oapi_sdk_rs::service::{admin, calendar, directory, drive, vc};
+use larksuite_oapi_sdk_rs::token::{
+    AppTicketManager, AppTokenResponse, ClientAssertionProvider, IssuedToken,
+    MarketplaceAppTokenReq, ResendAppTicketResponse, TargetInfo, TenantTokenResponse, Token,
+    TokenManager,
+};
+
+use common::{http_response, mock_server, mock_server_with_requests};
+
+#[test]
+fn token_debug_omits_credentials_at_each_exchange_boundary() {
+    let app = MarketplaceAppTokenReq {
+        app_id: "app".into(),
+        app_secret: "private-secret".into(),
+        app_ticket: "private-ticket".into(),
+    };
+    let body = CreateAppAccessTokenReqBody {
+        app_secret: Some(app.app_secret.clone()),
+        app_ticket: Some(app.app_ticket.clone()),
+        ..Default::default()
+    };
+    let code = CreateAccessTokenReqBody {
+        code: Some("private-code".into()),
+        ..Default::default()
+    };
+    let refresh = CreateRefreshAccessTokenReqBody {
+        refresh_token: Some("private-refresh".into()),
+        ..Default::default()
+    };
+    let assertion = Token {
+        value: "private-assertion".into(),
+        target_info: Some(TargetInfo {
+            target_service: "https://private-gateway.invalid".into(),
+            target_prefix: "private-prefix".into(),
+        }),
+    };
+    let tokens = r#"{"code":0,"msg":"private-echo","access_token":"private-access","refresh_token":"private-refresh","app_access_token":"private-app","tenant_access_token":"private-tenant"}"#;
+    let response: AppTokenResponse = serde_json::from_str(tokens).unwrap();
+    let tenant: TenantTokenResponse = serde_json::from_str(tokens).unwrap();
+    let oauth: AccessTokenRespData = serde_json::from_str(tokens).unwrap();
+    let oidc: TokenInfo = serde_json::from_str(tokens).unwrap();
+    let ext: AuthenAccessTokenRespBody = serde_json::from_str(tokens).unwrap();
+    let device = DeviceAuthorization {
+        device_code: "private-device".into(),
+        user_code: "private-user".into(),
+        verification_uri: "https://example.invalid".into(),
+        verification_uri_complete: "https://example.invalid/?code=private-code".into(),
+        expires_in: 300,
+        interval: 5,
+    };
+    let qr = QRCodeInfo {
+        url: device.verification_uri_complete.clone(),
+        expire_in: 300,
+    };
+    let registration = RegisterAppResult {
+        client_id: "app".into(),
+        client_secret: "private-secret".into(),
+        user_info: None,
+    };
+    let values: &[&dyn std::fmt::Debug] = &[
+        &app,
+        &CreateAppAccessTokenQuery::new(&body),
+        &code,
+        &refresh,
+        &assertion,
+        &assertion.target_info,
+        &IssuedToken::bearer("private-access"),
+        &response,
+        &tenant,
+        &oauth,
+        &oidc,
+        &ext,
+        &device,
+        &qr,
+        &registration,
+    ];
+    for value in values {
+        assert!(!format!("{value:?} {value:#?}").contains("private"));
+    }
+    assert_eq!(
+        serde_json::to_value(body).unwrap()["app_secret"],
+        "private-secret"
+    );
+    assert_eq!(
+        serde_json::to_value(oauth).unwrap()["refresh_token"],
+        "private-refresh"
+    );
+    assert_eq!(tenant.tenant_access_token, "private-tenant");
+}
+
+#[test]
+fn token_debug_preserves_only_the_numeric_platform_code() {
+    let rejected = r#"{"code":21001,"msg":"private-reason"}"#;
+    let app: AppTokenResponse = serde_json::from_str(rejected).unwrap();
+    let tenant: TenantTokenResponse = serde_json::from_str(rejected).unwrap();
+    let ticket: ResendAppTicketResponse = serde_json::from_str(rejected).unwrap();
+    let values: &[&dyn std::fmt::Debug] = &[&app, &tenant, &ticket];
+    for value in values {
+        for output in [format!("{value:?}"), format!("{value:#?}")] {
+            assert!(output.contains("21001") && !output.contains("private"));
+        }
+    }
+}
+
+#[test]
+fn webhook_and_application_credentials_stay_private_in_nested_models() {
+    let webhook = serde_json::json!({"verification_token":"private-verification","encryption_key":"private-key"});
+    let data: v6::GetApplicationRespData = serde_json::from_value(serde_json::json!({
+        "app":{"secret":"private-secret","encryption":webhook}
+    }))
+    .unwrap();
+    let app = data.app.as_ref().unwrap();
+    let patch = v6::PatchApplicationQuery::new("cli_demo", app);
+    let v7: v7::EventAndCallbackEncryptStrategy = serde_json::from_value(webhook).unwrap();
+    let values: &[&dyn std::fmt::Debug] = &[&data, app, &patch, &app.encryption, &v7];
+    for value in values {
+        assert!(!format!("{value:?} {value:#?}").contains("private"));
+    }
+    assert_eq!(
+        serde_json::to_value(patch.body).unwrap()["secret"],
+        "private-secret"
+    );
+    assert_eq!(
+        v7.verification_token.as_deref(),
+        Some("private-verification")
+    );
+}
+
+#[test]
+fn password_models_hide_values_without_affecting_the_wire_format() {
+    let fields = r#"{"password":"private-password","enterprise_email_password":"private-email"}"#;
+    let admin = admin::ResetPasswordReqBody {
+        password: Some(serde_json::json!({"value":"private-password"}).into()),
+        ..Default::default()
+    };
+    let account: directory::CreateEmployeeOptions = serde_json::from_str(fields).unwrap();
+    let meeting: calendar::MeetingSettings = serde_json::from_str(fields).unwrap();
+    let caldav: calendar::CaldavConfData = serde_json::from_str(fields).unwrap();
+    let created: drive::CreatePermissionPublicPasswordRespData =
+        serde_json::from_str(fields).unwrap();
+    let updated: drive::UpdatePermissionPublicPasswordRespData =
+        serde_json::from_str(fields).unwrap();
+    let call: vc::ResponseMeeting = serde_json::from_str(fields).unwrap();
+    let reservation: vc::Reserve = serde_json::from_str(fields).unwrap();
+    let settings: vc::ReserveMeetingSetting = serde_json::from_str(fields).unwrap();
+    let values: &[&dyn std::fmt::Debug] = &[
+        &admin,
+        &account,
+        &meeting,
+        &caldav,
+        &created,
+        &updated,
+        &call,
+        &reservation,
+        &settings,
+    ];
+    for value in values {
+        assert!(!format!("{value:?} {value:#?}").contains("private"));
+    }
+    assert_eq!(
+        serde_json::to_value(admin).unwrap()["password"]["value"],
+        "private-password"
+    );
+    assert_eq!(
+        account.enterprise_email_password.as_deref(),
+        Some("private-email")
+    );
+    assert_eq!(updated.password.as_deref(), Some("private-password"));
+}
 
 #[derive(Debug)]
 struct TestAssertion;
@@ -117,6 +293,9 @@ async fn client_assertion_rejects_policy_denial_even_with_token() {
         .unwrap();
     assert_eq!(result.access_token, "allowed");
     assert_eq!(result.status_message.as_deref(), Some("scopes trimmed"));
+    for output in [format!("{result:?}"), format!("{result:#?}")] {
+        assert!(!output.contains("allowed") && !output.contains("scopes trimmed"));
+    }
     let cached = tm
         .get_client_assertion_tenant_token(client.config(), None)
         .await

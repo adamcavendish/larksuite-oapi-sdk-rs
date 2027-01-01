@@ -24,7 +24,7 @@
     },
     {
       "source_file": "src/events/p1.rs",
-      "line": 504,
+      "line": 508,
       "method": "on_app_ticket_event",
       "payload": "AppTicketEvent",
       "protocol": "p1",

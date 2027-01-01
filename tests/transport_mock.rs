@@ -4,7 +4,6 @@ use common::{http_response, http_response_with_headers, mock_server, mock_server
 use std::sync::Arc;
 use std::time::Duration;
 
-use larksuite_oapi_sdk_rs::LarkClient;
 use larksuite_oapi_sdk_rs::constants::AccessTokenType;
 use larksuite_oapi_sdk_rs::error::LarkError;
 use larksuite_oapi_sdk_rs::req::{ApiReq, FormDataField, FormDataValue, ReqBody, RequestOption};
@@ -12,6 +11,7 @@ use larksuite_oapi_sdk_rs::service::im::v1::{
     Destination, GetMessageResourceDownloadQuery, OutboundContent, Recipient, SendMessage,
 };
 use larksuite_oapi_sdk_rs::token::{ClientAssertionProvider, Token};
+use larksuite_oapi_sdk_rs::{GoCompatibilityEndpoint, LarkClient};
 use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 use tokio::time::{advance, pause, resume, timeout};
@@ -67,13 +67,15 @@ async fn buffered_reply_times_out_after_the_first_body_byte() {
     let (addr, _server, requests, _release) = common::mock_server_with_gated_body(
         200,
         "Content-Type: application/json\r\nX-Tt-Logid: reply-log\r\n",
-        "{",
-        vec![r#""code":0}"#],
+        r#"{"private-body":"#,
+        vec![r#"true,"code":0}"#],
     )
     .await;
     let client = LarkClient::builder("app", "secret")
         .base_url(format!("http://{addr}"))
-        .timeout(Duration::from_millis(200))
+        // The same deadline covers connecting and receiving the log ID.
+        // Allow a busy loopback server time to reach the gated body.
+        .timeout(Duration::from_secs(2))
         .max_attempts(1)
         .build()
         .unwrap();
@@ -86,15 +88,16 @@ async fn buffered_reply_times_out_after_the_first_body_byte() {
         OutboundContent::text("hello"),
     )
     .uuid("01234567-1234-4123-8123-0123456789ab");
-    let result = timeout(
-        Duration::from_secs(2),
+    let error = timeout(
+        Duration::from_secs(6),
         client.im().message.send(&body, &option),
     )
     .await
-    .expect("buffered reply exceeded the outer deadline");
-    assert!(
-        matches!(result, Err(error) if error.is_timeout() && error.log_id() == Some("reply-log"))
-    );
+    .expect("buffered reply exceeded the outer deadline")
+    .unwrap_err();
+    assert!(error.is_timeout(), "{error:?}");
+    assert_eq!(error.log_id(), Some("reply-log"), "{error:?}");
+    assert!(!format!("{error:?} {error}").contains("private-body"));
     let requests = requests.lock().unwrap();
     assert_eq!(requests.len(), 1);
     assert!(requests[0].starts_with("POST /open-apis/im/v1/messages/om_demo/reply "));
@@ -214,8 +217,63 @@ async fn download_timeout_covers_buffered_errors_but_leaves_successful_streams_o
 // ── Typed request: deserializes data ──
 
 #[tokio::test]
+async fn debug_omits_bridge_and_download_payloads_without_consuming_them() {
+    let file = http_response_with_headers(
+        200,
+        "Content-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"private.txt\"\r\n",
+        "private-bytes",
+    );
+    let (addr, _server) = mock_server(vec![
+        http_response(200, r#"{"code":0,"data":{"value":"private-data"}}"#),
+        file.clone(),
+        file,
+    ])
+    .await;
+    let client = client_for(addr);
+    let option = common::tenant_option();
+    let response = client
+        .go_compatibility()
+        .request(
+            GoCompatibilityEndpoint::PostImV1MessagesSearch,
+            [] as [(&str, &str); 0],
+            [] as [(&str, &str); 0],
+            Some(ReqBody::json(&serde_json::json!({"query":"private-query"})).unwrap()),
+            &option,
+        )
+        .await
+        .unwrap();
+    let message = "message".parse().unwrap();
+    let key = "key".parse().unwrap();
+    let query = GetMessageResourceDownloadQuery::file(&message, &key);
+    let resource = client.im().message_resource;
+    let download = resource.get_by_query(&query, &option).await.unwrap();
+    let mut stream = resource.get_stream_by_query(&query, &option).await.unwrap();
+    let values: &[&dyn std::fmt::Debug] = &[&response, &download, &stream, &stream.body];
+    for value in values {
+        for output in [format!("{value:?}"), format!("{value:#?}")] {
+            assert!(
+                !output.contains("private") && !output.contains("data:"),
+                "{output}"
+            );
+        }
+    }
+    assert_eq!(
+        response.into_data().unwrap().as_value()["value"],
+        "private-data"
+    );
+    assert_eq!(download.file_name.as_deref(), Some("private.txt"));
+    assert_eq!(download.data, b"private-bytes");
+    assert_eq!(stream.file_name.as_deref(), Some("private.txt"));
+    let mut bytes = Vec::new();
+    while let Some(chunk) = stream.body.next_chunk().await.unwrap() {
+        bytes.extend_from_slice(&chunk);
+    }
+    assert_eq!(bytes, download.data);
+}
+
+#[tokio::test]
 async fn transport_typed_request_deserializes() {
-    #[derive(Debug, serde::Deserialize)]
+    #[derive(serde::Deserialize)]
     struct TestData {
         name: String,
     }
@@ -231,6 +289,7 @@ async fn transport_typed_request_deserializes() {
         .raw_request_typed::<TestData>(&api_req, &RequestOption::default())
         .await
         .unwrap();
+    assert!(!format!("{raw:?}").contains("hello"));
     assert_eq!(raw.data.unwrap().name, "hello");
 }
 

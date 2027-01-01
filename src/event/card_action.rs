@@ -22,11 +22,13 @@ use super::{
 ///
 /// Handlers can return either a JSON value (served as HTTP 200) or a
 /// [`CustomResp`] with a custom HTTP status code and body.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub enum CardHandlerResult {
     Json(crate::JsonValue),
     Custom(CustomResp),
 }
+
+redacted_debug!(CardHandlerResult);
 
 impl From<crate::JsonValue> for CardHandlerResult {
     fn from(val: crate::JsonValue) -> Self {
@@ -41,11 +43,13 @@ impl From<CustomResp> for CardHandlerResult {
 }
 
 /// Custom card response with an explicit HTTP status code.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct CustomResp {
     pub status_code: u16,
     pub body: BTreeMap<String, crate::JsonValue>,
 }
+
+redacted_debug!(CustomResp, status_code);
 
 /// A legacy card handler returning a JSON value or custom HTTP response.
 pub type CardHandlerFn = ActionHandler<CardHandlerResult>;

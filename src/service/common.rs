@@ -688,12 +688,14 @@ macro_rules! impl_page_iterator_controls {
 
 pub(crate) use impl_page_iterator_controls;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 #[non_exhaustive]
 pub struct EmptyResp {
     pub api_resp: ApiResp,
     pub code_error: CodeError,
 }
+
+redacted_debug!(EmptyResp, api_resp);
 
 impl EmptyResp {
     pub fn success(&self) -> bool {
@@ -710,7 +712,7 @@ impl<T> FromRawResponse<T> for EmptyResp {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 #[non_exhaustive]
 pub struct DownloadResp {
     pub api_resp: ApiResp,
@@ -718,7 +720,8 @@ pub struct DownloadResp {
     pub data: Vec<u8>,
 }
 
-#[derive(Debug)]
+redacted_debug!(DownloadResp, api_resp);
+
 #[non_exhaustive]
 pub struct DownloadStreamResp {
     /// HTTP metadata available before the body is consumed.
@@ -733,10 +736,13 @@ pub struct DownloadStreamResp {
     pub body: DownloadBody,
 }
 
-#[derive(Debug)]
+redacted_debug!(DownloadStreamResp, api_resp);
+
 pub struct DownloadBody {
     inner: transport::StreamBody,
 }
+
+redacted_debug!(DownloadBody);
 
 impl DownloadBody {
     pub async fn next_chunk(&mut self) -> Result<Option<bytes::Bytes>, LarkError> {
@@ -744,12 +750,14 @@ impl DownloadBody {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 #[non_exhaustive]
 pub struct EmptyRespV2 {
     pub api_resp: ApiResp,
     pub code_error: Option<CodeError>,
 }
+
+redacted_debug!(EmptyRespV2, api_resp);
 
 impl EmptyRespV2 {
     pub fn success(&self) -> bool {
@@ -770,13 +778,15 @@ impl<T> FromV2Response<T> for EmptyRespV2 {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 #[non_exhaustive]
 pub struct JsonResp {
     pub api_resp: ApiResp,
     pub code_error: Option<CodeError>,
     pub data: Option<crate::JsonValue>,
 }
+
+redacted_debug!(JsonResp, api_resp);
 
 impl JsonResp {
     /// Require a non-null payload, preserving empty objects, lists and strings.

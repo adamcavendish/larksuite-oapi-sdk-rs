@@ -8,7 +8,7 @@ use crate::service::common::{FromRawResponse, RestRequest};
 
 // ── Request body types ──
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Clone, Default, Serialize)]
 pub struct CreateAppAccessTokenReqBody {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub app_id: Option<String>,
@@ -18,7 +18,9 @@ pub struct CreateAppAccessTokenReqBody {
     pub app_ticket: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
+redacted_debug!(CreateAppAccessTokenReqBody);
+
+#[derive(Clone, Default, Serialize)]
 pub struct InternalAppAccessTokenReqBody {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub app_id: Option<String>,
@@ -26,7 +28,9 @@ pub struct InternalAppAccessTokenReqBody {
     pub app_secret: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
+redacted_debug!(InternalAppAccessTokenReqBody);
+
+#[derive(Clone, Default, Serialize)]
 pub struct ResendAppTicketReqBody {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub app_id: Option<String>,
@@ -34,7 +38,9 @@ pub struct ResendAppTicketReqBody {
     pub app_secret: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
+redacted_debug!(ResendAppTicketReqBody);
+
+#[derive(Clone, Default, Serialize)]
 pub struct CreateTenantAccessTokenReqBody {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub app_access_token: Option<String>,
@@ -42,13 +48,17 @@ pub struct CreateTenantAccessTokenReqBody {
     pub tenant_key: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
+redacted_debug!(CreateTenantAccessTokenReqBody);
+
+#[derive(Clone, Default, Serialize)]
 pub struct InternalTenantAccessTokenReqBody {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub app_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub app_secret: Option<String>,
 }
+
+redacted_debug!(InternalTenantAccessTokenReqBody);
 
 // ── Response types (no data wrapper — token returned at top level) ──
 

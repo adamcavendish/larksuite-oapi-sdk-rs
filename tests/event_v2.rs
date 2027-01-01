@@ -7,15 +7,75 @@ use larksuite_oapi_sdk_rs::card::template::TemplateMessage;
 use larksuite_oapi_sdk_rs::card::v1::{Card, CardDocument, Element, Markdown};
 use larksuite_oapi_sdk_rs::event::{
     CallbackAction, CallbackCard, CardAction, CardActionHandler, CardActionTriggerResponse,
-    CardHandlerResult, CustomResp, EventDispatcher, EventReq, EventResp, LegacyCardActionResponse,
-    Toast, ToastI18n, ToastLevel,
+    CardHandlerResult, CustomResp, EventBase, EventDispatcher, EventReq, EventResp, EventV2Body,
+    LegacyCardActionResponse, Toast, ToastI18n, ToastLevel,
 };
+use larksuite_oapi_sdk_rs::events::p1::{AppTicketEvent, P1MessageReceiveV1};
 use larksuite_oapi_sdk_rs::http_handler;
 use serde::Deserialize;
 use tokio::time::{Instant, sleep};
 use tracing_subscriber::fmt::writer::{MakeWriter, MakeWriterExt};
 
 // ── EventResp ──
+
+#[test]
+fn webhook_debug_hides_tokens_challenges_and_callback_data() {
+    let request = EventReq {
+        headers: HashMap::from([("cookie".into(), vec!["private-session".into()])]),
+        body: vec![251, 253, 255],
+        request_uri: "/private-uri".into(),
+    };
+    let event: EventV2Body = serde_json::from_value(serde_json::json!({
+        "header": {"token": "private-verification", "tenant_key": "private-tenant"},
+        "event": {"body": "private-body"},
+        "challenge": "private-challenge",
+        "token": "private-top"
+    }))
+    .unwrap();
+    let legacy: EventBase = serde_json::from_str(r#"{"token":"private-token"}"#).unwrap();
+    let message: P1MessageReceiveV1 = serde_json::from_str(r#"{"text":"private-text"}"#).unwrap();
+    let ticket: AppTicketEvent =
+        serde_json::from_str(r#"{"app_ticket":"private-ticket"}"#).unwrap();
+    let mut response = EventResp::error(403, "private-reason");
+    response
+        .headers
+        .insert("X-Example".into(), "private-header".into());
+    response.body = vec![251, 253, 255];
+    let custom = CustomResp {
+        status_code: 201,
+        body: [(
+            "private-key".into(),
+            serde_json::json!("private-value").into(),
+        )]
+        .into(),
+    };
+    let callback = CardHandlerResult::Json(serde_json::json!("private-callback").into());
+    let values: &[&dyn std::fmt::Debug] = &[
+        &request,
+        &event,
+        &event.header,
+        &legacy,
+        &message,
+        &ticket,
+        &custom,
+        &callback,
+        &response,
+    ];
+    for value in values {
+        for output in [format!("{value:?}"), format!("{value:#?}")] {
+            assert!(
+                !output.contains("private") && !output.contains("251"),
+                "{output}"
+            );
+        }
+    }
+    assert!(format!("{response:?}").contains("403"));
+    assert_eq!(request.body, [251, 253, 255]);
+    assert_eq!(
+        serde_json::to_value(event).unwrap()["header"]["token"],
+        "private-verification"
+    );
+}
 
 #[test]
 fn event_resp_success_has_json_content_type() {

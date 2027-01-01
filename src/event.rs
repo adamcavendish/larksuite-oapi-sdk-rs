@@ -41,7 +41,7 @@ pub use card_action::{
     LegacyCardActionResponse,
 };
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct EventReq {
     #[serde(default)]
     pub headers: HashMap<String, Vec<String>>,
@@ -49,6 +49,8 @@ pub struct EventReq {
     #[serde(default)]
     pub request_uri: String,
 }
+
+redacted_debug!(EventReq);
 
 impl EventReq {
     /// Extract the Lark request ID from the HTTP headers.
@@ -60,12 +62,14 @@ impl EventReq {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct EventResp {
     pub status_code: u16,
     pub headers: HashMap<String, String>,
     pub body: Vec<u8>,
 }
+
+redacted_debug!(EventResp, status_code);
 
 pub(crate) enum DispatchOutcome {
     Event(EventResp),
@@ -131,7 +135,7 @@ async fn recover_webhook(response: impl Future<Output = EventResp>) -> EventResp
     .await
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct EventHeader {
     #[serde(default)]
@@ -148,8 +152,10 @@ pub struct EventHeader {
     pub token: String,
 }
 
+redacted_debug!(EventHeader);
+
 /// P1 (v1.0 protocol) event header.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct EventV1Header {
     #[serde(default)]
@@ -164,8 +170,10 @@ pub struct EventV1Header {
     pub event_type: String,
 }
 
+redacted_debug!(EventV1Header);
+
 /// P2 (v2.0 protocol) event base with schema and header.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct EventV2Base {
     #[serde(default)]
@@ -173,6 +181,8 @@ pub struct EventV2Base {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub header: Option<EventHeader>,
 }
+
+redacted_debug!(EventV2Base);
 
 impl EventV2Base {
     #[must_use]
@@ -186,7 +196,7 @@ impl EventV2Base {
 }
 
 /// P1 (v1.0 protocol) event body base fields.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct EventBase {
     #[serde(default)]
@@ -199,7 +209,9 @@ pub struct EventBase {
     pub event_type: String,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+redacted_debug!(EventBase);
+
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct EventV2Body {
     pub schema: Option<String>,
@@ -211,6 +223,8 @@ pub struct EventV2Body {
     #[serde(default)]
     pub event: crate::JsonValue,
 }
+
+redacted_debug!(EventV2Body);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct EncryptedBody {

@@ -245,6 +245,26 @@ templates in transport diagnostics, including when called through the
 raw API or Go compatibility bridge. Failure messages omit request bodies,
 server echoes and path identifiers. Keep successful payloads private.
 
+Formatting `RequestOption`, `ApiReq`, its parameter and body types, or a
+webhook envelope with `Debug` omits credentials, headers, routes and payloads.
+Token exchange, registration, application secrets and password fields also
+stay out of `Debug` on the corresponding SDK credential types.
+`ApiResp` retains the HTTP status and `RawResponse<T>` retains the platform
+code without formatting `T`. The Go compatibility bridge and download
+wrappers omit decoded data, file names and bytes. Formatting a stream does
+not consume it.
+
+These limits apply to the wrappers. Direct field access, serialization,
+`JsonValue` and application-specific event or response data can still expose
+private values. Log only the fields you intend to share. For failures,
+use `LarkError::status`, `api_code` and `log_id` for diagnostics.
+
+When HTTP body logging is enabled for other routes, the JSON formatter
+filters known credential keys at any depth, including `secret`, `password`,
+`verification_token`, `encryption_key` and `user_access_token`. Arbitrary
+field names, text bodies and opaque strings can still carry sensitive data.
+Only enable body logging for traffic you control.
+
 HTTP debug logs omit request and response bodies for Auth v3, Authen v1
 and OAuth token exchanges, user approval submissions,
 [calendar event creation, updates, details, lists and meeting relations](events-and-channels.md#creating-and-reading-calendar-events),

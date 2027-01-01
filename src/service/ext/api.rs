@@ -6,7 +6,7 @@ use crate::error::LarkError;
 use crate::req::RequestOption;
 use crate::service::common::RestRequest;
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct AuthenAccessTokenRespBody {
     #[serde(default)]
@@ -47,7 +47,9 @@ pub struct AuthenAccessTokenRespBody {
     pub refresh_token: String,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+redacted_debug!(AuthenAccessTokenRespBody);
+
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct RefreshAuthenAccessTokenRespBody {
     #[serde(default)]
@@ -86,6 +88,8 @@ pub struct RefreshAuthenAccessTokenRespBody {
     pub refresh_token: String,
 }
 
+redacted_debug!(RefreshAuthenAccessTokenRespBody);
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct AuthenUserInfoRespBody {
@@ -117,10 +121,11 @@ pub struct AuthenUserInfoRespBody {
     pub tenant_key: String,
 }
 
-impl_resp!(AuthenAccessTokenResp, AuthenAccessTokenRespBody);
+impl_resp!(AuthenAccessTokenResp, AuthenAccessTokenRespBody, redacted);
 impl_resp!(
     RefreshAuthenAccessTokenResp,
-    RefreshAuthenAccessTokenRespBody
+    RefreshAuthenAccessTokenRespBody,
+    redacted
 );
 impl_resp!(AuthenUserInfoResp, AuthenUserInfoRespBody);
 

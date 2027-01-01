@@ -6,7 +6,7 @@ use serde::Serialize;
 
 use crate::{AccessTokenType, LarkError};
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ApiReq {
     pub http_method: http::Method,
     pub api_path: String,
@@ -15,6 +15,8 @@ pub struct ApiReq {
     pub path_params: PathParams,
     pub supported_access_token_types: Vec<AccessTokenType>,
 }
+
+redacted_debug!(ApiReq);
 
 impl ApiReq {
     pub fn new(method: http::Method, path: impl Into<String>) -> Self {
@@ -29,12 +31,14 @@ impl ApiReq {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub enum ReqBody {
     Json(crate::JsonValue),
     UrlEncoded(Vec<(String, String)>),
     FormData(Vec<FormDataField>),
 }
+
+redacted_debug!(ReqBody);
 
 impl ReqBody {
     /// Creates a JSON request body.
@@ -45,13 +49,15 @@ impl ReqBody {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct FormDataField {
     pub name: String,
     pub value: FormDataValue,
 }
 
-#[derive(Debug, Clone)]
+redacted_debug!(FormDataField);
+
+#[derive(Clone)]
 pub enum FormDataValue {
     Text(String),
     File {
@@ -63,8 +69,12 @@ pub enum FormDataValue {
     },
 }
 
-#[derive(Debug, Clone, Default)]
+redacted_debug!(FormDataValue);
+
+#[derive(Clone, Default)]
 pub struct QueryParams(pub HashMap<String, Vec<String>>);
+
+redacted_debug!(QueryParams);
 
 impl QueryParams {
     pub fn new() -> Self {
@@ -97,8 +107,10 @@ impl QueryParams {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct PathParams(pub HashMap<String, String>);
+
+redacted_debug!(PathParams);
 
 impl PathParams {
     pub fn new() -> Self {
@@ -126,10 +138,12 @@ impl PathParams {
 ///     .file("file", "doc.pdf", b"contents".to_vec(), Some("application/pdf"))
 ///     .build();
 /// ```
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct FormDataBuilder {
     fields: Vec<FormDataField>,
 }
+
+redacted_debug!(FormDataBuilder);
 
 impl FormDataBuilder {
     pub fn new() -> Self {
@@ -192,7 +206,7 @@ impl FormDataBuilder {
 /// Explicit tokens bypass automatic token acquisition even with caching enabled.
 /// When several supported tokens are provided, user takes precedence over
 /// tenant, then app. Unauthenticated endpoints ignore these options.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct RequestOption {
     /// Tenant key for marketplace multi-tenant requests.
     pub tenant_key: Option<String>,
@@ -218,3 +232,5 @@ pub struct RequestOption {
     /// Extra headers merged into this request.
     pub headers: Option<HeaderMap>,
 }
+
+redacted_debug!(RequestOption);

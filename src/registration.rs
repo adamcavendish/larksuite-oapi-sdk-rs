@@ -27,11 +27,13 @@ pub const STATUS_POLLING: &str = "polling";
 pub const STATUS_SLOW_DOWN: &str = "slow_down";
 pub const STATUS_DOMAIN_SWITCHED: &str = "domain_switched";
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct QRCodeInfo {
     pub url: String,
     pub expire_in: u64,
 }
+
+redacted_debug!(QRCodeInfo);
 
 #[derive(Debug, Clone)]
 pub struct StatusChangeInfo {
@@ -116,12 +118,14 @@ pub struct UserInfo {
     pub tenant_brand: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct RegisterAppResult {
     pub client_id: String,
     pub client_secret: String,
     pub user_info: Option<UserInfo>,
 }
+
+redacted_debug!(RegisterAppResult);
 
 pub type OnQRCode = Box<dyn Fn(&QRCodeInfo) + Send + Sync>;
 pub type OnStatusChange = Box<dyn Fn(&StatusChangeInfo) + Send + Sync>;

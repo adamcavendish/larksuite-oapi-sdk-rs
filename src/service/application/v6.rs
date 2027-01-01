@@ -552,7 +552,7 @@ pub struct AppVisibleList {
     pub group_ids: Vec<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct Application {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -610,6 +610,8 @@ pub struct Application {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub callback_info: Option<CallbackInfo>,
 }
+
+redacted_debug!(Application);
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -862,7 +864,7 @@ pub struct Event {
     pub event_description: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct EventAndCallbackEncryptStrategy {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -870,6 +872,8 @@ pub struct EventAndCallbackEncryptStrategy {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verification_token: Option<String>,
 }
+
+redacted_debug!(EventAndCallbackEncryptStrategy);
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
