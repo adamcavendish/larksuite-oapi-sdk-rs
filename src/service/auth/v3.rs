@@ -52,12 +52,14 @@ pub struct InternalTenantAccessTokenReqBody {
 
 // ── Response types (no data wrapper — token returned at top level) ──
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 #[non_exhaustive]
 pub struct RawTokenResp {
     pub api_resp: ApiResp,
     pub code_error: CodeError,
 }
+
+redacted_debug!(RawTokenResp);
 
 impl RawTokenResp {
     pub fn success(&self) -> bool {

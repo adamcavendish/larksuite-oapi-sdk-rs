@@ -133,8 +133,9 @@ impl<'a> HistoryQuery<'a> {
             .page_size
             .is_some_and(|size| !(1..=100).contains(&size))
         {
-            return Err(LarkError::IllegalParam(
-                "page_size must be between 1 and 100".into(),
+            return Err(LarkError::out_of_range(
+                "page_size",
+                "page_size must be between 1 and 100",
             ));
         }
         Ok(())
@@ -176,8 +177,9 @@ impl<'a> SessionResource<'a> {
         validate_user_json(self.config, option)?;
         query.validate()?;
         if query.order == Some(HistoryOrder::Asc) {
-            return Err(LarkError::IllegalParam(
-                "sessions support descending order only".into(),
+            return Err(LarkError::unsupported(
+                "sort",
+                "sessions support descending order only",
             ));
         }
         RestRequest::new(

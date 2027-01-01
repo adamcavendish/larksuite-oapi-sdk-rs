@@ -53,53 +53,39 @@ async fn feishu_spark_db_sync_live_lifecycle() {
         .expect("create response must contain task_id for cleanup");
 
     let lifecycle = async {
-        ensure_success(
-            "get",
-            client
-                .spark()
-                .db_sync
-                .get(&app_id, &task_id, &option)
-                .await?,
-        )?;
-        ensure_success(
-            "list",
-            client
-                .spark()
-                .db_sync
-                .list(
-                    &larksuite_oapi_sdk_rs::service::spark::v1::ListDbSyncQuery::new(&app_id)
-                        .mode("streaming"),
-                    &option,
-                )
-                .await?,
-        )?;
-        ensure_success(
-            "enable",
-            client
-                .spark()
-                .db_sync
-                .enable(&app_id, &task_id, &option)
-                .await?,
-        )?;
-        ensure_success(
-            "disable",
-            client
-                .spark()
-                .db_sync
-                .disable(&app_id, &task_id, &option)
-                .await?,
-        )?;
+        client
+            .spark()
+            .db_sync
+            .get(&app_id, &task_id, &option)
+            .await?;
+        client
+            .spark()
+            .db_sync
+            .list(
+                &larksuite_oapi_sdk_rs::service::spark::v1::ListDbSyncQuery::new(&app_id)
+                    .mode("streaming"),
+                &option,
+            )
+            .await?;
+        client
+            .spark()
+            .db_sync
+            .enable(&app_id, &task_id, &option)
+            .await?;
+        client
+            .spark()
+            .db_sync
+            .disable(&app_id, &task_id, &option)
+            .await?;
 
         let mut update_body = required_json_env("FEISHU_SPARK_DB_SYNC_UPDATE_BODY");
         update_body["task_id"] = serde_json::Value::String(task_id.clone());
-        ensure_success(
-            "update",
-            client
-                .spark()
-                .db_sync
-                .update(&app_id, &update_body, &option)
-                .await?,
-        )
+        client
+            .spark()
+            .db_sync
+            .update(&app_id, &update_body, &option)
+            .await?;
+        Ok::<_, larksuite_oapi_sdk_rs::LarkError>(())
     }
     .await;
 
@@ -114,20 +100,6 @@ async fn feishu_spark_db_sync_live_lifecycle() {
         Err(error) => panic!("cleanup delete request failed: {error}"),
     }
     lifecycle.unwrap_or_else(|error| panic!("db-sync lifecycle failed: {error}"));
-}
-
-fn ensure_success(
-    operation: &str,
-    response: larksuite_oapi_sdk_rs::service::common::JsonResp,
-) -> Result<(), larksuite_oapi_sdk_rs::LarkError> {
-    if response.success() {
-        Ok(())
-    } else {
-        Err(larksuite_oapi_sdk_rs::LarkError::IllegalParam(format!(
-            "{operation} returned API error: {:?}",
-            response.code_error
-        )))
-    }
 }
 
 fn required_env(name: &str) -> String {

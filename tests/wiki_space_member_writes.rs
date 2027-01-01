@@ -161,7 +161,7 @@ async fn department_writes_require_a_nonblank_user_token() {
             let error = result.unwrap_err();
             assert!(matches!(
                 error,
-                LarkError::IllegalParam(message) if message.contains("require a user access token")
+                LarkError::IllegalParam(message) if message.field == "user_access_token"
             ));
         }
     }
@@ -214,7 +214,13 @@ async fn timed_out_writes_send_only_one_request() {
             wiki.member.revoke("space_1", "ou_1", &body, &option).await
         };
         let error = result.unwrap_err();
-        assert!(matches!(error, LarkError::ClientTimeout(_)), "{error}");
+        assert!(
+            matches!(
+                error,
+                LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Timeout { .. })
+            ),
+            "{error}"
+        );
         server.await.unwrap();
     }
 }

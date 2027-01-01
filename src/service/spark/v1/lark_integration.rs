@@ -1,4 +1,4 @@
-use serde::de::{DeserializeOwned, IgnoredAny};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use super::require_app_user;
@@ -122,7 +122,10 @@ impl LarkIntegrationResource<'_> {
     ) -> Result<LarkIntegrationResp<BindableLarkAppsPage>, LarkError> {
         require_app_user(option)?;
         if query.page.page_size.is_some_and(|size| size < 1) {
-            return Err(LarkError::IllegalParam("page_size must be positive".into()));
+            return Err(LarkError::out_of_range(
+                "page_size",
+                "page_size must be positive",
+            ));
         }
 
         let response = RestRequest::new(
@@ -177,8 +180,9 @@ impl LarkIntegrationResource<'_> {
         let app_id = require_app_id(app_id)?;
         let lark_app_id = lark_app_id.trim();
         if lark_app_id.strip_prefix("cli_").is_none_or(str::is_empty) {
-            return Err(LarkError::IllegalParam(
-                "lark_app_id must be a Feishu/Lark app client ID starting with cli_".into(),
+            return Err(LarkError::invalid(
+                "lark_app_id",
+                "lark_app_id must be a Feishu/Lark app client ID starting with cli_",
             ));
         }
         #[derive(Serialize)]
@@ -211,7 +215,7 @@ impl LarkIntegrationResource<'_> {
         option: &RequestOption,
     ) -> Result<EmptyResp, LarkError> {
         require_app_user(option)?;
-        let response = RestRequest::new(
+        RestRequest::new(
             self.config,
             http::Method::DELETE,
             "/open-apis/spark/v1/apps/:app_id/feishu-integration/bindings",
@@ -220,21 +224,17 @@ impl LarkIntegrationResource<'_> {
         )
         .path_param("app_id", require_app_id(app_id)?)
         .without_replay()
-        .send_raw()
-        .await?;
-        let raw = response.decode_json::<IgnoredAny>()?;
-        Ok(EmptyResp {
-            api_resp: response,
-            code_error: raw.code_error,
-        })
+        .send_empty()
+        .await
     }
 }
 
 fn require_app_id(app_id: &str) -> Result<&str, LarkError> {
     let app_id = app_id.trim();
     if app_id.strip_prefix("app_").is_none_or(str::is_empty) {
-        return Err(LarkError::IllegalParam(
-            "app_id must be a Spark app ID starting with app_".into(),
+        return Err(LarkError::invalid(
+            "app_id",
+            "app_id must be a Spark app ID starting with app_",
         ));
     }
     Ok(app_id)

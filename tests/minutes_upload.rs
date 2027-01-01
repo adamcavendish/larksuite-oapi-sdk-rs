@@ -376,12 +376,20 @@ async fn upload_never_replays_a_transcription_and_preserves_gateway_diagnostics(
     let err = upload().await.unwrap_err();
     assert!(!format!("{err:?}").contains("private-"));
     assert!(
-        matches!(err, LarkError::RateLimited(msg) if msg.contains("safe-id") && msg.contains("321"))
+        err.status() == Some(429) && err.log_id() == Some("safe-id") && err.api_code() == Some(321)
     );
-    assert!(matches!(upload().await, Err(LarkError::ServerTimeout(_))));
-    assert!(
-        matches!(upload().await, Err(LarkError::Http(aioduct::Error::Status(code))) if code == 307)
-    );
+    assert!(matches!(
+        upload().await,
+        Err(LarkError::Transport(
+            larksuite_oapi_sdk_rs::TransportError::Status { status: 504, .. }
+        ))
+    ));
+    assert!(matches!(
+        upload().await,
+        Err(LarkError::Transport(
+            larksuite_oapi_sdk_rs::TransportError::Status { status: 307, .. }
+        ))
+    ));
     assert!(matches!(upload().await, Err(LarkError::Api(e)) if e.code == 99991663));
     let requests = requests.lock().unwrap();
     assert_eq!(requests.len(), 4);
@@ -585,10 +593,10 @@ async fn transcript_downloads_redact_content_and_reject_error_responses() {
     check_error(download().await.unwrap_err(), "request-id");
     check_error(download().await.unwrap_err(), "body-id");
     let missing = download().await.unwrap_err();
-    assert!(matches!(missing, LarkError::Http(_)));
+    assert!(matches!(missing, LarkError::Transport(_)));
     assert!(missing.to_string().contains("status-id"));
     assert!(!format!("{missing:?} {missing}").contains("private-"));
-    assert!(matches!(download().await, Err(LarkError::Http(_))));
+    assert!(matches!(download().await, Err(LarkError::Transport(_))));
     let raw = ApiReq::new(
         http::Method::GET,
         "/gateway/open-apis/minutes/v1/minutes/./private-extra/%2e%2e/private-token/transcript/?x=private-query",
@@ -647,7 +655,7 @@ async fn upload_masks_typed_and_raw_payloads_and_retains_quota_code_and_log_id()
     );
     assert!(result.minute_token().is_none());
     let malformed = minutes.upload("private-file", &option).await.unwrap_err();
-    assert!(matches!(malformed, LarkError::Http(_)));
+    assert!(matches!(malformed, LarkError::Transport(_)));
     assert!(!format!("{malformed:?}").contains("private-"));
     let mut req = ApiReq::new(
         http::Method::POST,
@@ -761,14 +769,22 @@ async fn permission_requests_never_replay_or_switch_identity_after_rejection() {
     let minutes = sdk.minutes().minutes;
     let option = user();
     let apply = || minutes.apply_permission("private-token", RequestedPermission::View, &option);
-    assert!(matches!(apply().await, Err(LarkError::ServerTimeout(_))));
-    assert!(
-        matches!(apply().await, Err(LarkError::Http(aioduct::Error::Status(code))) if code == 307)
-    );
+    assert!(matches!(
+        apply().await,
+        Err(LarkError::Transport(
+            larksuite_oapi_sdk_rs::TransportError::Status { status: 504, .. }
+        ))
+    ));
+    assert!(matches!(
+        apply().await,
+        Err(LarkError::Transport(
+            larksuite_oapi_sdk_rs::TransportError::Status { status: 307, .. }
+        ))
+    ));
     let err = apply().await.unwrap_err();
     assert!(!format!("{err} {err:?}").contains("private-"));
     assert!(
-        matches!(err, LarkError::RateLimited(msg) if msg.contains("safe-id") && msg.contains("321"))
+        err.status() == Some(429) && err.log_id() == Some("safe-id") && err.api_code() == Some(321)
     );
     assert!(matches!(apply().await, Err(LarkError::Api(e)) if e.code == 99991663));
     let managed = minutes
@@ -991,7 +1007,7 @@ async fn todo_edits_reject_empty_and_invalid_batches_before_sending_any_item() {
             .unwrap_err();
         assert!(!format!("{err} {err:?}").contains("private-"));
         assert!(
-            matches!(err, LarkError::IllegalParam(msg) if msg.contains(&format!("todo_items[1].{field}")))
+            matches!(err, LarkError::IllegalParam(msg) if msg.field == "todo_items" && msg.requirement.contains(&format!("todo_items[1].{field}")))
         );
     }
     assert!(requests.lock().unwrap().is_empty());
@@ -1042,10 +1058,16 @@ async fn edits_never_replay_after_timeout_redirect_or_token_rejection() {
         ]
     };
     for err in edit_errors().await {
-        assert!(matches!(err, LarkError::ServerTimeout(_)));
+        assert!(matches!(
+            err,
+            LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status { status: 504, .. })
+        ));
     }
     for err in edit_errors().await {
-        assert!(matches!(err, LarkError::Http(aioduct::Error::Status(code)) if code == 307));
+        assert!(matches!(
+            err,
+            LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status { status: 307, .. })
+        ));
     }
     for err in edit_errors().await {
         assert!(matches!(err, LarkError::Api(e) if e.code == 99991663));
@@ -1137,11 +1159,13 @@ async fn edits_redact_typed_and_raw_content_and_keep_platform_diagnostics() {
     let limited = summary().await.unwrap_err();
     assert!(!format!("{limited:?} {limited}").contains("private-"));
     assert!(
-        matches!(limited, LarkError::RateLimited(msg) if msg.contains("safe-id") && msg.contains("2091008"))
+        limited.status() == Some(429)
+            && limited.log_id() == Some("safe-id")
+            && limited.api_code() == Some(2091008)
     );
     let malformed = title().await.unwrap_err();
     assert!(!format!("{malformed:?} {malformed}").contains("private-"));
-    assert!(matches!(malformed, LarkError::Http(_)));
+    assert!(matches!(malformed, LarkError::Transport(_)));
     drop(guard);
     let err = minutes.get("obcn123", None, &option).await.unwrap_err();
     assert!(matches!(err, LarkError::Api(e) if e.code == 123 && !e.msg.contains("read-error")));
@@ -1965,11 +1989,16 @@ async fn subscription_failures_never_replay_or_trigger_a_compensating_write() {
     let option = user();
     assert!(matches!(
         sdk.minutes().minutes.subscribe_generated(&option).await,
-        Err(LarkError::ServerTimeout(_))
+        Err(LarkError::Transport(
+            larksuite_oapi_sdk_rs::TransportError::Status { status: 504, .. }
+        ))
     ));
-    assert!(
-        matches!(sdk.vc().note().unsubscribe_generated(&option).await, Err(LarkError::Http(aioduct::Error::Status(code))) if code == 307)
-    );
+    assert!(matches!(
+        sdk.vc().note().unsubscribe_generated(&option).await,
+        Err(LarkError::Transport(
+            larksuite_oapi_sdk_rs::TransportError::Status { status: 307, .. }
+        ))
+    ));
     assert!(
         matches!(sdk.vc().meeting.subscribe(ParticipantMeetingEvent::Ended, &option).await, Err(LarkError::Api(err)) if err.code == 99991663)
     );
@@ -2402,7 +2431,7 @@ async fn recording_and_minutes_reads_protect_typed_and_raw_diagnostics() {
         .get("private-token", &option)
         .await
         .unwrap_err();
-    assert!(matches!(bad, LarkError::Http(_)));
+    assert!(matches!(bad, LarkError::Transport(_)));
     assert!(!format!("{bad:?} {bad}").contains("private-"));
     let response = api
         .minute_media

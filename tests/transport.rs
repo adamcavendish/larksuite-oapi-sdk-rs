@@ -66,9 +66,12 @@ async fn transport_user_access_token_option_sets_header() {
     };
 
     let err = client.raw_request(&api_req, &option).await.unwrap_err();
-    // Should fail at network level (DialFailed), not at IllegalParam
+    // Local validation succeeds before the connection fails.
     assert!(
-        matches!(err, LarkError::DialFailed(_)) || matches!(err, LarkError::Http(_)),
+        matches!(
+            err,
+            LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Connection { .. })
+        ),
         "unexpected error: {err:?}"
     );
 }

@@ -30,7 +30,7 @@
         {
           "source_file": "src/service/attendance/v1.rs",
           "function": "delete_rows",
-          "line": 2653,
+          "line": 2654,
           "method": "POST",
           "path": "/open-apis/attendance/v1/archive_rule/del_report",
           "token_types": [
@@ -57,7 +57,7 @@
         {
           "source_file": "src/service/attendance/v1.rs",
           "function": "query",
-          "line": 3125,
+          "line": 3126,
           "method": "POST",
           "path": "/open-apis/attendance/v1/user_stats_datas/query",
           "token_types": [
@@ -85,7 +85,7 @@
         {
           "source_file": "src/service/attendance/v1.rs",
           "function": "query",
-          "line": 3177,
+          "line": 3178,
           "method": "POST",
           "path": "/open-apis/attendance/v1/user_stats_views/query",
           "token_types": [
@@ -113,7 +113,7 @@
         {
           "source_file": "src/service/attendance/v1.rs",
           "function": "update",
-          "line": 3200,
+          "line": 3201,
           "method": "PUT",
           "path": "/open-apis/attendance/v1/user_stats_views/{}",
           "token_types": [
@@ -253,7 +253,7 @@
         {
           "source_file": "src/service/corehr/v2/workflows.rs",
           "function": "search_by_query",
-          "line": 743,
+          "line": 748,
           "method": "POST",
           "path": "/open-apis/corehr/v2/probation/search",
           "token_types": [
@@ -281,7 +281,7 @@
         {
           "source_file": "src/service/im/v1.rs",
           "function": "get",
-          "line": 2554,
+          "line": 2558,
           "method": "GET",
           "path": "/open-apis/im/v1/files/{}",
           "token_types": [
@@ -309,7 +309,7 @@
         {
           "source_file": "src/service/im/v1.rs",
           "function": "get",
-          "line": 2614,
+          "line": 2618,
           "method": "GET",
           "path": "/open-apis/im/v1/images/{}",
           "token_types": [
@@ -337,7 +337,7 @@
         {
           "source_file": "src/service/im/v1.rs",
           "function": "merge_forward",
-          "line": 1930,
+          "line": 1934,
           "method": "POST",
           "path": "/open-apis/im/v1/messages/merge_forward",
           "token_types": [
@@ -365,7 +365,7 @@
         {
           "source_file": "src/service/im/v1.rs",
           "function": "update",
-          "line": 1766,
+          "line": 1770,
           "method": "PUT",
           "path": "/open-apis/im/v1/messages/{}",
           "token_types": [
@@ -393,7 +393,7 @@
         {
           "source_file": "src/service/vc/v1/meeting_operations.rs",
           "function": "kickout_request",
-          "line": 225,
+          "line": 226,
           "method": "POST",
           "path": "/open-apis/vc/v1/meetings/{}/kickout",
           "token_types": [

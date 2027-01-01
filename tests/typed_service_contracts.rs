@@ -1511,7 +1511,10 @@ async fn password_update_is_tenant_only_redacted_and_never_replayed() {
         .update(Some("open_id"), &body, &tenant())
         .await
         .unwrap_err();
-    assert!(matches!(error, LarkError::ServerTimeout(_)));
+    assert!(matches!(
+        error,
+        LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status { status: 504, .. })
+    ));
     assert!(!format!("{error:?}").contains("test-only-value"));
     server.abort();
     let requests = requests.lock().unwrap();
@@ -1935,11 +1938,21 @@ async fn approval_recall_never_replays_through_any_request_api() {
                 .unwrap_err(),
         ] {
             if status == 504 {
-                assert!(matches!(err, LarkError::ServerTimeout(_)));
+                assert!(matches!(
+                    err,
+                    LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status {
+                        status: 504,
+                        ..
+                    })
+                ));
             } else {
-                assert!(
-                    matches!(err, LarkError::Http(aioduct::Error::Status(code)) if code == 307)
-                );
+                assert!(matches!(
+                    err,
+                    LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status {
+                        status: 307,
+                        ..
+                    })
+                ));
             }
         }
     }

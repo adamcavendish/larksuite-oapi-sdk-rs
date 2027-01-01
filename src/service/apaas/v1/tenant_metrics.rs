@@ -68,8 +68,9 @@ impl TenantAppMetricsResource<'_> {
     ) -> Result<QueryTenantAppMetricsResp, LarkError> {
         validate_user_json(self.config, option)?;
         if body.namespaces.as_ref().is_some_and(|ns| ns.len() > 20) {
-            return Err(LarkError::IllegalParam(
-                "at most 20 namespaces are supported".into(),
+            return Err(LarkError::out_of_range(
+                "namespaces",
+                "at most 20 namespaces are supported",
             ));
         }
         RestRequest::new(

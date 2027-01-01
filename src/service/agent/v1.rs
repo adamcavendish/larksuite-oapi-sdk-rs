@@ -144,18 +144,17 @@ impl Event {
 
 fn validate_events(uuid: &str, events: &[Event]) -> Result<(), LarkError> {
     if uuid.trim().is_empty() {
-        return Err(LarkError::IllegalParam(
-            "a nonblank uuid is required".into(),
-        ));
+        return Err(LarkError::missing("uuid", "a nonblank uuid is required"));
     }
     for event in events {
         match event {
             Event::Message { contents } if contents.is_empty() => {
-                return Err(LarkError::IllegalParam("empty message contents".into()));
+                return Err(LarkError::missing("contents", "empty message contents"));
             }
             Event::Interrupt { message_id } if message_id.trim().is_empty() => {
-                return Err(LarkError::IllegalParam(
-                    "missing assistant message ID".into(),
+                return Err(LarkError::missing(
+                    "message_id",
+                    "missing assistant message ID",
                 ));
             }
             _ => {}
@@ -335,7 +334,7 @@ impl SessionEventResource<'_> {
         validate_user_json(self.config, option)?;
         validate_path_id("session_id", session_id)?;
         if body.events.is_empty() {
-            return Err(LarkError::IllegalParam("empty event batch".into()));
+            return Err(LarkError::missing("events", "empty event batch"));
         }
         validate_events(&body.uuid, &body.events)?;
         RestRequest::new(

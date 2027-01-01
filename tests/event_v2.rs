@@ -13,7 +13,7 @@ use tracing_subscriber::fmt::writer::{MakeWriter, MakeWriterExt};
 
 #[test]
 fn event_resp_success_has_json_content_type() {
-    let resp = EventResp::success(serde_json::json!({"ok": true}));
+    let resp = EventResp::success(serde_json::json!({"ok": true})).unwrap();
     assert_eq!(resp.status_code, 200);
     assert_eq!(
         resp.headers.get("Content-Type").unwrap(),
@@ -159,7 +159,7 @@ async fn callback_handler_returns_custom_response() {
 async fn event_handler_error_returns_500() {
     let dispatcher = EventDispatcher::new("", "").on_event("test.event_v1", |_val| async {
         Err::<(), _>(larksuite_oapi_sdk_rs::error::LarkError::Event(
-            "handler failed".to_string(),
+            larksuite_oapi_sdk_rs::EventError::Handler,
         ))
     });
 
@@ -779,7 +779,7 @@ async fn card_handler_invalid_json_returns_500() {
 async fn card_handler_error_returns_500() {
     let handler = CardActionHandler::new("", "", |_action: CardAction| async {
         Err::<larksuite_oapi_sdk_rs::JsonValue, _>(larksuite_oapi_sdk_rs::error::LarkError::Event(
-            "handler failed".to_string(),
+            larksuite_oapi_sdk_rs::EventError::Handler,
         ))
     })
     .skip_sign_verify();

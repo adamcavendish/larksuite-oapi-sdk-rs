@@ -1837,13 +1837,12 @@ impl Button {
     }
     /// Serialize v1 callback data as a string or object without interpreting strings as JSON.
     pub fn value_typed(self, value: &impl Serialize) -> Result<Self, LarkError> {
-        let value = JsonValue::from_serializable(value)
-            .map_err(|_| LarkError::CardSerialization { field: "value" })?;
+        let value = super::serialize_field("value", value)?;
         if !value.is_object() && !value.is_string() {
-            return Err(LarkError::InvalidParameter {
-                field: "value",
-                requirement: "expected a string or an object",
-            });
+            return Err(LarkError::invalid(
+                "value",
+                "expected a string or an object",
+            ));
         }
         Ok(self.value(value))
     }

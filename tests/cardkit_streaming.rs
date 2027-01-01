@@ -234,7 +234,7 @@ fn cardkit_limits_count_the_encoded_documents_characters() {
     let too_large_for_update = document("é".repeat(1_000_001 - overhead));
     assert!(matches!(
         too_large_for_update.update_request(&metadata),
-        Err(LarkError::InvalidParameter { field: "data", .. })
+        Err(LarkError::IllegalParam(reason)) if reason.field == "data"
     ));
     assert!(too_large_for_update.create_request().is_ok());
     let exact_create = document("x".repeat(3_000_000 - overhead));
@@ -242,7 +242,7 @@ fn cardkit_limits_count_the_encoded_documents_characters() {
     let too_large_for_create = document("x".repeat(3_000_001 - overhead));
     assert!(matches!(
         too_large_for_create.create_request(),
-        Err(LarkError::InvalidParameter { field: "data", .. })
+        Err(LarkError::IllegalParam(reason)) if reason.field == "data"
     ));
 }
 
@@ -269,7 +269,7 @@ async fn cardkit_template_entity_uses_one_escaped_data_object_and_never_submits_
             .cardkit_cards()
             .create_from_template(&oversized, &option)
             .await,
-        Err(LarkError::InvalidParameter { field: "data", .. })
+        Err(LarkError::IllegalParam(reason)) if reason.field == "data"
     ));
     assert!(requests.lock().unwrap().is_empty());
 

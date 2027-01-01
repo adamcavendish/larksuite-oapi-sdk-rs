@@ -74,7 +74,9 @@ client.raw_request(&request, &option).await?;
 Tokens are cached by application, tenant, client-credentials mode, and the
 OAuth base URL. Setting an explicit audience further scopes the cache to that
 audience. A fresh response must contain a Bearer token and a positive
-`expires_in`. OAuth error fields are retained in the returned error.
+`expires_in`. Use `error.oauth_rejection()`, `error.api_code()`, `error.status()` and
+`error.log_id()` for failures. The SDK omits server text, challenge URLs,
+hints and unknown error names because they may contain credentials.
 
 With `disable_token_cache()`, automatic marketplace assertion exchange is
 disabled for resource requests. Pass an explicit `tenant_access_token` in

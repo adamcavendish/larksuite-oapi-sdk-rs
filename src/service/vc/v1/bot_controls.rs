@@ -80,18 +80,20 @@ impl<'a> BotInvite<'a> {
                         || id.contains(',')
                         || id.chars().any(|c| c.is_whitespace() || c.is_control())
                     {
-                        return Err(LarkError::IllegalParam("expected a user open ID".into()));
+                        return Err(LarkError::invalid("open_id", "expected a user open ID"));
                     }
                     if invitees.len() == 200 {
-                        return Err(LarkError::IllegalParam(
-                            "at most 200 distinct invitees are allowed".into(),
+                        return Err(LarkError::out_of_range(
+                            "invitees",
+                            "at most 200 distinct invitees are allowed",
                         ));
                     }
                     invitees.push(Invitee { id, user_type: 1 });
                 }
                 if invitees.is_empty() {
-                    return Err(LarkError::IllegalParam(
-                        "select at least one invitee".into(),
+                    return Err(LarkError::missing(
+                        "invitees",
+                        "select at least one invitee",
                     ));
                 }
                 2
@@ -111,8 +113,9 @@ fn checked_meeting_id(id: &str) -> Result<&str, LarkError> {
         || !id.bytes().all(|b| b.is_ascii_digit())
         || !id.parse::<i64>().is_ok_and(|n| n > 0)
     {
-        return Err(LarkError::IllegalParam(
-            "use the long meeting ID returned by bot join".into(),
+        return Err(LarkError::invalid(
+            "meeting_id",
+            "use the long meeting ID returned by bot join",
         ));
     }
     Ok(id)

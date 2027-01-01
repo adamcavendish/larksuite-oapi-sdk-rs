@@ -392,7 +392,7 @@ async fn file_downloads_keep_the_version_distinct_from_latest_and_preserve_bytes
         .download_version("file", "8", &tenant())
         .await
         .unwrap_err();
-    assert!(matches!(error, LarkError::Http(_)));
+    assert!(matches!(error, LarkError::Transport(_)));
     assert!(!format!("{error:?}").contains("private-file"));
     let requests = requests.lock().unwrap();
     assert_eq!(requests.len(), 4);

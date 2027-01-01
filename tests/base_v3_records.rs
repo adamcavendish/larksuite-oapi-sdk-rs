@@ -538,11 +538,27 @@ async fn all_record_writes_are_single_attempt_even_on_token_rejection_or_redirec
         ] {
             assert!(!format!("{error:?}").contains("private-"));
             match status {
-                429 => assert!(matches!(error, LarkError::RateLimited(_))),
-                504 => assert!(matches!(error, LarkError::ServerTimeout(_))),
-                307 => assert!(
-                    matches!(error, LarkError::Http(aioduct::Error::Status(code)) if code == 307)
-                ),
+                429 => assert!(matches!(
+                    error,
+                    LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status {
+                        status: 429,
+                        ..
+                    })
+                )),
+                504 => assert!(matches!(
+                    error,
+                    LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status {
+                        status: 504,
+                        ..
+                    })
+                )),
+                307 => assert!(matches!(
+                    error,
+                    LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status {
+                        status: 307,
+                        ..
+                    })
+                )),
                 _ => {
                     let LarkError::Api(error) = error else {
                         panic!("expected token rejection")
@@ -611,7 +627,7 @@ async fn raw_and_typed_record_diagnostics_hide_ids_payloads_and_echoed_errors() 
         .batch_get("private-doc", "private-table", &selection, &option)
         .await
         .unwrap_err();
-    assert!(matches!(bad, LarkError::Http(_)));
+    assert!(matches!(bad, LarkError::Transport(_)));
     assert!(!format!("{bad:?}").contains("private-"));
     let err = records
         .update(
@@ -624,7 +640,7 @@ async fn raw_and_typed_record_diagnostics_hide_ids_payloads_and_echoed_errors() 
         .await
         .unwrap_err();
     assert!(
-        matches!(&err, LarkError::RateLimited(msg) if msg.contains("safe-id") && msg.contains("321"))
+        err.status() == Some(429) && err.log_id() == Some("safe-id") && err.api_code() == Some(321)
     );
     assert!(!format!("{err:?}").contains("private-"));
     let raw = LarkClient::builder("app", "secret")

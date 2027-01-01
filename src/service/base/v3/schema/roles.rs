@@ -87,8 +87,9 @@ impl BaseRoleConfig {
             for (name, rule) in rules {
                 required("resource name", name)?;
                 if !rule.is_object() {
-                    return Err(LarkError::IllegalParam(
-                        "a resource rule must be an object".into(),
+                    return Err(LarkError::invalid(
+                        "resource_rule",
+                        "a resource rule must be an object",
                     ));
                 }
             }
@@ -118,10 +119,10 @@ pub type DeleteBaseRoleResp = EmptyResp;
 pub type SetAdvancedPermissionsResp = EmptyResp;
 
 /// The service may encode both the business envelope and its data as JSON strings.
-fn unpack(value: Value) -> Result<Value, serde_json::Error> {
+fn unpack(value: Value) -> Result<Value, LarkError> {
     match value {
         Value::String(s) if s.is_empty() => Ok(Value::Null),
-        Value::String(s) => serde_json::from_str(&s),
+        Value::String(s) => serde_json::from_str(&s).map_err(LarkError::json_decode),
         other => Ok(other),
     }
 }
@@ -130,7 +131,7 @@ async fn role_response<T: DeserializeOwned, R: FromRawResponse<T>>(
     request: RestRequest<'_>,
 ) -> Result<R, LarkError> {
     let (response, raw) = request.send::<Value>().await?;
-    let invalid = || response.invalid_sensitive_response("Base role", "invalid role response");
+    let invalid = || response.invalid_field("data", crate::ResponseFieldFailure::Invalid);
     let mut data = unpack(raw.data.unwrap_or_default()).map_err(|_| invalid())?;
     if let Some(code) = data.get("code") {
         let code = code.as_i64().ok_or_else(invalid)?;
@@ -231,8 +232,9 @@ impl BaseRoleResource<'_> {
         option: &RequestOption,
     ) -> Result<CreateBaseRoleResp, LarkError> {
         if body.role_type != BaseRoleType::CustomRole {
-            return Err(LarkError::IllegalParam(
-                "only custom roles can be created".into(),
+            return Err(LarkError::unsupported(
+                "role",
+                "only custom roles can be created",
             ));
         }
         body.validate()?;

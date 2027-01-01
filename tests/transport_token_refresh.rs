@@ -126,7 +126,6 @@ async fn exhausted_budget_unchanged_token_and_second_rejection_stop_replay() {
     for (budget, extra, id) in [
         (1, vec![], "first"),
         (4, vec![tenant_token("old")], "first"),
-        (4, vec![tenant_token("")], "first"),
         (
             4,
             vec![tenant_token("new"), rejected_token(99991663, "second")],
@@ -152,6 +151,46 @@ async fn exhausted_budget_unchanged_token_and_second_rejection_stop_replay() {
         assert_rejection(error, 99991663, id);
         assert_eq!(requests.lock().unwrap().len(), count);
     }
+}
+
+#[tokio::test]
+async fn empty_refresh_token_reports_the_original_rejection_without_replay() {
+    let (addr, _server, requests) = mock_server_with_requests(vec![
+        tenant_token("old"),
+        rejected_token(99991663, "first"),
+        tenant_token(""),
+    ])
+    .await;
+    let client = LarkClient::builder("app", "secret")
+        .base_url(format!("http://{addr}"))
+        .build()
+        .unwrap();
+    let error = client
+        .raw_request(
+            &resource(AccessTokenType::Tenant),
+            &RequestOption::default(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.status(), Some(200));
+    assert_eq!(
+        error.submission_state(),
+        larksuite_oapi_sdk_rs::SubmissionState::Rejected
+    );
+    let LarkError::Refresh { rejection, source } = error else {
+        panic!("expected credential refresh failure");
+    };
+    assert_eq!(rejection.code, 99991663);
+    assert_eq!(rejection.status, Some(401));
+    assert_eq!(rejection.log_id(), Some("first"));
+    assert!(matches!(
+        *source,
+        LarkError::InvalidResponseField {
+            field: "tenant_access_token",
+            ..
+        }
+    ));
+    assert_eq!(requests.lock().unwrap().len(), 3);
 }
 
 #[tokio::test]
@@ -183,7 +222,7 @@ async fn im_create_can_refresh_a_managed_token_only_with_a_nonblank_uuid() {
         if uuid == Some(" ") {
             assert!(matches!(
                 result,
-                Err(LarkError::InvalidParameter { field: "uuid", .. })
+                Err(LarkError::IllegalParam(reason)) if reason.field == "uuid"
             ));
             assert!(requests.is_empty());
             continue;
@@ -259,7 +298,7 @@ impl Cache for SharedCache {
         Box::pin(async move {
             value
                 .map(|token| Some(token.into()))
-                .map_err(|message| LarkError::Token(message.into()))
+                .map_err(|message| LarkError::from(std::io::Error::other(message)))
         })
     }
 
@@ -271,7 +310,7 @@ impl Cache for SharedCache {
     ) -> Pin<Box<dyn Future<Output = Result<(), LarkError>> + Send + '_>> {
         assert_eq!(self.on_recheck, Ok("old"), "must reuse an updated token");
         assert_eq!(value, "new", "must only cache a usable replacement");
-        Box::pin(async { Err(LarkError::Token("cache write failed".into())) })
+        Box::pin(async { Err(larksuite_oapi_sdk_rs::TokenError::CacheWrite.into()) })
     }
 }
 
@@ -360,7 +399,11 @@ async fn failed_cache_recheck_stops_before_reissuance_or_replay() {
         )
         .await
         .unwrap_err();
-    assert!(matches!(error, LarkError::Token(message) if message == "cache unavailable"));
+    assert_eq!(
+        error.token_error(),
+        Some(&larksuite_oapi_sdk_rs::TokenError::CacheRead)
+    );
+    assert!(!format!("{error:?} {error}").contains("cache unavailable"));
     assert_eq!(requests.lock().unwrap().len(), 1);
 }
 
@@ -383,7 +426,16 @@ async fn failed_reissuance_returns_the_token_error_without_another_resource_requ
         )
         .await
         .unwrap_err();
-    assert!(matches!(error, LarkError::Token(message) if message.contains("issuance denied")));
+    assert_eq!(error.api_code(), Some(123));
+    assert_eq!(error.status(), Some(200));
+    assert_eq!(
+        error.submission_state(),
+        larksuite_oapi_sdk_rs::SubmissionState::Rejected
+    );
+    assert!(
+        matches!(&error, LarkError::Refresh { rejection, .. } if rejection.code == 99991663 && rejection.log_id() == Some("first"))
+    );
+    assert!(!format!("{error:?} {error}").contains("issuance denied"));
     let requests = requests.lock().unwrap();
     assert_eq!(requests.len(), 3);
     assert!(requests[2].starts_with("POST /open-apis/auth/v3/tenant_access_token/internal "));

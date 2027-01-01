@@ -237,7 +237,16 @@ async fn distinguishes_empty_lists_from_missing_details_and_omits_default_paging
         .get("app_x", "missing", &user_option())
         .await
         .unwrap_err();
-    assert!(error.to_string().contains("missing data.info"), "{error}");
+    assert!(
+        matches!(
+            error,
+            LarkError::MissingResponseField {
+                field: "data.info",
+                ..
+            }
+        ),
+        "{error}"
+    );
     let requests = requests.lock().unwrap();
     assert_eq!(requests.len(), 4);
     for request in &requests[..3] {
@@ -351,8 +360,9 @@ async fn gateway_status_errors_keep_diagnostics_and_retry_behavior() {
         .await
         .unwrap_err();
     assert!(
-        matches!(&limited, LarkError::RateLimited(message)
-        if message.contains("42901") && message.contains("rate-request")),
+        limited.status() == Some(429)
+            && limited.api_code() == Some(42901)
+            && limited.log_id() == Some("rate-request"),
         "{limited}"
     );
     assert_eq!(requests.lock().unwrap().len(), 1);
@@ -363,9 +373,10 @@ async fn gateway_status_errors_keep_diagnostics_and_retry_behavior() {
         .await
         .unwrap_err();
     assert!(
-        matches!(&timeout, LarkError::ServerTimeout(message)
-        if message.contains("50401") && message.contains("last-timeout")
-            && !message.contains("first-timeout")),
+        timeout.status() == Some(504)
+            && timeout.api_code() == Some(50401)
+            && timeout.log_id() == Some("last-timeout")
+            && timeout.log_id() != Some("first-timeout"),
         "{timeout}"
     );
     assert_eq!(requests.lock().unwrap().len(), 3);
@@ -376,8 +387,7 @@ async fn gateway_status_errors_keep_diagnostics_and_retry_behavior() {
         .await
         .unwrap_err();
     assert!(
-        matches!(&without_body, LarkError::RateLimited(message)
-        if message.contains("empty-rate-request")),
+        without_body.status() == Some(429) && without_body.log_id() == Some("empty-rate-request"),
         "{without_body}"
     );
     assert_eq!(requests.lock().unwrap().len(), 4);
@@ -461,10 +471,12 @@ async fn raw_key_errors_stay_redacted_when_the_resolver_replaces_the_path() {
     }
     assert!(invalid.to_string().contains("invalid-data"));
     assert!(
-        matches!(limited, LarkError::RateLimited(msg) if msg.contains("42901") && msg.contains("safe-id"))
+        limited.status() == Some(429)
+            && limited.api_code() == Some(42901)
+            && limited.log_id() == Some("safe-id")
     );
     let requests = requests.lock().unwrap();
-    assert!(matches!(truncated, LarkError::Http(_)));
+    assert!(matches!(truncated, LarkError::Transport(_)));
     assert!(truncated.to_string().contains("HTTP 502"));
     assert!(truncated.to_string().contains("truncated-id"));
     assert_eq!(requests.len(), 5);
@@ -772,7 +784,12 @@ mod writes {
             keys.reset(APP, KEY, &opt).await.unwrap_err(),
             keys.disable(APP, KEY, &opt).await.unwrap_err(),
         ] {
-            assert!(matches!(error, LarkError::Http(_)));
+            assert!(matches!(
+                error,
+                LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::InvalidResponse { .. })
+                    | LarkError::MissingResponseField { .. }
+                    | LarkError::InvalidResponseField { .. }
+            ));
             assert!(!format!("{error:?} {error}").contains(RAW_KEY));
         }
         assert_eq!(requests.lock().unwrap().len(), 5);
@@ -822,11 +839,17 @@ mod writes {
                 assert!(!text.contains(RAW_KEY) && !text.contains("private-"));
                 match failure {
                     0 => assert!(
-                        matches!(error, LarkError::ServerTimeout(msg) if msg.contains("safe-timeout") && msg.contains("50401"))
+                        error.status() == Some(504)
+                            && error.log_id() == Some("safe-timeout")
+                            && error.api_code() == Some(50401)
                     ),
-                    1 => assert!(
-                        matches!(error, LarkError::Http(aioduct::Error::Status(code)) if code == 307)
-                    ),
+                    1 => assert!(matches!(
+                        error,
+                        LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status {
+                            status: 307,
+                            ..
+                        })
+                    )),
                     _ => {
                         let LarkError::Api(e) = error else {
                             panic!("expected token rejection")

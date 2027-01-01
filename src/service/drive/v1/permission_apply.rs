@@ -70,8 +70,9 @@ impl PermissionMemberResource<'_> {
             token_type,
             "doc" | "docx" | "sheet" | "file" | "wiki" | "bitable" | "mindnote" | "slides" | "apps"
         ) {
-            return Err(LarkError::IllegalParam(
-                "unsupported permission request target type".into(),
+            return Err(LarkError::unsupported(
+                "target_type",
+                "unsupported permission request target type",
             ));
         }
         RestRequest::new(

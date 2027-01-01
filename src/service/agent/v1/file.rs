@@ -71,19 +71,21 @@ fn validate_file(part: &str, filename: Option<&str>, size: usize) -> Result<(), 
             .iter()
             .any(|s| s.contains(['/', '\\']) || s.contains(char::is_control))
     {
-        return Err(LarkError::IllegalParam("expected a bare filename".into()));
+        return Err(LarkError::invalid("file_name", "expected a bare filename"));
     }
     let Some((_, extension)) = name
         .rsplit_once('.')
         .filter(|(stem, ext)| !stem.trim().is_empty() && !ext.trim().is_empty())
     else {
-        return Err(LarkError::IllegalParam(
-            "a filename extension is required".into(),
+        return Err(LarkError::missing(
+            "file_name",
+            "a filename extension is required",
         ));
     };
     if size == 0 || size > MAX_FILE_BYTES {
-        return Err(LarkError::IllegalParam(
-            "expected a nonempty file up to 100 MiB".into(),
+        return Err(LarkError::out_of_range(
+            "file",
+            "expected a nonempty file up to 100 MiB",
         ));
     }
     if size > MAX_IMAGE_BYTES
@@ -91,7 +93,7 @@ fn validate_file(part: &str, filename: Option<&str>, size: usize) -> Result<(), 
             .iter()
             .any(|ext| extension.eq_ignore_ascii_case(ext))
     {
-        return Err(LarkError::IllegalParam("image exceeds 20 MiB".into()));
+        return Err(LarkError::out_of_range("image", "image exceeds 20 MiB"));
     }
     Ok(())
 }
@@ -108,9 +110,7 @@ impl FileResource<'_> {
     ) -> Result<CreateFileResp, LarkError> {
         validate_user_json(self.config, option)?;
         if body.uuid.trim().is_empty() {
-            return Err(LarkError::IllegalParam(
-                "a nonblank uuid is required".into(),
-            ));
+            return Err(LarkError::missing("uuid", "a nonblank uuid is required"));
         }
         validate_file(
             &body.part_filename,

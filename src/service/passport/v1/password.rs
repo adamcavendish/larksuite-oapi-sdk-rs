@@ -63,8 +63,9 @@ impl PasswordResource<'_> {
             .is_none_or(|id| id.trim().is_empty())
             || !body.password.as_deref().is_some_and(valid_password)
         {
-            return Err(LarkError::IllegalParam(
-                "provide a user ID and a password with at least eight characters and two character classes".into(),
+            return Err(LarkError::invalid(
+                "password",
+                "provide a user ID and a password with at least eight characters and two character classes",
             ));
         }
         RestRequest::new(

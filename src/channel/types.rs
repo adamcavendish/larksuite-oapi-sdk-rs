@@ -339,7 +339,10 @@ impl ReceiveIdType {
 
     pub fn detect(value: &str) -> Result<Self, crate::LarkError> {
         if value.is_empty() {
-            return Err(crate::LarkError::IllegalParam("receive_id is empty".into()));
+            return Err(crate::LarkError::missing(
+                "receive_id",
+                "receive_id is empty",
+            ));
         }
         if value.starts_with("oc_") {
             Ok(Self::ChatId)

@@ -89,10 +89,7 @@ fn im_patch_requires_a_shared_v1_replacement() {
         } else {
             assert!(matches!(
                 patch,
-                Err(LarkError::InvalidParameter {
-                    field: "config.update_multi",
-                    ..
-                })
+                Err(LarkError::IllegalParam(reason)) if reason.field == "config.update_multi"
             ));
         }
         let raw = serde_json::to_value(CallbackCard::raw(&document)).unwrap();
@@ -397,7 +394,7 @@ fn card_links_allow_a_default_or_all_platform_urls() {
 fn only_supported_interactions_enter_authored_documents() {
     assert!(matches!(
         v2::Behavior::callback_typed(&"not an object"),
-        Err(LarkError::InvalidParameter { field: "value", .. })
+        Err(LarkError::IllegalParam(reason)) if reason.field == "value"
     ));
     let input = v2::Input::new("comment").behavior(v2::Behavior::open_url("https://example.com"));
     let failure = shared(v2::Body::new().element(v2::Element::Input(input)))
@@ -428,17 +425,11 @@ fn im_content_limit_is_measured_after_encoding_in_bytes() {
     let too_large = document(&format!("{exact}é"));
     assert!(matches!(
         ReplyMessageReqBody::interactive_card(&too_large),
-        Err(LarkError::InvalidParameter {
-            field: "content",
-            ..
-        })
+        Err(LarkError::IllegalParam(reason)) if reason.field == "content"
     ));
     assert!(matches!(
         PatchMessageReqBody::interactive_card(&too_large),
-        Err(LarkError::InvalidParameter {
-            field: "content",
-            ..
-        })
+        Err(LarkError::IllegalParam(reason)) if reason.field == "content"
     ));
     assert!(CardKitDocument::from(too_large).create_request().is_ok());
 }

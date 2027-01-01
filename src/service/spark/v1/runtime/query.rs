@@ -74,15 +74,17 @@ impl<F: Default + PartialEq> SparkRuntimeQuery<'_, F> {
     pub(super) fn body(&self) -> Result<SearchBody<'_, F>, LarkError> {
         let limit = self.page.page_size.unwrap_or(50);
         if !(1..=100).contains(&limit) {
-            return Err(LarkError::IllegalParam(
-                "page_size must be between 1 and 100".into(),
+            return Err(LarkError::out_of_range(
+                "page_size",
+                "page_size must be between 1 and 100",
             ));
         }
         if let (Some(start), Some(end)) = (self.start_timestamp_ns, self.end_timestamp_ns)
             && start > end
         {
-            return Err(LarkError::IllegalParam(
-                "start_timestamp_ns exceeds end_timestamp_ns".into(),
+            return Err(LarkError::conflict(
+                "start_timestamp_ns",
+                "start_timestamp_ns exceeds end_timestamp_ns",
             ));
         }
         Ok(SearchBody {
@@ -187,8 +189,9 @@ impl<'a> SparkLogSearchQuery<'a> {
         if let (Some(min), Some(max)) = (self.filter.min_duration_ms, self.filter.max_duration_ms)
             && min > max
         {
-            return Err(LarkError::IllegalParam(
-                "min_duration_ms exceeds max_duration_ms".into(),
+            return Err(LarkError::conflict(
+                "min_duration_ms",
+                "min_duration_ms exceeds max_duration_ms",
             ));
         }
         Ok(())

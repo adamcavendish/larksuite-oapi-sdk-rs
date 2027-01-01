@@ -1,5 +1,84 @@
 # API error diagnostics
 
+SDK operations return `Result<T, LarkError>`. Errors are owned, cloneable and
+comparable. Use a wildcard when matching non-exhaustive public errors. The
+[offline example](../examples/error_handling.rs) handles a write using the SDK
+alone. No HTTP library or JSON parser is needed to classify a failure.
+
+## Decide what to do next
+
+Start with `error.submission_state()` when a write fails. This reports what
+the SDK observed for that request. A batch or a workflow can have earlier
+successful operations that still need reconciliation.
+
+| State | What happened | Next step |
+| --- | --- | --- |
+| `NotSubmitted` | Validation, encoding, credential lookup or connection setup failed before the resource was sent. | Correct the input, check credentials or wait for connectivity. |
+| `Rejected` | The resource returned an explicit business or HTTP rejection. | Inspect `api_code()` and `status()`. Apply only recovery rules documented for that operation. |
+| `Unconfirmed` | The write may have taken effect. A timeout, body interruption or undecodable response can leave this outcome. | Look up the result. Reuse the original idempotency key if the operation supports replay. |
+| `InvalidReceipt` | A success response missed a required field or contradicted an expectation. | Inspect the field and reconcile the result before resubmitting. |
+
+IM [create](https://open.feishu.cn/document/server-docs/im-v1/message/create.md),
+[reply](https://open.feishu.cn/document/server-docs/im-v1/message/reply.md),
+[forward](https://open.feishu.cn/document/server-docs/im-v1/message/forward.md),
+[merge forward](https://open.feishu.cn/document/server-docs/im-v1/message/merge_forward.md)
+and [thread forward](https://open.feishu.cn/document/im-v1/message/forward-2.md)
+define code `230049` as “The message is being sent.” A typed request that
+returns this code reports `Unconfirmed`, even on HTTP 400 or 200. The error
+retains the code, HTTP status and diagnostic ID. Wait and check delivery
+before taking further action. Do not switch to a new idempotency key.
+
+`is_retryable()` reports potentially transient failures. It grants no
+permission to repeat a write. A read timeout can be transient while delivery
+remains uncertain. `is_timeout()` covers local deadlines and HTTP 408 or 504.
+`is_rate_limited()` checks HTTP 429. A workflow deadline may require a fresh
+authorization flow.
+
+`error.status()` is the actual HTTP status. `api_code()` is a nonzero platform
+code, and `code_error()` borrows a business envelope when one exists.
+`log_id()` returns a nonblank diagnostic identifier, with a request ID as a
+fallback. Each accessor returns `None` when the information is unavailable.
+Keep unfamiliar codes for investigation. HTTP 403 alone does not establish
+which permission is missing.
+
+`LarkError::Preflight` distinguishes a credential request failure from a
+resource rejection. `Refresh { rejection, source }` retains the resource's
+original rejection and the failed credential refresh. `Unconfirmed { prior,
+source }` preserves the earlier uncertain write when a later attempt gives
+a definite failure. Safe HTTP methods and recognized read-only POST operations
+such as Task and IM search return the final error directly. Unclassified POST
+requests retain any earlier delivery uncertainty. `cause()` and the status,
+code and diagnostic accessors follow the final cause. Match the outer variant
+to see the earlier failure.
+Only `submission_state()` describes the whole resource request.
+
+## Typed and raw responses
+
+Ordinary and v2 typed responses reject a nonzero business code before
+decoding `data`, even on HTTP 200. Generated response types and `JsonResp`
+provide `into_data()?` when an application requires a value. Missing and null
+`data` produce `MissingResponseField`. Present empty strings, arrays, false
+and zero are preserved. Use `response.api_resp.missing_field("data.id")`
+when a nested optional field is required by your application.
+
+Operations explicitly returning `EmptyResp` or `EmptyRespV2` accept a zero-byte
+2xx response. A nonempty body must still decode. Other generated response
+types, including those with unit `()` data, require their envelope unless
+the individual endpoint explicitly documents another contract. Some buffered and streamed
+downloads preserve non-2xx responses for inspection. Check
+`response.api_resp.check_status()?` before saving those bytes, then read
+streams to completion and handle failures from `next_chunk()`. A successful
+JSON file may be file content. Checked downloads follow the specific
+endpoint's status and content requirements.
+
+`raw_request` returns an `ApiResp` without general envelope validation.
+Transport policies still apply, including gateway failures and managed token
+handling. Call `check_status()?` before saving a raw download.
+`raw_request_typed` decodes the envelope and leaves `RawResponse::data`
+optional. Per-item failures in a successful batch remain response data.
+
+## Platform messages
+
 For ordinary endpoints, `CodeError::msg` retains the original top-level
 OpenAPI `msg`. The server may return a generic label there (such as
 `invalid param`) and put the actionable diagnostic in `error.message`,
@@ -33,12 +112,15 @@ use the error handling described below.
 `LarkClient::builder(...).timeout(...)` defaults to 30 seconds per HTTP
 attempt. For buffered OpenAPI responses, the SDK uses the time left after
 sending the request and receiving the headers to read the entire body.
-If the deadline expires, the call returns `LarkError::ClientTimeout`.
+Use `error.transport()` to inspect `TransportError::Timeout`. Its phase
+distinguishes connection setup, sending, reading, total HTTP time and
+workflow deadlines. A body read retains the received HTTP status and ID.
 A timeout after a write does not tell you whether the server applied it.
 
 Each eligible retry gets its own budget. If the server has already returned
-HTTP 429 or 504, a stalled diagnostic body preserves `RateLimited` or
-`ServerTimeout` and any available diagnostic ID. Download and event streams
+HTTP 429 or 504, a stalled diagnostic body preserves `TransportError::Status`
+and any available header ID. The SDK reads at most 4 KiB to look for optional
+gateway diagnostics within the remaining budget. Download and event streams
 keep their own read policies once returned to the caller.
 
 For [message writes](im-chat-and-feed-groups.md#request-policy), an
@@ -58,7 +140,7 @@ deadline around multi-step work such as an upload followed by a send.
 Use `error.agent_failure()` to distinguish invalid data, unexpected HTTP
 status or media type, interrupted reads, event size limits and open, idle or
 total timeouts. `LarkError::Agent` carries the available HTTP status and
-diagnostic ID. Add a case for this variant if you match `LarkError` exhaustively.
+diagnostic ID.
 Existing transport errors such as rate limiting and gateway timeouts still
 apply. The application checks business failures *inside* SSE frames.
 
@@ -82,9 +164,9 @@ tenant brand, when present, must agree with the issuing platform.
 
 Match `LarkError::RegistrationFailed` to inspect `reason`, the HTTP `status`,
 the nonzero platform `code` and the available `log_id`. Server messages and
-response bodies are omitted. The SDK still uses `LarkError::Registration`
-for local setup and request failures. Callers that exhaustively match
-`LarkError` need an arm for the new variant.
+response bodies are omitted. Use `registration_failure()` to inspect the
+classification through SDK context. Local setup and request failures use
+the same parameter, I/O and transport errors as other SDK methods.
 
 ```rust
 use larksuite_oapi_sdk_rs::{LarkError, registration::RegistrationFailure};
@@ -114,11 +196,13 @@ status, platform code or log ID.
 
 [Device authorization and Bearer grants](oauth-sso.md#device-authorization-flow)
 use structured OAuth fields to decide when to continue polling. For an OAuth
-rejection, `LarkError::Api` keeps the numeric code and available diagnostic
-ID. Its message contains the HTTP status and a recognized OAuth error name
-or a generic reason. Descriptions and unrecognized names can contain credentials
-and are omitted. A DPoP token returned to a Bearer caller produces
-`LarkError::DPoPBinding`. Treat a lost refresh response as a possible rotation.
+rejection, inspect `oauth_rejection()` for the recognized OAuth name,
+`api_code()` for an optional platform code and `status()` for HTTP status.
+`OAuthRejection::Unspecified` covers unknown reasons. Descriptions, challenge
+URLs, hints and unrecognized names can contain credentials and are omitted.
+`DPoPGrant` means the returned grant cannot use the expected binding.
+`DPoPProof` reports proof or local key failures. Use `dpop()` for either.
+Treat a lost refresh response as a possible rotation.
 
 ## Mail body decoding
 
@@ -146,7 +230,8 @@ templates in transport diagnostics, including when called through the
 raw API or Go compatibility bridge. Failure messages omit request bodies,
 server echoes and path identifiers. Keep successful payloads private.
 
-HTTP debug logs omit request and response bodies for user approval submissions,
+HTTP debug logs omit request and response bodies for Auth v3, Authen v1
+and OAuth token exchanges, user approval submissions,
 [calendar event creation, updates, details, lists and meeting relations](events-and-channels.md#creating-and-reading-calendar-events),
 [calendar deletions and replies](events-and-channels.md#deleting-events-and-replying-to-invitations),
 [calendar views and recurring series](events-and-channels.md#reading-calendar-occurrences),
@@ -227,9 +312,11 @@ task reads to protect path IDs, names and document tokens.
 These protections also apply to raw requests, including paths with literal
 or percent-encoded dot segments.
 
-For sensitive requests, a typed response that fails JSON decoding returns
-`LarkError::Http` with a sanitized description, even on HTTP 2xx. When a
-typed request returns a business error, use its numeric
+For sensitive requests, JSON failures omit source text and positions.
+`TransportError::InvalidResponse` identifies the operation, and
+`error.json_error()` gives the conversion category. Specialized protocols
+such as Agent use their own classifications. When a typed request returns
+a business error, use its numeric
 code and available diagnostic ID. The SDK replaces server messages that
 could echo private data. Treat successful responses and raw bytes as private
 when adding application logs.
@@ -250,12 +337,13 @@ for the distinction between HTTP responses and WebSocket acknowledgements.
 ## WebSocket gateway failures
 
 A [rejected WebSocket upgrade](events-and-channels.md#gateway-handshake-failures)
-now produces `LarkError::Api` with the effective handshake status in
-`CodeError::code` and the diagnostic ID when available. The message includes
-the HTTP status and, for a 514 rejection, any numeric authentication code.
-The SDK omits the handshake message and response body. Other connector
-failures produce `LarkError::DialFailed` without the connector's raw error
-text. Connection logs show only the gateway scheme, host and port.
+produces `EventError::Handshake` with the HTTP status, optional gateway
+status, optional authentication code and available diagnostic ID. A
+missing gateway status stays absent. Other connector failures use
+`EventError::WebSocket` with the operation and reason. The SDK omits
+handshake messages, response bodies and connector error text.
+`EventError::ReconnectExhausted` retains the last SDK error. Inspect
+`event()` for reconnect context and `cause()` for the underlying failure.
 
 ## WebSocket AppSecret and ClientAssertion failures
 
@@ -282,44 +370,57 @@ Binding lookup errors follow the provider retry policy. A local clock or
 proof-target failure reports `LarkError::DPoPProof` and stops automatic
 reconnects before sending the request. The SDK omits clock error text.
 
-## Source compatibility
+## Migrating from 0.4
 
-Exhaustive matches on `LarkError` need an arm for
-`LarkError::MailAttachmentDownload(_)`. Exhaustive patterns for
-`service::mail::V1` must allow the `user_mailbox_template_attachment`,
-`user_mailbox_draft`, `user_mailbox_label`, `user_mailbox_allow_sender`,
-`user_mailbox_blocked_sender` and `user_mailbox_setting` fields.
+| Previous surface | Current API | Application action |
+| --- | --- | --- |
+| `Http(aioduct::Error)`, `DialFailed` | `transport()` and `TransportError::{Connection, Body, Redirect, Status}` | Read the connection or body reason and optional I/O kind and OS code. WebSocket failures use `event()`. |
+| `RateLimited`, `ServerTimeout`, `ClientTimeout` | `is_rate_limited()`, `is_timeout()`, `status()` and `TransportError::Timeout` | Check delivery before replay, including after a 504. |
+| `MaxRetries` | Final error, possibly wrapped by `Unconfirmed` | Inspect the cause and reconcile uncertain attempts. |
+| `Json(serde_json::Error)` | `json_error()` exposes `JsonPhase` and `JsonCategory` | Fix an encoding failure before sending. Treat a lost receipt as uncertain. |
+| `IllegalParam(String)` | `IllegalParam(ParameterError)` with `field` and `kind` | Correct the indicated input. Construct local errors with `missing_parameter` or `invalid_parameter`. |
+| `Api` or a `CodeError` literal | `code_error()`, `api_code()`, `log_id()` and `CodeError::new(code, msg)` | Use `with_log_id` to add a known ID. HTTP metadata is separate from the serialized envelope. |
+| `Token(String)`, `ClientAssertion`, `AccessTokenError` | `token_error()` and `oauth_rejection()` | Check the provider, grant or credential cache. Provider error text is omitted. |
+| `DPoPBinding` or a foreign proof serialization error | `dpop()`, `DPoPProof`, `DPoPGrant` and `JsonError` | Inspect the binding or key before attempting a new grant. |
+| `Registration(String)`, `RegisterAppError` | `registration_failure()` and common parameter, I/O or transport errors | Check denial and expiry before restarting. |
+| `Event(String)`, `Crypto(String)` | `event()` with `EventError` | Distinguish authentication, decryption, payload, handler and WebSocket failures. Propagate `EventResp::success(value)?`. |
+| `ExportAppError` | `InvalidSparkArchive`, `Api` or a transport failure | Use [export diagnostics](spark-app-export.md) without a raw prefix, response headers or echoed text. |
+| `file_by_path` and `SlideImage::decode` returning foreign errors | `Io(IoError)` and `InvalidBase64(Base64Failure)` | Check the OS code or encoding category. File paths and offending bytes are omitted. |
 
-Exhaustive matches on `LarkError` need an arm for
-`LarkError::MessageResourceDownload { reason, status, log_id }`. The complete
-IM stream reports invalid ranges, changed attachments and interrupted bodies
-with a non-exhaustive `MessageResourceDownloadFailure` reason. Use
-`error.message_resource_download_failure()` to borrow it. A platform
-rejection decoded from a bounded JSON error body retains the numeric code
-and available diagnostic ID in `LarkError::Api`. Neither error exposes file
-keys, ETags or server messages.
-
-Exhaustive matches on `LarkError` need an arm for
-`LarkError::InvalidMinuteStatistics`. Only the optional
-[`typed_statistics()` decoder](drive-files.md#reading-a-minutes-recording)
-returns this error. The original statistics JSON remains available.
-
-IM search pagination adds `LarkError::MissingPageToken` and
-`LarkError::RepeatedPageToken`. Exhaustive matches on `LarkError` need
-arms for both variants. Neither error includes the cursor.
-
-Adding the public `CodeErrorInfo::message` field requires callers using exhaustive
-struct literals to add `message: None` (or their diagnostic). Callers already
-using `..Default::default()` need no changes:
+`CodeError` is now non-exhaustive. Replace an external struct literal,
+including a literal with `..Default::default()`, with `CodeError::new(code,
+msg)`. Add `..` when destructuring the error. The SDK records the HTTP
+status, recognized OAuth rejection and pending delivery separately from
+the JSON envelope. Serializing and reading an error back loses that local
+context. The raw `ApiResp` fields remain `status_code`, `header` and
+`raw_body`. Its `check_status()` now reports a typed transport error.
 
 ```rust
-use larksuite_oapi_sdk_rs::resp::CodeErrorInfo;
+use larksuite_oapi_sdk_rs::{CodeError, LarkError};
 
-let info = CodeErrorInfo {
-    log_id: Some("request-log-id".into()),
-    ..Default::default()
-};
+let error = LarkError::from(CodeError::new(40001, "invalid input").with_log_id("example"));
+if let Some(CodeError { code, .. }) = error.code_error() {
+    assert_eq!(*code, 40001);
+}
+assert_eq!(error.status(), None);
+assert_eq!(error.log_id(), Some("example"));
 ```
 
-Existing top-level `msg` values are unchanged; displayed errors may now contain
-the more specific server diagnostic.
+The Agent, Mail and IM download accessors remain available.
+`message_resource_download_failure()` distinguishes invalid ranges,
+changed files and interrupted bodies. `InvalidMinuteStatistics` leaves the
+original statistics available. `MissingPageToken` and `RepeatedPageToken`
+stop a stalled traversal without exposing its cursor.
+
+### Validators and provider contracts
+
+Offline Card JSON validators retain their validation errors. A failed
+template or action serializer returns `CardSerialization` with the field
+and the `json_error()` category. The SDK omits the serializer's text.
+The
+`WebhookCredentialsProvider` boundary uses the payload-free
+`WebhookCredentialsError` marker. `DPoPClock` and `DPoPKeyStore` return
+`DPoPError`. Low-level custom WebSocket connectors keep their WebSocket
+library signatures. The SDK converts these failures at the boundary.
+Token and assertion providers should put only public diagnostic IDs in
+error fields. Keep secrets, paths and response bytes out of application logs.

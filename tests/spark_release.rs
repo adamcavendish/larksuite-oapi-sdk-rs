@@ -133,9 +133,15 @@ async fn create_release_sends_the_write_once_on_timeout_or_redirect() {
             .unwrap_err();
 
         match status {
-            504 => assert!(matches!(error, LarkError::ServerTimeout(_))),
+            504 => assert!(matches!(
+                error,
+                LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status {
+                    status: 504,
+                    ..
+                })
+            )),
             _ => assert!(
-                matches!(error, LarkError::Http(aioduct::Error::Status(code)) if code == status)
+                matches!(error, LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status {status: code, ..}) if code == status)
             ),
         }
 
@@ -354,7 +360,10 @@ async fn create_release_keeps_the_http_status_of_a_non_json_error() {
         .create_release("app", &CreateAppReleaseRequest::new(), &user_option())
         .await
         .unwrap_err();
-    assert!(matches!(error, LarkError::Http(aioduct::Error::Status(status)) if status == 502));
+    assert!(matches!(
+        error,
+        LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status { status: 502, .. })
+    ));
     assert_eq!(requests.lock().unwrap().len(), 1);
     handle.abort();
 }

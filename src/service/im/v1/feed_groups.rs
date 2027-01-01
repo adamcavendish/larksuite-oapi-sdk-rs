@@ -77,9 +77,7 @@ impl<'a> UpdateFeedGroup<'a> {
             (Some(_), None) => &[1],
             (None, Some(_)) => &[2],
             (None, None) => {
-                return Err(LarkError::IllegalParam(
-                    "a name or rules are required".into(),
-                ));
+                return Err(LarkError::missing("rules", "a name or rules are required"));
             }
         };
         Ok(UpdateBody {
@@ -125,8 +123,9 @@ struct ItemsBody<'a> {
 impl<'a> ItemsBody<'a> {
     fn chats(chat_ids: &[&'a str]) -> Result<Self, LarkError> {
         if chat_ids.is_empty() {
-            return Err(LarkError::IllegalParam(
-                "at least one chat ID is required".into(),
+            return Err(LarkError::missing(
+                "chat_ids",
+                "at least one chat ID is required",
             ));
         }
         Ok(Self {
@@ -174,8 +173,9 @@ impl<'a> FeedGroupListQuery<'a> {
     fn page_size(&self) -> Result<i32, LarkError> {
         match self.page.page_size.unwrap_or(50) {
             size @ 1..=50 => Ok(size),
-            _ => Err(LarkError::IllegalParam(
-                "page_size must be between 1 and 50".into(),
+            _ => Err(LarkError::out_of_range(
+                "page_size",
+                "page_size must be between 1 and 50",
             )),
         }
     }
@@ -373,8 +373,9 @@ impl FeedGroupsResource<'_> {
     ) -> Result<FeedGroupsResp, LarkError> {
         validate_user_json(self.config, option)?;
         if group_ids.is_empty() {
-            return Err(LarkError::IllegalParam(
-                "at least one group ID is required".into(),
+            return Err(LarkError::missing(
+                "group_ids",
+                "at least one group ID is required",
             ));
         }
         RestRequest::new(

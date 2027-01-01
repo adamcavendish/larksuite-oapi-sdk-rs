@@ -55,7 +55,7 @@ impl<'a> InitiateInstanceReqBody<'a> {
     /// Each control supplies its ID, type, value and any type-specific fields.
     /// Use the definition snapshot to identify controls and fill in their values.
     pub fn form<T: Serialize>(mut self, controls: &[T]) -> Result<Self, LarkError> {
-        self.form = Some(serde_json::to_string(controls)?);
+        self.form = Some(serde_json::to_string(controls).map_err(LarkError::json_encode)?);
         Ok(self)
     }
 
@@ -116,7 +116,7 @@ impl ApprovalInstanceResource<'_> {
     ) -> Result<InitiateInstanceResp, LarkError> {
         validate_user_json(self.config, option)?;
         if body.approval_code.trim().is_empty() {
-            return Err(LarkError::IllegalParam("approval_code is required".into()));
+            return Err(LarkError::missing_parameter("approval_code"));
         }
         RestRequest::new(
             self.config,

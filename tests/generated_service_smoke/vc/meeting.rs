@@ -1063,7 +1063,7 @@ async fn meeting_operations_keep_business_errors_when_the_host_is_unavailable() 
     assert_eq!(host_user.id.as_deref(), Some("c"));
     for _ in 0..2 {
         let error = change().await.unwrap_err();
-        assert!(matches!(error, LarkError::Http(_)));
+        assert!(matches!(error, LarkError::Transport(_)));
         assert!(!format!("{error:?} {error}").contains("private-"));
     }
     assert_eq!(requests.lock().unwrap().len(), invalid.len() + 3);
@@ -1269,13 +1269,15 @@ async fn meeting_operations_do_not_replay_writes_or_refresh_a_rejected_token() {
         meeting
             .invite_with_results("m", invitation(), None, &user())
             .await,
-        Err(LarkError::ServerTimeout(_))
+        Err(LarkError::Transport(
+            larksuite_oapi_sdk_rs::TransportError::Status { status: 504, .. }
+        ))
     ));
     assert!(matches!(
         meeting
             .set_host_with_result("m", host_change(), None, &tenant())
             .await,
-        Err(LarkError::Http(_))
+        Err(LarkError::Transport(_))
     ));
     let error = meeting
         .kickout_with_results("m", removal(), None, &RequestOption::default())
@@ -1445,7 +1447,7 @@ async fn meeting_operations_redact_typed_and_raw_diagnostics() {
         .kickout_with_results("private-meeting", kick, None, &tenant())
         .await
         .unwrap_err();
-    assert!(matches!(error, LarkError::Http(_)));
+    assert!(matches!(error, LarkError::Transport(_)));
     assert!(!format!("{error} {error:?}").contains("private-"));
     let outcome = meeting
         .set_host_with_result("private-meeting", change, None, &user())

@@ -111,17 +111,12 @@ impl TableResource<'_> {
         .send_response::<CopyTableRespData, CopyTableResp>()
         .await?;
 
-        let invalid = |reason| {
-            response
-                .api_resp
-                .invalid_sensitive_response("Base table copy", reason)
-        };
         let data = response
             .data
             .as_mut()
-            .ok_or_else(|| invalid("missing data"))?;
+            .ok_or_else(|| response.api_resp.missing_field("data"))?;
         if data.table.id.is_none() {
-            return Err(invalid("missing destination table ID"));
+            return Err(response.api_resp.missing_field("data.table.id"));
         }
         data.task_id = data
             .task_id
@@ -134,14 +129,18 @@ impl TableResource<'_> {
             .as_ref()
             .is_some_and(|id| id.len() > MAX_TASK_ID_BYTES)
         {
-            return Err(invalid("oversized task ID"));
+            return Err(response
+                .api_resp
+                .invalid_field("data.task_id", crate::ResponseFieldFailure::Invalid));
         }
         if data.state != TableCopyState::Success {
             if body.range == TableCopyRange::Schema {
-                return Err(invalid("incomplete schema copy"));
+                return Err(response
+                    .api_resp
+                    .invalid_field("data.state", crate::ResponseFieldFailure::Conflict));
             }
             if data.task_id.is_none() {
-                return Err(invalid("missing task ID for pending copy"));
+                return Err(response.api_resp.missing_field("data.task_id"));
             }
         }
         Ok(response)
@@ -157,7 +156,10 @@ impl TableResource<'_> {
     ) -> Result<GetTableCopyStatusResp, LarkError> {
         required("task_id", task_id)?;
         if task_id.len() > MAX_TASK_ID_BYTES {
-            return Err(LarkError::IllegalParam("task_id exceeds 1024 bytes".into()));
+            return Err(LarkError::out_of_range(
+                "task_id",
+                "task_id exceeds 1024 bytes",
+            ));
         }
         let option = with_app_id(self.config, option)?;
         let mut response = schema_request(
@@ -176,10 +178,7 @@ impl TableResource<'_> {
             .as_mut()
             .filter(|d| !d.table_id.trim().is_empty())
         else {
-            return Err(response.api_resp.invalid_sensitive_response(
-                "Base table copy status",
-                "missing destination table ID",
-            ));
+            return Err(response.api_resp.missing_field("data.table_id"));
         };
         data.table_id = data.table_id.trim().to_owned();
         Ok(response)

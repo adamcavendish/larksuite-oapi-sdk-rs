@@ -41,8 +41,9 @@ pub struct UserMailboxTemplateAttachmentResource<'a> {
 
 fn validate_attachment_ids(ids: &[&str]) -> Result<(), LarkError> {
     if ids.is_empty() || ids.iter().any(|id| id.trim().is_empty()) {
-        return Err(LarkError::IllegalParam(
-            "attachment_ids must contain one or more nonblank IDs".into(),
+        return Err(LarkError::invalid(
+            "attachment_ids",
+            "attachment_ids must contain one or more nonblank IDs",
         ));
     }
     Ok(())
@@ -150,7 +151,7 @@ async fn download_attachment(
     max_bytes: usize,
 ) -> Result<Vec<u8>, LarkError> {
     // Validate the original authority as well: URL parsing can repair a missing host.
-    let invalid = || LarkError::IllegalParam("expected a signed HTTPS attachment URL".into());
+    let invalid = || LarkError::invalid("url", "expected a signed HTTPS attachment URL");
     let parsed = url::Url::parse(url).map_err(|_| invalid())?;
     let uri = url.parse::<http::Uri>().map_err(|_| invalid())?;
     if uri.scheme() != Some(&http::uri::Scheme::HTTPS)

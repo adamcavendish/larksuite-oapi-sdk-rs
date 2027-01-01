@@ -92,14 +92,15 @@ impl<'a> ShortcutWrite<'a> {
         for id in chat_ids {
             let id = id.trim();
             if !id.starts_with("oc_") || id.len() == 3 {
-                return Err(LarkError::IllegalParam("expected an oc_ chat ID".into()));
+                return Err(LarkError::invalid("chat_id", "expected an oc_ chat ID"));
             }
             if shortcuts.iter().any(|entry| entry.feed_card_id == id) {
                 continue;
             }
             if shortcuts.len() == 10 {
-                return Err(LarkError::IllegalParam(
-                    "at most 10 distinct chat IDs are allowed".into(),
+                return Err(LarkError::out_of_range(
+                    "chat_ids",
+                    "at most 10 distinct chat IDs are allowed",
                 ));
             }
             shortcuts.push(ChatShortcut {
@@ -108,8 +109,9 @@ impl<'a> ShortcutWrite<'a> {
             });
         }
         if shortcuts.is_empty() {
-            return Err(LarkError::IllegalParam(
-                "at least one chat ID is required".into(),
+            return Err(LarkError::missing(
+                "chat_ids",
+                "at least one chat ID is required",
             ));
         }
         Ok(Self {

@@ -233,15 +233,25 @@ async fn distinguishes_empty_results_from_invalid_payloads() {
             .unwrap()
             .is_empty()
     );
-    for expected in [
-        "missing data.items",
-        "missing data.items",
-        "invalid collaborator identity",
-        "invalid collaborator identity",
-        "invalid collaborator identity",
-    ] {
+    for missing in [true, true, false, false, false] {
         let error = spark.collaborator.list(&query, &option).await.unwrap_err();
-        assert!(error.to_string().contains(expected), "{error}");
+        if missing {
+            assert!(matches!(
+                error,
+                LarkError::MissingResponseField {
+                    field: "data.items",
+                    ..
+                }
+            ));
+        } else {
+            assert!(matches!(
+                error,
+                LarkError::InvalidResponseField {
+                    field: "data.member",
+                    ..
+                }
+            ));
+        }
     }
     let policy = spark
         .collaborator
@@ -250,13 +260,29 @@ async fn distinguishes_empty_results_from_invalid_payloads() {
         .unwrap();
     assert_eq!(policy.external_invite.as_deref(), Some("disabled"));
     assert_eq!(policy.comment_by, None);
-    for expected in ["missing data.settings", "invalid collaborator policy"] {
+    for missing in [true, false] {
         let error = spark
             .collaborator
             .get_settings("app_x", &option)
             .await
             .unwrap_err();
-        assert!(error.to_string().contains(expected), "{error}");
+        if missing {
+            assert!(matches!(
+                error,
+                LarkError::MissingResponseField {
+                    field: "data.settings",
+                    ..
+                }
+            ));
+        } else {
+            assert!(matches!(
+                error,
+                LarkError::InvalidResponseField {
+                    field: "data.settings",
+                    ..
+                }
+            ));
+        }
         assert!(!format!("{error:?} {error}").contains(META_TOKEN));
     }
     check_logs(addr, 9);
@@ -310,8 +336,8 @@ async fn errors_retain_diagnostics_without_exposing_bodies() {
     }
     assert!(matches!(&errors[0], LarkError::Api(error) if error.code == 3340005));
     assert!(matches!(&errors[1], LarkError::Api(error) if error.code == 99991671));
-    assert!(matches!(&errors[3], LarkError::RateLimited(message) if message.contains("42901")));
-    assert!(matches!(&errors[4], LarkError::ServerTimeout(message) if message.contains("50401")));
+    assert!(errors[3].status() == Some(429) && errors[3].api_code() == Some(42901));
+    assert!(errors[4].status() == Some(504) && errors[4].api_code() == Some(50401));
     for (error, (status, id)) in errors.iter().zip([
         ("403", "rejected-id"),
         ("401", "expired-id"),
@@ -520,12 +546,8 @@ async fn write_errors_keep_diagnostics_without_replays_or_response_bodies() {
             .unwrap_err();
         match index {
             0 => assert!(matches!(&error, LarkError::Api(error) if error.code == 99991671)),
-            2 => assert!(
-                matches!(&error, LarkError::RateLimited(message) if message.contains("42901"))
-            ),
-            3 => assert!(
-                matches!(&error, LarkError::ServerTimeout(message) if message.contains("50401"))
-            ),
+            2 => assert!(error.status() == Some(429) && error.api_code() == Some(42901)),
+            3 => assert!(error.status() == Some(504) && error.api_code() == Some(50401)),
             _ => {}
         }
         let display = error.to_string();
@@ -659,7 +681,13 @@ async fn write_timeout_sends_only_one_request() {
         )
         .await
         .unwrap_err();
-    assert!(matches!(error, LarkError::ClientTimeout(_)), "{error}");
+    assert!(
+        matches!(
+            error,
+            LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Timeout { .. })
+        ),
+        "{error}"
+    );
     server.await.unwrap();
 }
 
@@ -686,7 +714,9 @@ async fn raw_collaborator_requests_omit_both_bodies_and_keep_gateway_diagnostics
     let error = client.raw_request(&req, &user_option()).await.unwrap_err();
     assert!(!format!("{error:?} {error}").contains(META_TOKEN));
     assert!(
-        matches!(error, LarkError::ServerTimeout(msg) if msg.contains("gateway-id") && msg.contains("50401"))
+        error.status() == Some(504)
+            && error.log_id() == Some("gateway-id")
+            && error.api_code() == Some(50401)
     );
     check_logs(addr, 1);
     let logs = logs().0.lock().unwrap();

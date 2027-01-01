@@ -63,8 +63,7 @@ struct TestClock(Option<i64>);
 
 impl DPoPClock for TestClock {
     fn now_unix_seconds(&self) -> Result<i64, DPoPError> {
-        self.0
-            .ok_or_else(|| DPoPError::Clock("clock-secret".into()))
+        self.0.ok_or(DPoPError::Clock)
     }
 }
 
@@ -121,7 +120,7 @@ async fn invalid_gateway_settings_stop_before_token_lookup_in_both_modes() {
         ] {
             let result = start_without_ready_or_retry(configured).await;
             assert!(
-                matches!(result, Err(LarkError::IllegalParam(message)) if !message.contains("secret"))
+                matches!(result, Err(LarkError::IllegalParam(message)) if !format!("{message:?} {message}").contains("secret"))
             );
         }
     }
@@ -180,11 +179,13 @@ async fn forbidden_gateway_keeps_the_wire_url_private_and_stops_reconnecting() {
     assert_eq!(reported, format!("{error} {error:?}"));
     assert!(!reported.contains("private-"));
     assert!(errors.try_recv().is_err());
-    let LarkError::Api(api) = error else {
-        panic!("expected a gateway code")
-    };
-    assert_eq!(api.code, 403);
-    assert_eq!(api.error.unwrap().log_id.as_deref(), Some("gateway-id"));
+    assert_eq!(error.status(), Some(403));
+    assert_eq!(error.api_code(), None);
+    assert_eq!(error.log_id(), Some("gateway-id"));
+    assert!(matches!(
+        error.event(),
+        Some(larksuite_oapi_sdk_rs::EventError::Handshake { code: None, .. })
+    ));
     gateway_server.abort();
     server.abort();
 }
@@ -221,11 +222,23 @@ async fn handshake_headers_override_http_status_and_only_connection_limits_stop_
                 ))
             })
             .on_error(move |err| {
-                let LarkError::Api(api) = err else {
+                let Some(larksuite_oapi_sdk_rs::EventError::Handshake {
+                    code: gateway,
+                    auth_code,
+                    ..
+                }) = err.event()
+                else {
                     panic!("expected handshake status")
                 };
+                assert_eq!(err.status(), Some(status));
+                assert_eq!(err.api_code(), None);
+                assert_eq!(
+                    *gateway,
+                    code.parse::<i64>().ok().filter(|&value| value != 0)
+                );
+                assert_eq!(*auth_code, auth.parse::<i64>().ok());
                 assert!(!format!("{err:?}").contains("private-"));
-                tx.send(api.code).unwrap();
+                tx.send(gateway.unwrap_or(i64::from(status))).unwrap();
             });
         let control = ws.control();
         let ws = ws.on_reconnecting(move || control.close());
@@ -258,7 +271,9 @@ async fn rejected_candidate_stream_never_becomes_ready() {
         });
     let control = ws.control();
     let result = start_without_ready_or_retry(ws).await;
-    assert!(matches!(result, Err(LarkError::Api(api)) if api.code == 403));
+    assert!(
+        matches!(result, Err(error) if error.status() == Some(403) && error.api_code().is_none())
+    );
     assert!(control.connection_id().is_none());
     drop(peer.await.unwrap());
     server.abort();
@@ -282,7 +297,14 @@ async fn custom_connector_failure_hides_dial_details_and_keeps_one_attempt_seman
             )))
         })
         .on_error(move |error| {
-            assert!(matches!(error, LarkError::DialFailed(_)));
+            assert!(matches!(
+                error.event(),
+                Some(larksuite_oapi_sdk_rs::EventError::WebSocket {
+                    operation: larksuite_oapi_sdk_rs::WebSocketOperation::Connect,
+                    reason: larksuite_oapi_sdk_rs::WebSocketFailure::Io,
+                    ..
+                })
+            ));
             tx.send(format!("{error} {error:?}")).unwrap();
         })
         .start()
@@ -492,14 +514,14 @@ impl ClientAssertionProvider for Assertion {
                 value: String::new(),
                 target_info: None,
             }),
-            Self::Unavailable => Err(CodeError {
-                code: 19001,
-                msg: "private-provider".into(),
-                error: Some(CodeErrorInfo {
+            Self::Unavailable => Err({
+                let mut error = CodeError::new(19001, "private-provider");
+                error.error = Some(CodeErrorInfo {
                     log_id: Some("provider-id".into()),
                     message: Some("private-details".into()),
                     ..Default::default()
-                }),
+                });
+                error
             }
             .into()),
             Self::Proxy(addr) => {
@@ -530,11 +552,17 @@ async fn missing_credentials_and_empty_assertions_stop_before_bootstrap() {
         .client_assertion_provider(Arc::new(Assertion::Empty))
         .build()
         .unwrap();
-    for client in [missing, empty] {
-        let ws = client.ws_client(EventDispatcher::new("", ""));
-        let result = start_without_ready_or_retry(ws).await;
-        assert!(matches!(result, Err(LarkError::ClientAssertion(_))));
-    }
+    let missing = start_without_ready_or_retry(missing.ws_client(EventDispatcher::new("", "")))
+        .await
+        .unwrap_err();
+    assert!(matches!(missing, LarkError::IllegalParam(field) if field.field == "app_secret"));
+    let empty = start_without_ready_or_retry(empty.ws_client(EventDispatcher::new("", "")))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        empty.token_error(),
+        Some(&larksuite_oapi_sdk_rs::TokenError::EmptyAssertion)
+    );
     assert!(requests.lock().unwrap().is_empty());
     server.abort();
 }
@@ -649,7 +677,7 @@ async fn app_secret_bootstrap_accepts_only_http_200_and_retries_temporary_failur
         let ws = client(addr)
             .ws_client(EventDispatcher::new("", ""))
             .websocket_connector(|_| async { panic!("invalid bootstrap reached the gateway") })
-            .on_error(move |error| tx.send(format!("{error} {error:?}")).unwrap());
+            .on_error(move |error| tx.send(error.clone()).unwrap());
         let control = ws.control();
         let ws = ws.on_reconnecting(move || control.close());
         timeout(Duration::from_secs(3), ws.start())
@@ -657,8 +685,9 @@ async fn app_secret_bootstrap_accepts_only_http_200_and_retries_temporary_failur
             .unwrap()
             .unwrap();
         let error = errors.try_recv().unwrap();
-        assert!(error.contains(&format!("HTTP {status}")) && error.contains("transient-id"));
-        assert!(!error.contains("private-"));
+        assert_eq!(error.status(), Some(status));
+        assert_eq!(error.log_id(), Some("transient-id"));
+        assert!(!format!("{error} {error:?}").contains("private-"));
     }
     assert_eq!(requests.lock().unwrap().len(), cases.len());
     server.abort();
@@ -693,7 +722,7 @@ async fn tenant_token_bootstrap_rejects_invalid_configuration_before_io() {
             .tenant_access_token_provider(provider.clone());
         let result = start_without_ready_or_retry(ws).await;
         assert!(
-            matches!(result, Err(LarkError::IllegalParam(message)) if message.contains("AppID"))
+            matches!(result, Err(LarkError::IllegalParam(message)) if message.field == "app_id")
         );
     }
     let assertion_client = LarkClient::builder("app-id", "")
@@ -706,9 +735,7 @@ async fn tenant_token_bootstrap_rejects_invalid_configuration_before_io() {
         .tenant_access_token_provider(provider.clone())
         .start()
         .await;
-    assert!(
-        matches!(result, Err(LarkError::IllegalParam(message)) if message.contains("ClientAssertion"))
-    );
+    assert!(matches!(result, Err(LarkError::IllegalParam(message)) if message.field == "provider"));
     let result = client(addr)
         .ws_client(EventDispatcher::new("", ""))
         .tenant_access_token_provider(provider)
@@ -716,7 +743,7 @@ async fn tenant_token_bootstrap_rejects_invalid_configuration_before_io() {
         .start()
         .await;
     assert!(
-        matches!(result, Err(LarkError::IllegalParam(message)) if message.contains("channel tag"))
+        matches!(result, Err(LarkError::IllegalParam(message)) if message.field == "channel_tag")
     );
     assert!(requests.lock().unwrap().is_empty());
     server.abort();
@@ -786,7 +813,7 @@ async fn invalid_binding_and_clock_stop_without_leaking_or_falling_back() {
         if token.contains(' ') {
             assert!(matches!(err, LarkError::Token(_)));
         } else {
-            assert!(matches!(err, LarkError::DPoPProof(DPoPError::Clock(_))));
+            assert!(matches!(err, LarkError::DPoPProof(DPoPError::Clock)));
         }
         assert!(!format!("{err:?} {err}").contains("secret"));
     }
@@ -794,7 +821,9 @@ async fn invalid_binding_and_clock_stop_without_leaking_or_falling_back() {
     client
         .ws_client(EventDispatcher::new("", ""))
         .tenant_dpop_binding_provider(Arc::new(Provider(|| {
-            ready(Err(LarkError::DPoPBinding("provider-secret".into())))
+            ready(Err(LarkError::from(std::io::Error::other(
+                "provider-secret",
+            ))))
         })))
         .auto_reconnect(false)
         .on_error(move |err| {
@@ -820,10 +849,7 @@ async fn malformed_proof_target_stops_before_sending_credentials() {
             ))
         })));
     let err = start_without_ready_or_retry(ws).await.unwrap_err();
-    assert!(matches!(
-        err,
-        LarkError::DPoPProof(DPoPError::InvalidUrl(_))
-    ));
+    assert!(matches!(err, LarkError::DPoPProof(DPoPError::InvalidUrl)));
     assert!(!format!("{err:?} {err}").contains("secret"));
     assert!(requests.lock().unwrap().is_empty());
     server.abort();
@@ -949,7 +975,7 @@ async fn invalid_gateway_does_not_replace_the_reconnect_policy() {
             .ws_client(EventDispatcher::new("", ""))
             .tenant_access_token_provider(Arc::new(Provider(|| ready(Ok("token".into())))))
             .websocket_connector(|_| async { panic!("invalid gateway must not be dialed") })
-            .on_error(move |error| error_tx.send(error.to_string()).unwrap());
+            .on_error(move |error| error_tx.send(error.clone()).unwrap());
         let control = ws.control();
         // Only the retry callback can end this run successfully.
         let ws = ws.on_reconnecting(move || control.close());
@@ -958,8 +984,9 @@ async fn invalid_gateway_does_not_replace_the_reconnect_policy() {
             .unwrap()
             .unwrap();
         let error = errors.try_recv().unwrap();
-        assert!(error.contains("HTTP 200") && error.contains("bad-gateway"));
-        assert!(!error.contains("secret"));
+        assert_eq!(error.status(), Some(200));
+        assert_eq!(error.log_id(), Some("bad-gateway"));
+        assert!(!format!("{error:?} {error}").contains("secret"));
         server.abort();
     }
 }
@@ -971,15 +998,15 @@ async fn provider_api_errors_keep_only_the_code_and_diagnostic_id() {
     client(addr)
         .ws_client(EventDispatcher::new("", ""))
         .tenant_access_token_provider(Arc::new(Provider(|| {
-            ready(Err(CodeError {
-                code: 123,
-                msg: "provider-secret".into(),
-                error: Some(CodeErrorInfo {
+            ready(Err({
+                let mut error = CodeError::new(123, "provider-secret");
+                error.error = Some(CodeErrorInfo {
                     log_id: Some("provider-request".into()),
                     message: Some("rendered-secret".into()),
                     troubleshooter: Some("url-secret".into()),
                     ..Default::default()
-                }),
+                });
+                error
             }
             .into()))
         })))
@@ -1022,7 +1049,7 @@ async fn invalid_tenant_tokens_and_provider_errors_are_redacted_without_fallback
                 ready(
                     token
                         .map(str::to_owned)
-                        .map_err(|err| LarkError::Token(err.into())),
+                        .map_err(|err| LarkError::from(std::io::Error::other(err))),
                 )
             })))
             .on_error(move |error| captured.lock().unwrap().push(error.to_string()))
@@ -1032,7 +1059,7 @@ async fn invalid_tenant_tokens_and_provider_errors_are_redacted_without_fallback
             .unwrap();
         let errors = errors.lock().unwrap();
         assert_eq!(errors.len(), 1);
-        assert!(errors[0].contains("tenant access token"));
+        assert!(errors[0].contains("access token"));
         assert!(!errors[0].contains("secret"));
     }
     assert!(requests.lock().unwrap().is_empty());
@@ -1047,7 +1074,9 @@ async fn invalid_tenant_token_stops_before_bootstrap_without_reconnecting() {
             .ws_client(EventDispatcher::new("", ""))
             .tenant_access_token_provider(Arc::new(Provider(move || ready(Ok(token.into())))));
         let result = start_without_ready_or_retry(ws).await;
-        assert!(matches!(result, Err(LarkError::Token(message)) if !message.contains("secret")));
+        assert!(
+            matches!(result, Err(LarkError::Token(message)) if !format!("{message:?} {message}").contains("secret"))
+        );
     }
     assert!(requests.lock().unwrap().is_empty());
     server.abort();
@@ -1100,11 +1129,7 @@ async fn transient_bootstrap_and_provider_failures_keep_the_reconnect_policy() {
             .ws_client(EventDispatcher::new("", ""))
             .tenant_access_token_provider(Arc::new(Provider(move || {
                 ready(if attempt == count {
-                    Err(CodeError {
-                        code: 19001,
-                        ..Default::default()
-                    }
-                    .into())
+                    Err(CodeError::new(19001, "").into())
                 } else {
                     Ok("token".into())
                 })
@@ -1140,7 +1165,7 @@ async fn tenant_token_bootstrap_keeps_safe_http_and_platform_diagnostics() {
             .tenant_access_token_provider(Arc::new(Provider(|| {
                 ready(Ok("reflected-secret".into()))
             })))
-            .on_error(move |error| captured.lock().unwrap().push(error.to_string()))
+            .on_error(move |error| captured.lock().unwrap().push(error.clone()))
             .auto_reconnect(false)
             .start()
             .await
@@ -1148,13 +1173,16 @@ async fn tenant_token_bootstrap_keeps_safe_http_and_platform_diagnostics() {
     }
     let errors = errors.lock().unwrap();
     assert_eq!(errors.len(), 2);
-    assert!(errors[0].contains("HTTP 404") && errors[0].contains("missing-route"));
-    assert!(errors[1].contains("HTTP 401") && errors[1].contains("code: 123"));
-    assert!(errors[1].contains("rejected-token"));
+    assert_eq!(errors[0].status(), Some(404));
+    assert_eq!(errors[0].log_id(), Some("missing-route"));
+    assert_eq!(errors[0].api_code(), None);
+    assert_eq!(errors[1].status(), Some(401));
+    assert_eq!(errors[1].api_code(), Some(123));
+    assert_eq!(errors[1].log_id(), Some("rejected-token"));
     assert!(
         errors
             .iter()
-            .all(|error| !error.contains("reflected-secret"))
+            .all(|error| !format!("{error:?} {error}").contains("reflected-secret"))
     );
     let requests = requests.lock().unwrap();
     assert_eq!(requests.len(), 2);

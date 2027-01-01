@@ -65,10 +65,10 @@ pub struct MoveToDriveResult {
 
 impl_resp!(GetMoveToDriveTaskResp, MoveToDriveTaskData);
 
-fn validate_token(name: &str, token: &str) -> Result<(), LarkError> {
+fn validate_token(name: &'static str, token: &str) -> Result<(), LarkError> {
     validate_path_id(name, token)?;
     if token.chars().any(is_unsafe_token_char) {
-        return Err(LarkError::IllegalParam(format!("expected a bare {name}")));
+        return Err(LarkError::invalid(name, format!("expected a bare {name}")));
     }
     Ok(())
 }
@@ -113,14 +113,14 @@ impl NodeResource<'_> {
         .without_replay()
         .send_response::<MoveToDriveData, MoveToDriveResp>()
         .await?;
-        if response
+        let data = response
             .data
             .as_ref()
-            .is_none_or(|data| validate_path_id("task_id", &data.task_id).is_err())
-        {
+            .ok_or_else(|| response.api_resp.missing_field("data"))?;
+        if validate_path_id("task_id", &data.task_id).is_err() {
             return Err(response
                 .api_resp
-                .invalid_sensitive_response("Wiki move to Drive", "missing or invalid task ID"));
+                .invalid_field("data.task_id", crate::ResponseFieldFailure::Invalid));
         }
         Ok(response)
     }

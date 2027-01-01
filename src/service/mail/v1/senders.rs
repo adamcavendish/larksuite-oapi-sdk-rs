@@ -96,8 +96,9 @@ fn validate_senders<'a>(
     mut senders: impl ExactSizeIterator<Item = &'a str>,
 ) -> Result<(), LarkError> {
     if !(1..=100).contains(&senders.len()) || senders.any(|sender| sender.trim().is_empty()) {
-        return Err(LarkError::IllegalParam(
-            "expected 1 to 100 nonblank senders".into(),
+        return Err(LarkError::out_of_range(
+            "senders",
+            "expected 1 to 100 nonblank senders",
         ));
     }
     Ok(())
@@ -207,8 +208,9 @@ impl<'a> UserMailboxSenderResource<'a> {
             .is_some_and(|size| !(1..=100).contains(&size))
             || page.page_token.is_some_and(str::is_empty)
         {
-            return Err(LarkError::IllegalParam(
-                "invalid sender page size or token".into(),
+            return Err(LarkError::invalid(
+                "pagination",
+                "invalid sender page size or token",
             ));
         }
         match self.list {

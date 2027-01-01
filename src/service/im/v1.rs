@@ -927,13 +927,17 @@ impl ReadStatusMessageReqBody {
             .collect();
 
         if message_ids.is_empty() || message_ids.len() > MAX_READ_STATUS_MESSAGE_IDS {
-            return Err(LarkError::IllegalParam(format!(
-                "message_ids must contain between 1 and {MAX_READ_STATUS_MESSAGE_IDS} items"
-            )));
+            return Err(LarkError::out_of_range(
+                "message_ids",
+                format!(
+                    "message_ids must contain between 1 and {MAX_READ_STATUS_MESSAGE_IDS} items"
+                ),
+            ));
         }
         if message_ids.iter().any(String::is_empty) {
-            return Err(LarkError::IllegalParam(
-                "message_ids must not contain empty values".to_owned(),
+            return Err(LarkError::missing(
+                "message_ids",
+                "message_ids must not contain empty values",
             ));
         }
 

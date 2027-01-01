@@ -118,15 +118,14 @@ impl<'a> SearchMinutesQuery<'a> {
 
     fn validate(&self) -> Result<(), LarkError> {
         if self.query.is_none() && self.filter.is_none() {
-            return Err(LarkError::IllegalParam(
-                "expected a Minutes keyword or filter".into(),
+            return Err(LarkError::missing(
+                "keyword",
+                "expected a Minutes keyword or filter",
             ));
         }
         validate_keyword(self.query)?;
         if self.sorter.trim().is_empty() || self.user_id_type.is_some_and(|s| s.trim().is_empty()) {
-            return Err(LarkError::IllegalParam(
-                "blank sorter or user_id_type".into(),
-            ));
+            return Err(LarkError::missing("sorter", "blank sorter or user_id_type"));
         }
         validate_page(self.page)?;
         let filter = self.filter.unwrap_or_default();

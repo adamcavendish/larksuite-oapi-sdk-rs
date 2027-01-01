@@ -99,8 +99,9 @@ impl<'a> SearchMeetingsQuery<'a> {
 
     fn validate(&self) -> Result<(), LarkError> {
         if self.query.is_none() && self.meeting_filter.is_none() {
-            return Err(LarkError::IllegalParam(
-                "expected a meeting keyword or filter".into(),
+            return Err(LarkError::missing(
+                "keyword",
+                "expected a meeting keyword or filter",
             ));
         }
         validate_keyword(self.query)?;
@@ -113,8 +114,9 @@ impl<'a> SearchMeetingsQuery<'a> {
             validate_open_ids(ids)?;
         }
         if filter.participant_ids.is_some_and(|ids| ids.len() > 128) {
-            return Err(LarkError::IllegalParam(
-                "expected at most 128 participants".into(),
+            return Err(LarkError::out_of_range(
+                "participants",
+                "expected at most 128 participants",
             ));
         }
         if let Some(ids) = filter.open_room_ids
@@ -124,7 +126,10 @@ impl<'a> SearchMeetingsQuery<'a> {
                     .iter()
                     .any(|id| id.is_empty() || id.contains(char::is_whitespace)))
         {
-            return Err(LarkError::IllegalParam("expected 1–128 room IDs".into()));
+            return Err(LarkError::out_of_range(
+                "room_ids",
+                "expected 1–128 room IDs",
+            ));
         }
         if let Some(range) = filter.start_time {
             range.validate("meeting start time")?;

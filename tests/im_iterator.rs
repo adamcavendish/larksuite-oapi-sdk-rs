@@ -181,7 +181,7 @@ async fn im_message_iterator_rejects_a_stalled_cursor_once_without_emitting_the_
     let first = Box::pin(iter.next(&option)).await.unwrap().unwrap();
     assert_eq!(first.message_id.as_deref(), Some("m1"));
     let error = Box::pin(iter.next(&option)).await.unwrap_err();
-    assert!(matches!(error, LarkError::Http(aioduct::Error::Other(_))));
+    assert!(matches!(error, LarkError::RepeatedPageToken));
     assert!(!error.to_string().contains("private-cursor"));
     assert!(Box::pin(iter.next(&option)).await.unwrap().is_none());
     let requests = requests.lock().unwrap();

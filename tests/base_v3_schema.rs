@@ -517,7 +517,7 @@ async fn diagnostics_protect_schema_reads_without_changing_adjacent_apis() {
         .list("private-doc", page, &opt)
         .await
         .unwrap_err();
-    assert!(matches!(err, LarkError::Http(_)));
+    assert!(matches!(err, LarkError::Transport(_)));
     assert!(!format!("{err:?}").contains("private-"));
     // A resource can itself be named "open-apis". It must not restart the route.
     let req = ApiReq::new(

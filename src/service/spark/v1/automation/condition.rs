@@ -80,12 +80,13 @@ impl<'a> AutomationCondition<'a> {
     pub fn cron(expression: &'a str, timezone: &'a str) -> Result<Self, LarkError> {
         let mut fields = expression.split_whitespace();
         if !fields.next().is_some_and(valid_minutes) || fields.count() != 4 {
-            return Err(LarkError::IllegalParam(
-                "expected five cron fields with a minimum interval of 30 minutes".into(),
+            return Err(LarkError::invalid(
+                "cron",
+                "expected five cron fields with a minimum interval of 30 minutes",
             ));
         }
         if timezone.trim().is_empty() {
-            return Err(LarkError::IllegalParam("cron timezone is required".into()));
+            return Err(LarkError::missing("timezone", "cron timezone is required"));
         }
         Ok(Self(Condition::Cron {
             cron: expression.trim(),
@@ -100,8 +101,9 @@ impl<'a> AutomationCondition<'a> {
         fields: &'a [&'a str],
     ) -> Result<Self, LarkError> {
         if table.trim().is_empty() || fields.iter().any(|field| field.trim().is_empty()) {
-            return Err(LarkError::IllegalParam(
-                "a table and nonblank field names are required".into(),
+            return Err(LarkError::missing(
+                "table",
+                "a table and nonblank field names are required",
             ));
         }
         Ok(Self(Condition::RecordChange {
@@ -117,8 +119,9 @@ impl<'a> AutomationCondition<'a> {
         for entry in allowed_ips {
             let entry = entry.trim();
             if !valid_network(entry) {
-                return Err(LarkError::IllegalParam(
-                    "expected an IP address or CIDR block".into(),
+                return Err(LarkError::invalid(
+                    "ip",
+                    "expected an IP address or CIDR block",
                 ));
             }
             white_ip_list.push(entry);
@@ -138,14 +141,16 @@ impl<'a> AutomationCondition<'a> {
             .map(|s| s.trim().to_ascii_uppercase())
             .collect();
         if status.is_empty() || !status.iter().all(|s| event_type.accepts(s)) {
-            return Err(LarkError::IllegalParam(
-                "expected valid statuses for the approval event".into(),
+            return Err(LarkError::invalid(
+                "statuses",
+                "expected valid statuses for the approval event",
             ));
         }
         let approval_code = approval_code.map(str::trim);
         if approval_code == Some("") {
-            return Err(LarkError::IllegalParam(
-                "approval code must not be blank".into(),
+            return Err(LarkError::missing(
+                "approval_code",
+                "approval code must not be blank",
             ));
         }
         Ok(Self(Condition::Approval {

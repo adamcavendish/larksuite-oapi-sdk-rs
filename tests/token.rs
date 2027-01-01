@@ -98,14 +98,19 @@ async fn client_assertion_rejects_policy_denial_even_with_token() {
         .get_tenant_access_token(client.config(), None, None)
         .await
         .unwrap_err();
-    assert!(matches!(err, LarkError::OAuthTokenRejected {
-        code: 21001,
-        ref message,
-        challenge_url: Some(ref challenge_url),
-        hint: Some(ref hint),
-    } if message == "issuance denied"
-        && challenge_url == "https://open.feishu.cn/challenge"
-        && hint == "review policy"));
+    assert_eq!(err.api_code(), Some(21001));
+    assert_eq!(err.status(), Some(200));
+    assert_eq!(
+        err.oauth_rejection(),
+        Some(larksuite_oapi_sdk_rs::OAuthRejection::Unspecified)
+    );
+    for private in [
+        "issuance denied",
+        "https://open.feishu.cn/challenge",
+        "review policy",
+    ] {
+        assert!(!format!("{err:?} {err}").contains(private));
+    }
     let result = tm
         .get_client_assertion_tenant_token(client.config(), None)
         .await
@@ -153,8 +158,8 @@ async fn client_assertion_preserves_non_200_policy_denial() {
     assert!(matches!(
         err,
         LarkError::OAuthTokenRejected {
-            code: 21000,
-            challenge_url: Some(_),
+            code: Some(21000),
+            status: Some(403),
             ..
         }
     ));
@@ -253,7 +258,9 @@ async fn client_assertion_rejects_invalid_proxy_audience_before_sending() {
         .get_client_assertion_tenant_token(client.config(), None)
         .await
         .unwrap_err();
-    assert!(matches!(err, LarkError::ClientAssertion(_)));
+    assert!(
+        matches!(err, LarkError::IllegalParam(parameter) if parameter.field == "target_service")
+    );
     assert!(requests.lock().unwrap().is_empty());
 }
 
@@ -271,7 +278,7 @@ async fn marketplace_client_assertion_requires_tenant_key() {
         .get_tenant_access_token(client.config(), None, None)
         .await
         .unwrap_err();
-    assert!(matches!(err, LarkError::IllegalParam(message) if message == "tenant key is empty"));
+    assert!(matches!(err, LarkError::IllegalParam(message) if message.field == "tenant_key"));
     assert!(requests.lock().unwrap().is_empty());
 }
 
@@ -371,13 +378,13 @@ async fn marketplace_client_assertion_preserves_http_oauth_error_details() {
         .get_tenant_access_token(client.config(), Some("tenant-a"), None)
         .await
         .unwrap_err();
-    assert!(matches!(
-        err,
-        LarkError::OAuthTokenRejected { code: 0, message, .. }
-            if message.contains("HTTP 400")
-                && message.contains("invalid_client")
-                && message.contains("assertion rejected")
-    ));
+    assert_eq!(err.api_code(), None);
+    assert_eq!(err.status(), Some(400));
+    assert_eq!(
+        err.oauth_rejection(),
+        Some(larksuite_oapi_sdk_rs::OAuthRejection::InvalidClient)
+    );
+    assert!(!format!("{err:?} {err}").contains("assertion rejected"));
 }
 
 #[tokio::test]
@@ -396,8 +403,10 @@ async fn marketplace_client_assertion_rejects_invalid_response_metadata() {
         .unwrap_err();
     assert!(matches!(
         err,
-        LarkError::ClientAssertion(message)
-            if message.contains("token_type must be Bearer")
+        LarkError::InvalidResponseField {
+            field: "token_type",
+            ..
+        }
     ));
 }
 
@@ -434,7 +443,10 @@ async fn token_marketplace_requires_app_ticket() {
         .await
         .unwrap_err();
     assert!(
-        matches!(err, LarkError::Token(_)),
+        matches!(
+            err,
+            LarkError::Token(larksuite_oapi_sdk_rs::TokenError::MissingAppTicket)
+        ),
         "expected Token error, got {err:?}"
     );
 }
@@ -455,7 +467,10 @@ async fn token_marketplace_tenant_requires_app_ticket() {
         .await
         .unwrap_err();
     assert!(
-        matches!(err, LarkError::Token(_)),
+        matches!(
+            err,
+            LarkError::Token(larksuite_oapi_sdk_rs::TokenError::MissingAppTicket)
+        ),
         "expected Token error, got {err:?}"
     );
 }
@@ -631,10 +646,8 @@ async fn token_request_non_200_returns_error() {
         .get_app_access_token(client.config(), None)
         .await
         .unwrap_err();
-    assert!(
-        matches!(err, LarkError::Token(_)),
-        "expected Token error, got {err:?}"
-    );
+    assert_eq!(err.status(), Some(500));
+    assert_eq!(err.api_code(), None);
 }
 
 #[tokio::test]
@@ -853,7 +866,14 @@ async fn rotating_the_key_during_issuance_never_relabels_or_caches_the_old_token
     });
     let manager = TokenManager::new(client.config().token_cache().clone());
     let issue = || manager.get_client_assertion_tenant_token(client.config(), None);
-    assert!(matches!(issue().await, Err(LarkError::DPoPBinding(_))));
+    assert!(matches!(
+        issue().await,
+        Err(LarkError::DPoPGrant {
+            reason: larksuite_oapi_sdk_rs::DPoPError::KeyChanged,
+            status: Some(200),
+            ..
+        })
+    ));
     let replacement = store.load_or_generate("default").unwrap();
     assert_ne!(first.thumbprint(), replacement.thumbprint());
     for _ in 0..2 {
@@ -909,7 +929,15 @@ async fn client_assertion_binding_requires_a_proof_on_the_successful_attempt() {
                 (expected == "bound").then(|| key.thumbprint())
             );
         } else {
-            assert!(matches!(result, Err(LarkError::DPoPBinding(_))));
+            assert!(matches!(
+                result,
+                Err(LarkError::DPoPGrant {
+                    reason: larksuite_oapi_sdk_rs::DPoPError::ExpectedBoundToken
+                        | larksuite_oapi_sdk_rs::DPoPError::MissingProofKey,
+                    status: Some(200),
+                    ..
+                })
+            ));
         }
         let requests = requests.lock().unwrap();
         assert_eq!(requests.len(), count);

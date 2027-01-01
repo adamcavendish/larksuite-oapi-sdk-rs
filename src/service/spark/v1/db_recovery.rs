@@ -7,7 +7,7 @@ use serde::{Deserialize, Deserializer};
 use time::format_description::well_known::Rfc3339;
 use time::{OffsetDateTime, UtcOffset};
 
-use super::sensitive_response::{decode_response, invalid_response};
+use super::sensitive_response::decode_response;
 use super::{AppResource, SparkEnvironment};
 use crate::constants::AccessTokenType;
 use crate::error::LarkError;
@@ -48,9 +48,9 @@ impl<'a> DbRecoveryRequest<'a> {
             .and_then(|t| t.checked_to_offset(UtcOffset::UTC))
             .and_then(|t| t.format(&Rfc3339).ok())
             .ok_or_else(|| {
-                LarkError::IllegalParam(
-                    "recovery target must be a whole-second RFC 3339 timestamp with a time zone"
-                        .into(),
+                LarkError::invalid(
+                    "target",
+                    "recovery target must be a whole-second RFC 3339 timestamp with a time zone",
                 )
             })?;
         Ok(Self {
@@ -158,8 +158,7 @@ async fn send<T: DeserializeOwned>(
     resource: SensitiveResource,
 ) -> Result<T, LarkError> {
     let response = request.send_raw().await?;
-    decode_response(resource, &response)?
-        .ok_or_else(|| invalid_response(resource, &response, "missing database result"))
+    decode_response(resource, &response)?.ok_or_else(|| response.missing_field("data"))
 }
 
 impl AppResource<'_> {
@@ -240,8 +239,9 @@ impl AppResource<'_> {
         validate_user_json(self.config, option)?;
         validate_path_id("app_id", app_id)?;
         if preview_request_id.trim().is_empty() {
-            return Err(LarkError::IllegalParam(
-                "a preview request ID is required".into(),
+            return Err(LarkError::missing(
+                "request_id",
+                "a preview request ID is required",
             ));
         }
         let request = RestRequest::new(

@@ -5,11 +5,11 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use crate::error::LarkError;
+use crate::error::{EventError, JsonError, LarkError};
 
 use super::callback::CallbackAction;
 use super::{
-    DispatchPipeline, EventReq, EventResp, PipelineResult, SignAlgorithm,
+    DispatchPipeline, EventReq, EventResp, PipelineOutcome, SignAlgorithm,
     WebhookCredentialsProvider, recover_webhook,
 };
 
@@ -124,13 +124,13 @@ impl CardActionHandler {
             event_encrypt_key.into(),
             handler,
             |body| {
-                EventResp::json_bytes(
+                Ok(EventResp::json_bytes(
                     200,
                     match body {
                         Some(text) => text.into_bytes(),
                         None => br#"{"msg":"success"}"#.to_vec(),
                     },
-                )
+                ))
             },
         )
     }
@@ -153,11 +153,11 @@ impl CardActionHandler {
             |result| match result {
                 CardHandlerResult::Json(value) => EventResp::success(value),
                 CardHandlerResult::Custom(custom) => {
-                    let mut response = EventResp::success(custom.body);
+                    let mut response = EventResp::success(custom.body)?;
                     if custom.status_code != 0 {
                         response.status_code = custom.status_code;
                     }
-                    response
+                    Ok(response)
                 }
             },
         )
@@ -167,7 +167,7 @@ impl CardActionHandler {
         verification_token: String,
         event_encrypt_key: String,
         handler: F,
-        respond: fn(T) -> EventResp,
+        respond: fn(T) -> Result<EventResp, LarkError>,
     ) -> Self
     where
         F: Fn(CardAction) -> Fut + Send + Sync + 'static,
@@ -182,7 +182,7 @@ impl CardActionHandler {
             ),
             handler: Arc::new(move |action| {
                 let future = handler(action);
-                Box::pin(async move { future.await.map(respond) })
+                Box::pin(async move { respond(future.await.map_err(super::handler_error)?) })
             }),
         }
     }
@@ -220,15 +220,15 @@ impl CardActionHandler {
 
     async fn do_handle(&self, req: EventReq) -> Result<EventResp, LarkError> {
         let (body_str, req) = match self.pipeline.process(req)? {
-            PipelineResult::Challenge(resp) => return Ok(resp),
-            PipelineResult::Event { body_str, req } => (body_str, req),
+            PipelineOutcome::Challenge(resp) => return Ok(resp),
+            PipelineOutcome::Event { body_str, req } => (body_str, req),
         };
 
         let parsed: crate::JsonValue = serde_json::from_str(&body_str)
-            .map_err(|e| LarkError::Event(format!("failed to parse card body: {e}")))?;
+            .map_err(|e| EventError::Body(JsonError::decode(e).redacted()))?;
 
         let mut action: CardAction = serde_json::from_value(parsed.into())
-            .map_err(|e| LarkError::Event(format!("failed to parse card action: {e}")))?;
+            .map_err(|e| EventError::Callback(JsonError::decode(e).redacted()))?;
         action.req = Some(req);
 
         (self.handler)(action).await

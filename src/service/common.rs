@@ -26,8 +26,9 @@ pub(crate) fn validate_authorization(
             .as_ref()
             .is_some_and(|h| h.contains_key(http::header::AUTHORIZATION))
     {
-        return Err(LarkError::IllegalParam(
-            "Authorization cannot override the selected access token".into(),
+        return Err(LarkError::conflict(
+            "Authorization",
+            "Authorization cannot override the selected access token",
         ));
     }
     Ok(())
@@ -40,8 +41,9 @@ pub(crate) fn validate_json_options(
 ) -> Result<(), LarkError> {
     validate_authorization(config, option)?;
     if option.file_download {
-        return Err(LarkError::IllegalParam(
-            "JSON responses do not support file_download".into(),
+        return Err(LarkError::unsupported(
+            "file_download",
+            "JSON responses do not support file_download",
         ));
     }
     Ok(())
@@ -53,8 +55,9 @@ pub(crate) fn validate_user_json(config: &Config, option: &RequestOption) -> Res
         .as_deref()
         .is_none_or(|token| token.trim().is_empty())
     {
-        return Err(LarkError::IllegalParam(
-            "a user access token is required".into(),
+        return Err(LarkError::missing(
+            "user_access_token",
+            "a user access token is required",
         ));
     }
     validate_json_options(config, option)
@@ -81,8 +84,9 @@ fn validate_tenant_token(config: &Config, option: &RequestOption) -> Result<(), 
             token.trim().is_empty()
         })
     {
-        return Err(LarkError::IllegalParam(
-            "a tenant access token is required".into(),
+        return Err(LarkError::missing(
+            "tenant_access_token",
+            "a tenant access token is required",
         ));
     }
     Ok(())
@@ -110,16 +114,17 @@ fn validate_user_or_tenant_token(config: &Config, option: &RequestOption) -> Res
             t.trim().is_empty()
         })
     {
-        return Err(LarkError::IllegalParam(
-            "a user or tenant access token is required".into(),
+        return Err(LarkError::missing(
+            "access_token",
+            "a user or tenant access token is required",
         ));
     }
     Ok(())
 }
 
-pub(crate) fn validate_path_id(name: &str, value: &str) -> Result<(), LarkError> {
+pub(crate) fn validate_path_id(name: &'static str, value: &str) -> Result<(), LarkError> {
     if matches!(value.trim(), "" | "." | "..") {
-        return Err(LarkError::IllegalParam(format!("invalid {name}")));
+        return Err(LarkError::invalid_parameter(name));
     }
     Ok(())
 }
@@ -313,6 +318,16 @@ impl<'a> RestRequest<'a> {
     where
         T: for<'de> serde::Deserialize<'de> + Send + 'a,
     {
+        self.send_envelope(transport::EnvelopeMode::Required)
+    }
+
+    fn send_envelope<T>(
+        self,
+        mode: transport::EnvelopeMode,
+    ) -> BoxFuture<'a, Result<(ApiResp, RawResponse<T>), LarkError>>
+    where
+        T: for<'de> serde::Deserialize<'de> + Send + 'a,
+    {
         Box::pin(async move {
             let mut option;
             let request_option = if self.file_upload {
@@ -322,8 +337,14 @@ impl<'a> RestRequest<'a> {
             } else {
                 self.option
             };
-            transport::request_typed::<T>(self.config, &self.api_req, request_option, self.policy)
-                .await
+            transport::request_typed::<T>(
+                self.config,
+                &self.api_req,
+                request_option,
+                self.policy,
+                mode,
+            )
+            .await
         })
     }
 
@@ -353,7 +374,18 @@ impl<'a> RestRequest<'a> {
     }
 
     pub(crate) async fn send_empty(self) -> Result<EmptyResp, LarkError> {
-        self.send_response::<crate::JsonValue, EmptyResp>().await
+        let (response, raw) = self
+            .send_envelope::<IgnoredAny>(transport::EnvelopeMode::AllowEmpty)
+            .await?;
+        Ok(EmptyResp::from_raw_response(response, raw))
+    }
+
+    pub(crate) async fn send_empty_v2(self) -> Result<EmptyRespV2, LarkError> {
+        let (response, raw) = self
+            .send_envelope::<IgnoredAny>(transport::EnvelopeMode::AllowEmpty)
+            .await?;
+        let (response, code_error, data) = parse_v2(response, raw);
+        Ok(EmptyRespV2::from_v2_response(response, code_error, data))
     }
 
     pub(crate) async fn send_raw(self) -> Result<ApiResp, LarkError> {
@@ -394,14 +426,13 @@ impl<'a> RestRequest<'a> {
             .and_then(|value| value.split(';').next())
             .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("application/json"));
         if (response.status_code != 200 || json)
-            && let Err(error @ LarkError::Api(_)) = response.decode_json::<IgnoredAny>()
+            && let Err(error @ LarkError::Api(_)) =
+                response.decode_json_for::<IgnoredAny>(Some(resource))
         {
-            return Err(resource.redact_error(response, error));
+            return Err(error);
         }
         if response.status_code != 200 {
-            return Err(
-                response.invalid_sensitive_response(resource.name(), "unexpected HTTP status")
-            );
+            return Err(response.status_error());
         }
         Ok(download)
     }
@@ -563,12 +594,7 @@ impl<T> PageIteratorState<T> {
             && page_token.as_deref() == self.page_token_for_request()
         {
             self.exhausted = true;
-            return Err(LarkError::Http(aioduct::Error::Other(Box::new(
-                std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    "pagination cursor did not advance",
-                ),
-            ))));
+            return Err(LarkError::RepeatedPageToken);
         }
 
         let prev_page_token = self.next_page_token.take();
@@ -736,6 +762,11 @@ pub struct JsonResp {
 }
 
 impl JsonResp {
+    /// Require a non-null payload, preserving empty objects, lists and strings.
+    pub fn into_data(self) -> Result<crate::JsonValue, LarkError> {
+        self.data.ok_or_else(|| self.api_resp.missing_field("data"))
+    }
+
     pub fn success(&self) -> bool {
         self.code_error.as_ref().is_none_or(|e| e.code == 0)
     }
@@ -903,10 +934,7 @@ mod tests {
                 })
                 .await;
             if has_more {
-                assert!(matches!(
-                    item,
-                    Err(LarkError::Http(aioduct::Error::Other(_)))
-                ));
+                assert!(matches!(item, Err(LarkError::RepeatedPageToken)));
             } else {
                 assert_eq!(item.unwrap(), Some(1));
             }
@@ -928,11 +956,11 @@ mod tests {
         let error = state
             .next_page(|page_token| async move {
                 assert_eq!(page_token.as_deref(), Some("seed-token"));
-                Err(LarkError::IllegalParam("request failed".to_string()))
+                Err(LarkError::invalid("request", "request failed"))
             })
             .await
             .unwrap_err();
-        assert!(matches!(error, LarkError::IllegalParam(message) if message == "request failed"));
+        assert!(matches!(error, LarkError::IllegalParam(message) if message.field == "request"));
 
         let item = state
             .next_page(|page_token| async move {

@@ -526,11 +526,16 @@ async fn initiate_preserves_uuid_conflict_and_never_replays_a_submission() {
     ));
     assert!(matches!(
         instances.initiate(&body.clone().uuid("A"), &user()).await,
-        Err(LarkError::ServerTimeout(_))
+        Err(LarkError::Transport(
+            larksuite_oapi_sdk_rs::TransportError::Status { status: 504, .. }
+        ))
     ));
-    assert!(
-        matches!(instances.initiate(&body, &user()).await, Err(LarkError::Http(aioduct::Error::Status(code))) if code == 307)
-    );
+    assert!(matches!(
+        instances.initiate(&body, &user()).await,
+        Err(LarkError::Transport(
+            larksuite_oapi_sdk_rs::TransportError::Status { status: 307, .. }
+        ))
+    ));
     assert!(
         matches!(instances.initiate(&body.uuid("a"), &user()).await, Err(LarkError::Api(err)) if err.code == 60012)
     );

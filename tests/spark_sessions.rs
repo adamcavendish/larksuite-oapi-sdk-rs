@@ -142,7 +142,12 @@ async fn session_mutations_do_not_replay_ambiguous_gateway_failures() {
         handle.abort();
         assert_eq!(request_count, 1, "{operation} must not replay a POST");
         assert!(
-            matches!(result, Err(LarkError::ServerTimeout(_))),
+            matches!(
+                result,
+                Err(LarkError::Transport(
+                    larksuite_oapi_sdk_rs::TransportError::Status { status: 504, .. }
+                ))
+            ),
             "{operation}: {result:?}"
         );
     }
@@ -164,7 +169,12 @@ async fn session_create_does_not_follow_a_write_redirect() {
         ..Default::default()
     };
     let result = client.spark().session.create("app", &user).await;
-    assert!(matches!(result, Err(LarkError::Http(aioduct::Error::Status(code))) if code == 307));
+    assert!(matches!(
+        result,
+        Err(LarkError::Transport(
+            larksuite_oapi_sdk_rs::TransportError::Status { status: 307, .. }
+        ))
+    ));
     assert_eq!(requests.lock().unwrap().len(), 1);
     handle.abort();
 }

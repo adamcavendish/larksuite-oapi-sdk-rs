@@ -13,8 +13,8 @@ use serde::{Deserialize, Serialize};
 use tokio::time::{Instant, sleep, timeout_at};
 
 use crate::constants::ERR_CODE_DEVICE_AUTHORIZATION_PENDING;
-use crate::dpop::DPoPKey;
-use crate::error::LarkError;
+use crate::dpop::{DPoPClock, DPoPError, DPoPKey, SystemDPoPClock};
+use crate::error::{LarkError, TransportError};
 
 const SDK_NAME: &str = "rust-sdk";
 const DEFAULT_FEISHU_DOMAIN: &str = "https://accounts.feishu.cn";
@@ -138,33 +138,24 @@ pub struct Options {
     pub on_status_change: Option<OnStatusChange>,
 }
 
-#[derive(Debug, Clone)]
-pub struct RegisterAppError {
-    pub code: String,
-    pub description: String,
-}
-
-impl std::fmt::Display for RegisterAppError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "register app error: {}: {}", self.code, self.description)
-    }
-}
-
-impl std::error::Error for RegisterAppError {}
-
 /// Reason for [LarkError::RegistrationFailed]. No server text or credentials are retained.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum RegistrationFailure {
     /// The user or platform explicitly denied authorization.
+    #[error("registration denied")]
     Denied,
     /// The server expired the device grant or the local polling deadline elapsed.
+    #[error("registration expired")]
     Expired,
     /// The HTTP, platform or OAuth response did not authorize this operation.
+    #[error("registration rejected")]
     Rejected,
     /// The server returned malformed or unusable registration data.
+    #[error("invalid registration response")]
     InvalidResponse,
     /// The credentials identify a different platform from the issuing endpoint.
+    #[error("registration brand mismatch")]
     BrandMismatch,
 }
 
@@ -321,12 +312,13 @@ fn build_endpoint_url(domain: &str) -> String {
     format!("{}{ENDPOINT}", domain.trim_end_matches('/'))
 }
 
-fn validate_addons_list(values: &[String], path: &str) -> Result<usize, LarkError> {
+fn validate_addons_list(values: &[String], path: &'static str) -> Result<usize, LarkError> {
     for (idx, value) in values.iter().enumerate() {
         if value.is_empty() {
-            return Err(LarkError::Registration(format!(
-                "registration: {path}[{idx}] must be a non-empty string"
-            )));
+            return Err(LarkError::missing(
+                path,
+                format!("registration: {path}[{idx}] must be a non-empty string"),
+            ));
         }
     }
     Ok(values.len())
@@ -340,37 +332,36 @@ fn encode_addons(addons: &AppAddons) -> Result<String, LarkError> {
     count += validate_addons_list(&addons.events.items.user, "Addons.Events.Items.User")?;
     count += validate_addons_list(&addons.callbacks.items, "Addons.Callbacks.Items")?;
     if count == 0 && addons.preset != Some(false) {
-        return Err(LarkError::Registration(
-            "registration: Addons must contain at least one scope, event or callback".into(),
+        return Err(LarkError::missing(
+            "addons",
+            "registration: Addons must contain at least one scope, event or callback",
         ));
     }
 
-    let body = serde_json::to_vec(addons).map_err(|e| {
-        LarkError::Registration(format!("registration: marshal Addons failed: {e}"))
-    })?;
+    let body = serde_json::to_vec(addons).map_err(LarkError::json_encode)?;
     let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-    encoder
-        .write_all(&body)
-        .map_err(|e| LarkError::Registration(format!("registration: gzip Addons failed: {e}")))?;
-    let compressed = encoder
-        .finish()
-        .map_err(|e| LarkError::Registration(format!("registration: gzip Addons failed: {e}")))?;
+    encoder.write_all(&body)?;
+    let compressed = encoder.finish()?;
     Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(compressed))
 }
 
 fn app_preset_pairs(preset: &AppPreset) -> Result<Vec<(String, String)>, LarkError> {
     if preset.avatar.len() > 6 {
-        return Err(LarkError::Registration(format!(
-            "registration: AppPreset.Avatar supports at most 6 URLs, got {}",
-            preset.avatar.len()
-        )));
+        return Err(LarkError::out_of_range(
+            "avatar",
+            format!(
+                "registration: AppPreset.Avatar supports at most 6 URLs, got {}",
+                preset.avatar.len()
+            ),
+        ));
     }
     let mut pairs = Vec::new();
     for (idx, avatar) in preset.avatar.iter().enumerate() {
         if avatar.is_empty() {
-            return Err(LarkError::Registration(format!(
-                "registration: AppPreset.Avatar[{idx}] must be a non-empty string"
-            )));
+            return Err(LarkError::missing(
+                "avatar",
+                format!("registration: AppPreset.Avatar[{idx}] must be a non-empty string"),
+            ));
         }
         pairs.push(("avatar".to_string(), avatar.clone()));
     }
@@ -385,7 +376,7 @@ fn app_preset_pairs(preset: &AppPreset) -> Result<Vec<(String, String)>, LarkErr
 
 fn build_qr_code_url(raw_url: &str, opts: &Options) -> Result<String, LarkError> {
     let mut parsed = url::Url::parse(raw_url)
-        .map_err(|e| LarkError::Registration(format!("invalid QR URL: {e}")))?;
+        .map_err(|_| LarkError::invalid_parameter("verification_uri_complete"))?;
     {
         let preserved: Vec<(String, String)> = parsed.query_pairs().into_owned().collect();
         let mut q = parsed.query_pairs_mut();
@@ -415,8 +406,9 @@ fn build_qr_code_url(raw_url: &str, opts: &Options) -> Result<String, LarkError>
         }
         if !opts.app_id.is_empty() {
             if opts.app_id.trim().is_empty() {
-                return Err(LarkError::Registration(
-                    "registration: Options.AppID must be a non-empty string".into(),
+                return Err(LarkError::missing(
+                    "app_id",
+                    "registration: Options.AppID must be a non-empty string",
                 ));
             }
             q.append_pair("clientID", &opts.app_id);
@@ -438,58 +430,35 @@ async fn do_registration_request_with_dpop(
         .finish();
     let mut request = client
         .request(http::Method::POST, &url)
-        .map_err(|e| LarkError::Registration(format!("invalid registration url: {e}")))?
+        .map_err(|_| LarkError::invalid_parameter("registration_url"))?
         .header(
             http::header::CONTENT_TYPE,
             http::HeaderValue::from_static("application/x-www-form-urlencoded"),
         )
         .body(body.into_bytes());
     if let Some(key) = dpop {
-        let proof = key
-            .proof("POST", &url, chrono_like_now())
-            .map_err(|e| LarkError::Registration(format!("DPoP proof failed: {e}")))?;
+        let proof = key.proof("POST", &url, SystemDPoPClock.now_unix_seconds()?)?;
         request = request.header(
             http::header::HeaderName::from_static("dpop"),
-            http::HeaderValue::from_str(&proof)
-                .map_err(|e| LarkError::Registration(format!("invalid DPoP proof header: {e}")))?,
+            http::HeaderValue::from_str(&proof).map_err(|_| DPoPError::InvalidProofHeader)?,
         );
     }
-    let resp = request.send().await.map_err(|e| {
-        LarkError::Registration(format!(
-            "registration request failed at {}: {}",
-            crate::url_resolver::diagnostic_url(&url),
-            e.into_error()
-        ))
-    })?;
-    if resolver.is_some() && resp.status().is_redirection() {
-        return Err(LarkError::Registration(
-            "registration redirect refused".into(),
-        ));
-    }
+    let resp = request.send().await?;
     let status = resp.status();
+    if resolver.is_some() && status.is_redirection() {
+        return Err(TransportError::status(status.as_u16(), resp.headers()).into());
+    }
     let log_id = crate::resp::diagnostic_header_id(resp.headers()).map(str::to_owned);
     let body = resp
         .bytes()
         .await
-        .map_err(|_| LarkError::RegistrationFailed {
-            reason: RegistrationFailure::InvalidResponse,
-            status: Some(status.as_u16()),
-            code: None,
-            log_id: log_id.clone(),
-        })?;
+        .map_err(|error| TransportError::body(error, status.as_u16(), log_id.as_deref()))?;
     Ok(RegistrationReply {
         status,
         code: None,
         log_id,
         body,
     })
-}
-
-fn chrono_like_now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or_default()
 }
 
 /// Begin app registration and poll for a client ID and secret.

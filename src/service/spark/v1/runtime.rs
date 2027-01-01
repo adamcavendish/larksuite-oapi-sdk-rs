@@ -199,7 +199,7 @@ enum LogData {
 fn decode_logs(response: &ApiResp) -> Result<(CodeError, Option<SparkLogPage>), LarkError> {
     if response.raw_body.trim_ascii_start().starts_with(b"[") {
         response.check_status()?;
-        let items = serde_json::from_slice(&response.raw_body)?;
+        let items = response.decode_private()?;
         return Ok((
             CodeError::default(),
             Some(SparkLogPage {
@@ -209,12 +209,12 @@ fn decode_logs(response: &ApiResp) -> Result<(CodeError, Option<SparkLogPage>), 
             }),
         ));
     }
-    let raw = response.decode_json::<LogData>()?;
+    let raw = response.decode_json_for::<LogData>(Some(SensitiveResource::SparkLogs))?;
     let page = match raw.data {
         None => None,
         Some(LogData::Page(page)) => Some(page),
         Some(LogData::Items(items)) => {
-            let mut page: SparkLogPage = serde_json::from_slice(&response.raw_body)?;
+            let mut page: SparkLogPage = response.decode_private()?;
             page.items = items;
             Some(page)
         }
@@ -299,7 +299,7 @@ impl AppResource<'_> {
         let app_id = required_segment("app_id", app_id)?;
         let trace_id = trace_id.trim();
         if trace_id.is_empty() {
-            return Err(LarkError::IllegalParam("trace_id must not be empty".into()));
+            return Err(LarkError::missing("trace_id", "trace_id must not be empty"));
         }
         let (api_resp, raw) = RestRequest::new(
             self.config,

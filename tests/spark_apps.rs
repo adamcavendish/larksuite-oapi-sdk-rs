@@ -85,7 +85,10 @@ async fn delete_does_not_replay_an_ambiguous_timeout() {
         .delete("app_selected", &user_option())
         .await
         .unwrap_err();
-    assert!(matches!(error, LarkError::ServerTimeout(_)));
+    assert!(matches!(
+        error,
+        LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status { status: 504, .. })
+    ));
     let requests = requests.lock().unwrap();
     assert_eq!(requests.len(), 1);
     assert!(requests[0].starts_with("DELETE /open-apis/spark/v1/apps/app_selected HTTP/1.1"));
@@ -524,7 +527,7 @@ mod env_var {
         assert_eq!(e.error.unwrap().log_id.as_deref(), Some("safe-id"));
         for _ in 0..2 {
             let err = vars.list(&query, &user_option()).await.unwrap_err();
-            assert!(matches!(err, LarkError::Http(_)));
+            assert!(matches!(err, LarkError::Transport(_)));
             assert!(!format!("{err:?} {err}").contains(SECRET));
             assert!(!format!("{err:?} {err}").contains("private-"));
         }
@@ -729,12 +732,12 @@ mod env_var {
                 assert!(!text.contains(SECRET) && !text.contains("private-"));
                 match index {
                     0 => assert!(
-                        matches!(err, LarkError::ServerTimeout(msg) if msg.contains("timeout-id") && msg.contains("50401"))
+                        err.status() == Some(504)
+                            && err.log_id() == Some("timeout-id")
+                            && err.api_code() == Some(50401)
                     ),
-                    1 => assert!(
-                        matches!(err, LarkError::RateLimited(msg) if msg.contains("limit-id"))
-                    ),
-                    2 | 5 => assert!(matches!(err, LarkError::Http(_))),
+                    1 => assert!(err.status() == Some(429) && err.log_id() == Some("limit-id")),
+                    2 | 5 => assert!(matches!(err, LarkError::Transport(_))),
                     3 | 4 => {
                         let LarkError::Api(error) = err else {
                             panic!("expected platform error")
@@ -1692,11 +1695,27 @@ mod roles {
             {
                 assert!(!format!("{error} {error:?}").contains("hidden-"));
                 match status {
-                    307 => assert!(
-                        matches!(error, LarkError::Http(aioduct::Error::Status(code)) if code == 307)
-                    ),
-                    504 => assert!(matches!(error, LarkError::ServerTimeout(_))),
-                    429 => assert!(matches!(error, LarkError::RateLimited(_))),
+                    307 => assert!(matches!(
+                        error,
+                        LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status {
+                            status: 307,
+                            ..
+                        })
+                    )),
+                    504 => assert!(matches!(
+                        error,
+                        LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status {
+                            status: 504,
+                            ..
+                        })
+                    )),
+                    429 => assert!(matches!(
+                        error,
+                        LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status {
+                            status: 429,
+                            ..
+                        })
+                    )),
                     _ => {
                         let LarkError::Api(err) = error else {
                             panic!("expected platform error")

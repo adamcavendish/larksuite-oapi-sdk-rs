@@ -110,8 +110,9 @@ impl StreamOptions {
         if config.default_headers().contains_key("last-event-id")
             || headers.contains_key("last-event-id")
         {
-            return Err(LarkError::IllegalParam(
-                "set Last-Event-ID only through StreamOptions".into(),
+            return Err(LarkError::conflict(
+                "Last-Event-ID",
+                "set Last-Event-ID only through StreamOptions",
             ));
         }
         headers.insert(ACCEPT, HeaderValue::from_static("text/event-stream"));
@@ -120,7 +121,7 @@ impl StreamOptions {
             let mut value = HeaderValue::from_bytes(cursor.as_bytes())
                 .ok()
                 .filter(|_| cursor.len() <= 8192)
-                .ok_or_else(|| LarkError::IllegalParam("invalid Last-Event-ID".into()))?;
+                .ok_or_else(|| LarkError::invalid_parameter("Last-Event-ID"))?;
             value.set_sensitive(true);
             headers.insert("last-event-id", value);
         }
@@ -139,14 +140,15 @@ impl ReplyStream {
             || options.idle_timeout.is_zero()
             || options.total_timeout.is_zero()
         {
-            return Err(LarkError::IllegalParam(
-                "stream limits must be positive".into(),
+            return Err(LarkError::out_of_range(
+                "limits",
+                "stream limits must be positive",
             ));
         }
         let start = Instant::now();
         let deadline = start
             .checked_add(options.total_timeout)
-            .ok_or_else(|| LarkError::IllegalParam("invalid total timeout".into()))?;
+            .ok_or_else(|| LarkError::out_of_range("total_timeout", "invalid total timeout"))?;
         let open = async {
             let response = request.without_replay().send_event_stream().await?;
             check_response(response, resource).await
@@ -202,8 +204,10 @@ async fn check_response(
             }
             api.raw_body.extend_from_slice(&chunk);
         }
-        if let Err(error @ LarkError::Api(_)) = api.decode_json::<serde::de::IgnoredAny>() {
-            return Err(resource.redact_error(api, error));
+        if let Err(error @ LarkError::Api(_)) =
+            api.decode_json_for::<serde::de::IgnoredAny>(Some(resource))
+        {
+            return Err(error);
         }
     }
     let reason = if success {

@@ -144,17 +144,22 @@ impl<'a> SearchMessageQuery<'a> {
 
     fn validate(&self) -> Result<(), LarkError> {
         if self.query.chars().count() > 50 {
-            return Err(LarkError::IllegalParam(
-                "search keyword exceeds 50 characters".into(),
+            return Err(LarkError::out_of_range(
+                "keyword",
+                "search keyword exceeds 50 characters",
             ));
         }
         if self.page.page_token.is_some_and(str::is_empty) {
-            return Err(LarkError::IllegalParam(
-                "expected nonempty page_token".into(),
+            return Err(LarkError::missing(
+                "page_token",
+                "expected nonempty page_token",
             ));
         }
         if self.page.page_size.is_some_and(|size| size <= 0) {
-            return Err(LarkError::IllegalParam("page_size must be positive".into()));
+            return Err(LarkError::out_of_range(
+                "page_size",
+                "page_size must be positive",
+            ));
         }
         let filter = self.filter.unwrap_or_default();
         let range = filter.time_range.unwrap_or_default();
@@ -168,7 +173,7 @@ impl<'a> SearchMessageQuery<'a> {
         .flatten()
         .any(|s| s.trim().is_empty())
         {
-            return Err(LarkError::IllegalParam("blank search parameter".into()));
+            return Err(LarkError::missing("search", "blank search parameter"));
         }
         for values in [
             filter.from_ids,
@@ -182,8 +187,9 @@ impl<'a> SearchMessageQuery<'a> {
         .flatten()
         {
             if values.is_empty() || values.iter().any(|s| s.trim().is_empty()) {
-                return Err(LarkError::IllegalParam(
-                    "expected nonempty search filter values".into(),
+                return Err(LarkError::missing(
+                    "filter",
+                    "expected nonempty search filter values",
                 ));
             }
         }
@@ -193,14 +199,18 @@ impl<'a> SearchMessageQuery<'a> {
             .iter()
             .any(|id| !valid_id(id, "oc_"))
         {
-            return Err(LarkError::IllegalParam(
-                "expected a chat ID starting with oc_".into(),
+            return Err(LarkError::invalid(
+                "chat_id",
+                "expected a chat ID starting with oc_",
             ));
         }
         if let (Some(include), Some(exclude)) = (filter.from_types, filter.exclude_from_types)
             && include.iter().any(|ty| exclude.contains(ty))
         {
-            return Err(LarkError::IllegalParam("conflicting sender types".into()));
+            return Err(LarkError::conflict(
+                "sender_type",
+                "conflicting sender types",
+            ));
         }
         Ok(())
     }

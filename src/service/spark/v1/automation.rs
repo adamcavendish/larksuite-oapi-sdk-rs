@@ -2,7 +2,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use super::sensitive_response::{decode_response, invalid_response, required_segment};
+use super::sensitive_response::{decode_response, required_segment};
 use crate::config::Config;
 use crate::constants::AccessTokenType;
 use crate::error::LarkError;
@@ -171,8 +171,9 @@ impl AutomationResource<'_> {
             .page_size
             .is_some_and(|size| !(1..=100).contains(&size))
         {
-            return Err(LarkError::IllegalParam(
-                "page_size must be between 1 and 100".into(),
+            return Err(LarkError::out_of_range(
+                "page_size",
+                "page_size must be between 1 and 100",
             ));
         }
 
@@ -192,8 +193,8 @@ impl AutomationResource<'_> {
         .send_raw()
         .await?;
 
-        let data: ListData = decode_response(RESOURCE, &response)?
-            .ok_or_else(|| invalid_response(RESOURCE, &response, "missing data"))?;
+        let data: ListData =
+            decode_response(RESOURCE, &response)?.ok_or_else(|| response.missing_field("data"))?;
         let page_token = data
             .page_token
             .filter(|token| !token.is_empty())
@@ -227,7 +228,7 @@ impl AutomationResource<'_> {
 
         let data: Option<GetData> = decode_response(RESOURCE, &response)?;
         data.and_then(|data| data.trigger)
-            .ok_or_else(|| invalid_response(RESOURCE, &response, "missing data.trigger"))
+            .ok_or_else(|| response.missing_field("data.trigger"))
     }
 }
 

@@ -464,7 +464,7 @@ async fn runtime_diagnostics_hide_app_ids_filters_and_payloads_but_keep_error_id
             .await
             .unwrap_err(),
     ] {
-        assert!(matches!(error, LarkError::Http(_)));
+        assert!(matches!(error, LarkError::Transport(_)));
         assert!(!format!("{error:?}").contains("private-"));
     }
     assert_eq!(requests.lock().unwrap().len(), 8);
@@ -661,7 +661,7 @@ async fn stack_diagnostics_hide_source_locations_and_preserve_platform_codes() {
             .resolve_stack_trace(&request, &user())
             .await
             .unwrap_err();
-        assert!(matches!(err, LarkError::Http(_)));
+        assert!(matches!(err, LarkError::Transport(_)));
         assert!(!format!("{err:?}").contains("private-"));
     }
 
@@ -940,7 +940,7 @@ async fn metric_diagnostics_hide_filters_and_preserve_container_errors() {
     assert_eq!(error.error.unwrap().log_id.as_deref(), Some("metric-id"));
     for _ in 0..2 {
         let err = app.query_metrics(&query, &user()).await.unwrap_err();
-        assert!(matches!(err, LarkError::Http(_)));
+        assert!(matches!(err, LarkError::Transport(_)));
         assert!(!format!("{err:?}").contains("private-"));
     }
     let mut raw = ApiReq::new(
@@ -1178,7 +1178,7 @@ async fn analytics_redact_typed_and_raw_requests_and_keep_error_ids() {
     assert_eq!(error.error.unwrap().log_id.as_deref(), Some("analytics-id"));
     for _ in 0..2 {
         let err = app.query_analytics(&query, &user()).await.unwrap_err();
-        assert!(matches!(err, LarkError::Http(_)));
+        assert!(matches!(err, LarkError::Transport(_)));
         assert!(!format!("{err:?} {err}").contains("private-"));
     }
     let mut raw = ApiReq::new(
@@ -1451,12 +1451,22 @@ mod cache {
                 assert!(!format!("{error:?} {error}").contains("private-"));
                 match status {
                     504 => {
-                        assert!(matches!(error, LarkError::ServerTimeout(_)));
+                        assert!(matches!(
+                            error,
+                            LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status {
+                                status: 504,
+                                ..
+                            })
+                        ));
                         assert!(error.to_string().contains("safe-timeout"));
                     }
-                    307 => assert!(
-                        matches!(error,LarkError::Http(aioduct::Error::Status(code)) if code == 307)
-                    ),
+                    307 => assert!(matches!(
+                        error,
+                        LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status {
+                            status: 307,
+                            ..
+                        })
+                    )),
                     _ => {
                         let LarkError::Api(error) = error else {
                             panic!("expected token rejection")
@@ -1508,7 +1518,12 @@ mod cache {
         errors.push(cache.delete(&key, &user()).await.unwrap_err());
         errors.push(cache.clear("app_x", None, &user()).await.unwrap_err());
         for error in errors {
-            assert!(matches!(error, LarkError::Http(_)));
+            assert!(matches!(
+                error,
+                LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::InvalidResponse { .. })
+                    | LarkError::MissingResponseField { .. }
+                    | LarkError::InvalidResponseField { .. }
+            ));
             assert!(!format!("{error:?} {error}").contains("private-"));
         }
         assert_eq!(requests.lock().unwrap().len(), 6);

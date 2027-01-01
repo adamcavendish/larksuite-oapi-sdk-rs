@@ -68,7 +68,7 @@ async fn provider_failures_do_not_fall_back_or_invoke_handlers() {
                 if panics {
                     panic!("secret panic payload");
                 }
-                Err(WebhookCredentialsError)
+                Err(WebhookCredentialsError::default())
             }))
             .on_event("audit.test", move |_| {
                 count.fetch_add(1, Ordering::SeqCst);

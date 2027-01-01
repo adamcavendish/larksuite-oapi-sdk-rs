@@ -143,8 +143,9 @@ const EMPTY_PARAMS: [(&str, &str); 0] = [];
 // Existing Spark reads must not silently switch to a managed tenant identity.
 fn require_app_reader(option: &RequestOption) -> Result<(), LarkError> {
     if crate::transport::explicit_user_or_tenant_token(option).is_none_or(|t| t.trim().is_empty()) {
-        return Err(LarkError::IllegalParam(
-            "an explicit user or tenant access token is required".into(),
+        return Err(LarkError::missing(
+            "access_token",
+            "an explicit user or tenant access token is required",
         ));
     }
     Ok(())
@@ -156,8 +157,9 @@ pub(super) fn require_app_user(option: &RequestOption) -> Result<(), LarkError> 
         .as_deref()
         .is_none_or(|token| token.trim().is_empty())
     {
-        return Err(LarkError::IllegalParam(
-            "Spark apps require a user access token".into(),
+        return Err(LarkError::missing(
+            "user_access_token",
+            "Spark apps require a user access token",
         ));
     }
     Ok(())
@@ -190,20 +192,6 @@ impl<'a> GetDbQuotaQuery<'a> {
 pub enum ExportAppLocator<'a> {
     AppId(&'a str),
     MetaToken(&'a str),
-}
-
-/// Export failures retain HTTP metadata and a bounded response-body prefix.
-#[derive(Debug, thiserror::Error)]
-pub enum ExportAppError {
-    #[error(transparent)]
-    Request(#[from] LarkError),
-    #[error("Spark app export returned a non-archive response (HTTP {status})", status = .api_resp.status_code)]
-    InvalidResponse {
-        /// At most 4 KiB of the response body is retained in `raw_body`.
-        api_resp: Box<crate::resp::ApiResp>,
-        /// Platform error, when the bounded body is a complete error envelope.
-        code_error: Option<Box<crate::resp::CodeError>>,
-    },
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -1025,18 +1013,20 @@ impl<'a> AppResource<'a> {
     /// `application/x-zip-compressed`, `binary/octet-stream`, or
     /// `application/force-download` are accepted (case-insensitive, ignoring
     /// parameters). Other bodies, including those with no Content-Type, are read
-    /// up to 4 KiB and returned as [`ExportAppError::InvalidResponse`].
+    /// up to 4 KiB to extract a numeric rejection. Errors preserve the HTTP
+    /// status and diagnostic ID, never headers or the response body.
     /// This validates response metadata, not ZIP contents. No files are created.
     pub async fn export(
         &self,
         locator: ExportAppLocator<'_>,
         option: &RequestOption,
-    ) -> Result<DownloadStreamResp, ExportAppError> {
+    ) -> Result<DownloadStreamResp, LarkError> {
         let (ExportAppLocator::AppId(value) | ExportAppLocator::MetaToken(value)) = locator;
         if value.trim().is_empty() {
-            return Err(
-                LarkError::IllegalParam("app export locator must not be empty".into()).into(),
-            );
+            return Err(LarkError::missing(
+                "locator",
+                "app export locator must not be empty",
+            ));
         }
         require_app_reader(option)?;
         validate_authorization(self.config, option)?;
@@ -1077,14 +1067,16 @@ impl<'a> AppResource<'a> {
             };
             body.extend_from_slice(&chunk[..chunk.len().min(ERROR_LIMIT - body.len())]);
         }
-        let code_error = serde_json::from_slice::<crate::resp::CodeError>(&body)
-            .ok()
-            .filter(|error| !error.success())
-            .map(Box::new);
         response.api_resp.raw_body = body;
-        Err(ExportAppError::InvalidResponse {
-            api_resp: Box::new(response.api_resp),
-            code_error,
+        if let Some(error) = response
+            .api_resp
+            .private_rejection("Spark app export rejected")
+        {
+            return Err(error.into());
+        }
+        Err(LarkError::InvalidSparkArchive {
+            status: response.api_resp.status_code,
+            log_id: response.api_resp.diagnostic_id().map(str::to_owned),
         })
     }
 
@@ -1164,8 +1156,9 @@ impl<'a> AppResource<'a> {
         validate_json_options(self.config, option)?;
         let owner_id = query.owner_id.map(str::trim);
         if owner_id.is_some_and(|owner| !owner.starts_with("ou_")) {
-            return Err(LarkError::IllegalParam(
-                "owner_id must be an open ID starting with ou_".into(),
+            return Err(LarkError::invalid(
+                "owner_id",
+                "owner_id must be an open ID starting with ou_",
             ));
         }
         RestRequest::new(
@@ -1198,8 +1191,9 @@ impl<'a> AppResource<'a> {
         require_app_user(option)?;
         let app_id = app_id.trim();
         if !app_id.starts_with("app_") {
-            return Err(LarkError::IllegalParam(
-                "app_id must be a Spark app ID starting with app_".into(),
+            return Err(LarkError::invalid(
+                "app_id",
+                "app_id must be a Spark app ID starting with app_",
             ));
         }
         RestRequest::new(
@@ -1248,8 +1242,9 @@ impl<'a> AppResource<'a> {
             .as_deref()
             .is_none_or(|token| token.trim().is_empty())
         {
-            return Err(LarkError::IllegalParam(
-                "Spark database quota requires a user access token".into(),
+            return Err(LarkError::missing(
+                "user_access_token",
+                "Spark database quota requires a user access token",
             ));
         }
         RestRequest::new(
@@ -1323,8 +1318,9 @@ impl<'a> AppResource<'a> {
     ) -> Result<GetDbMigrationStatusResp, LarkError> {
         require_db_migration_user_access_token(option)?;
         if task_id.trim().is_empty() {
-            return Err(LarkError::IllegalParam(
-                "Spark database migration task ID must not be empty".into(),
+            return Err(LarkError::missing(
+                "task_id",
+                "Spark database migration task ID must not be empty",
             ));
         }
         RestRequest::new(
@@ -1607,8 +1603,9 @@ impl<'a> AppStorageResource<'a> {
         let key = query.file_key.filter(provided);
         let url = query.file_url.filter(provided);
         if key.is_none() && url.is_none() {
-            return Err(LarkError::IllegalParam(
-                "file_key or file_url is required".into(),
+            return Err(LarkError::missing(
+                "file_key",
+                "file_key or file_url is required",
             ));
         }
         RestRequest::new(
@@ -1705,8 +1702,9 @@ fn require_storage_user_access_token(option: &RequestOption) -> Result<(), LarkE
         .as_deref()
         .is_none_or(|token| token.trim().is_empty())
     {
-        return Err(LarkError::IllegalParam(
-            "Spark storage management requires a user access token".into(),
+        return Err(LarkError::missing(
+            "user_access_token",
+            "Spark storage management requires a user access token",
         ));
     }
     Ok(())
@@ -1718,8 +1716,9 @@ fn require_db_migration_user_access_token(option: &RequestOption) -> Result<(), 
         .as_deref()
         .is_none_or(|token| token.trim().is_empty())
     {
-        return Err(LarkError::IllegalParam(
-            "Spark database migration requires a user access token".into(),
+        return Err(LarkError::missing(
+            "user_access_token",
+            "Spark database migration requires a user access token",
         ));
     }
     Ok(())

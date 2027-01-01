@@ -39,16 +39,12 @@ impl DPoPKeyStore for DPoPFileKeyStore {
         let bytes = match fs::read(&path) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(DPoPError::KeyStore(error.to_string())),
+            Err(_) => return Err(DPoPError::KeyStore),
         };
-        let stored: StoredKey = serde_json::from_slice(&bytes)
-            .map_err(|error| DPoPError::KeyStore(error.to_string()))?;
-        let raw = hex::decode(stored.private_key)
-            .map_err(|error| DPoPError::KeyStore(error.to_string()))?;
-        let raw: [u8; 32] = raw
-            .try_into()
-            .map_err(|_| DPoPError::KeyStore("private key must be 32 bytes".into()))?;
-        let key = DPoPKey::from_private_key_bytes(raw)?;
+        let stored: StoredKey = serde_json::from_slice(&bytes).map_err(|_| DPoPError::KeyStore)?;
+        let raw = hex::decode(stored.private_key).map_err(|_| DPoPError::KeyStore)?;
+        let raw: [u8; 32] = raw.try_into().map_err(|_| DPoPError::InvalidKey)?;
+        let key = DPoPKey::from_private_key_bytes(raw).map_err(|_| DPoPError::InvalidKey)?;
         Ok(Some(
             stored.kid.map_or(key.clone(), |kid| key.with_kid(kid)),
         ))
@@ -61,17 +57,16 @@ impl DPoPKeyStore for DPoPFileKeyStore {
             private_key: hex::encode(key.private_key_bytes()),
             kid: key.kid().map(str::to_owned),
         };
-        let bytes = serde_json::to_vec_pretty(&stored)
-            .map_err(|error| DPoPError::KeyStore(error.to_string()))?;
-        fs::write(&temporary, bytes).map_err(|error| DPoPError::KeyStore(error.to_string()))?;
-        fs::rename(&temporary, &path).map_err(|error| DPoPError::KeyStore(error.to_string()))
+        let bytes = serde_json::to_vec_pretty(&stored).map_err(|_| DPoPError::KeyStore)?;
+        fs::write(&temporary, bytes).map_err(|_| DPoPError::KeyStore)?;
+        fs::rename(&temporary, &path).map_err(|_| DPoPError::KeyStore)
     }
 
     fn remove(&self, key_id: &str) -> Result<(), DPoPError> {
         match fs::remove_file(self.path(key_id)) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(DPoPError::KeyStore(error.to_string())),
+            Err(_) => Err(DPoPError::KeyStore),
         }
     }
 }

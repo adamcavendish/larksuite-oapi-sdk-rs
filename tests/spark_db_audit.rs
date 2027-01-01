@@ -274,7 +274,10 @@ async fn audit_set_does_not_retry_an_ambiguous_timeout() {
         )
         .await
         .unwrap_err();
-    assert!(matches!(error, LarkError::ServerTimeout(_)));
+    assert!(matches!(
+        error,
+        LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status { status: 504, .. })
+    ));
     assert_eq!(requests.lock().unwrap().len(), 1);
     handle.abort();
 }
@@ -301,7 +304,9 @@ async fn audit_set_rejects_redirects_without_resending_the_write() {
             .await
             .unwrap_err();
 
-        assert!(matches!(error, LarkError::Http(aioduct::Error::Status(code)) if code == status));
+        assert!(
+            matches!(error, LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status {status: code, ..}) if code == status)
+        );
         let requests = requests.lock().unwrap();
         assert_eq!(requests.len(), 1);
         assert_eq!(

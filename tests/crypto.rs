@@ -1,6 +1,7 @@
 use larksuite_oapi_sdk_rs::crypto::{
     event_decrypt, event_encrypt, verify_signature_sha1, verify_signature_sha256,
 };
+use larksuite_oapi_sdk_rs::{Base64Failure, LarkError};
 
 #[test]
 fn crate_root_crypto_reexports() {
@@ -173,10 +174,10 @@ fn event_decrypt_wrong_key() {
 
 #[test]
 fn event_decrypt_invalid_base64() {
-    let result = event_decrypt("key", "!!!not-base64!!!");
-    assert!(result.is_err());
-    let err = result.unwrap_err().to_string();
-    assert!(err.contains("base64"));
+    let error = event_decrypt("private-key", "!!!private-input").unwrap_err();
+    assert_eq!(error, LarkError::InvalidBase64(Base64Failure::InvalidByte));
+    assert!(error.to_string().contains("Base64"));
+    assert!(!format!("{error} {error:?}").contains("private-"));
 }
 
 #[test]

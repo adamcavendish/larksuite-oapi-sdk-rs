@@ -1671,8 +1671,9 @@ fn validate_event_read(
     validate_path_id("calendar_id", calendar_id)?;
     if let Some(id) = op_user_id {
         if id.trim().is_empty() || option.user_access_token.is_some() {
-            return Err(LarkError::IllegalParam(
-                "op_user_id requires a nonblank ID and tenant credentials".into(),
+            return Err(LarkError::conflict(
+                "op_user_id",
+                "op_user_id requires a nonblank ID and tenant credentials",
             ));
         }
         validate_tenant_json(config, option)?;
@@ -1714,8 +1715,9 @@ impl<'a> CalendarEventResource<'a> {
             .idempotency_key
             .is_some_and(|key| key.trim().is_empty())
         {
-            return Err(LarkError::IllegalParam(
-                "idempotency_key must not be blank".into(),
+            return Err(LarkError::missing(
+                "idempotency_key",
+                "idempotency_key must not be blank",
             ));
         }
         query
@@ -1767,8 +1769,9 @@ impl<'a> CalendarEventResource<'a> {
             .max_attendee_num
             .is_some_and(|n| !(0..=100).contains(&n))
         {
-            return Err(LarkError::IllegalParam(
-                "max_attendee_num must be between 0 and 100".into(),
+            return Err(LarkError::out_of_range(
+                "max_attendee_num",
+                "max_attendee_num must be between 0 and 100",
             ));
         }
         RestRequest::new(
@@ -1907,8 +1910,9 @@ impl<'a> CalendarEventResource<'a> {
         validate_path_id("calendar_id", query.calendar_id)?;
         validate_path_id("event_id", query.event_id)?;
         if query.delete_exception && query.need_notification != Some(false) {
-            return Err(LarkError::IllegalParam(
-                "exception cleanup requires notifications disabled".into(),
+            return Err(LarkError::conflict(
+                "notifications",
+                "exception cleanup requires notifications disabled",
             ));
         }
         RestRequest::new(
@@ -2361,8 +2365,9 @@ impl<'a> CalendarAttendeeResource<'a> {
         validate_event_read(self.config, option, query.calendar_id, query.op_user_id)?;
         validate_path_id("event_id", query.event_id)?;
         if query.page.page_size.is_some_and(|size| size > 100) {
-            return Err(LarkError::IllegalParam(
-                "attendee page_size must not exceed 100".into(),
+            return Err(LarkError::out_of_range(
+                "page_size",
+                "attendee page_size must not exceed 100",
             ));
         }
         RestRequest::new(

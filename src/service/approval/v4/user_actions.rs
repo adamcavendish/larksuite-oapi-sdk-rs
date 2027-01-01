@@ -716,8 +716,9 @@ impl<'a> V4<'a> {
 
 fn validate_page_size(page_size: Option<i64>) -> Result<(), LarkError> {
     if page_size.is_some_and(|size| !(1..=100).contains(&size)) {
-        return Err(LarkError::IllegalParam(
-            "page_size must be between 1 and 100".into(),
+        return Err(LarkError::out_of_range(
+            "page_size",
+            "page_size must be between 1 and 100",
         ));
     }
     Ok(())
@@ -778,7 +779,7 @@ impl DistrictResource<'_> {
 
 fn validate_instance(code: Option<&str>) -> Result<(), LarkError> {
     if code.is_none_or(|value| value.trim().is_empty()) {
-        return Err(LarkError::IllegalParam("instance_code is required".into()));
+        return Err(LarkError::missing_parameter("instance_code"));
     }
     Ok(())
 }
@@ -786,15 +787,16 @@ fn validate_instance(code: Option<&str>) -> Result<(), LarkError> {
 fn validate_task(instance: Option<&str>, task: Option<&str>) -> Result<(), LarkError> {
     validate_instance(instance)?;
     if task.is_none_or(|id| id.trim().is_empty()) {
-        return Err(LarkError::IllegalParam("task_id is required".into()));
+        return Err(LarkError::missing_parameter("task_id"));
     }
     Ok(())
 }
 
 fn validate_comment(comment: Option<&str>) -> Result<(), LarkError> {
     if comment.is_some_and(|text| text.chars().count() > 500) {
-        return Err(LarkError::IllegalParam(
-            "approval comment exceeds 500 characters".into(),
+        return Err(LarkError::out_of_range(
+            "comment",
+            "approval comment exceeds 500 characters",
         ));
     }
     Ok(())
@@ -1009,9 +1011,7 @@ impl ApprovalTaskResource<'_> {
             .as_deref()
             .is_none_or(|id| id.trim().is_empty())
         {
-            return Err(LarkError::IllegalParam(
-                "transfer_user_id is required".into(),
-            ));
+            return Err(LarkError::missing_parameter("transfer_user_id"));
         }
         RestRequest::new(
             self.config,

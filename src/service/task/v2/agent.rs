@@ -1,7 +1,6 @@
 use serde::{Deserialize, Serialize};
 
 use super::V2;
-use crate::JsonValue;
 use crate::config::Config;
 use crate::constants::AccessTokenType;
 use crate::error::LarkError;
@@ -61,16 +60,18 @@ impl<'a> TaskStep<'a> {
 
     fn validate(&self) -> Result<(), LarkError> {
         if self.content.trim().is_empty() {
-            return Err(LarkError::IllegalParam(
-                "task step content is required".into(),
+            return Err(LarkError::missing(
+                "content",
+                "task step content is required",
             ));
         }
         if self
             .timestamp
             .is_some_and(|ts| !(1..=9_776_254_798_779_000).contains(&ts))
         {
-            return Err(LarkError::IllegalParam(
-                "task step timestamp out of range".into(),
+            return Err(LarkError::out_of_range(
+                "timestamp",
+                "task step timestamp out of range",
             ));
         }
         Ok(())
@@ -103,13 +104,15 @@ impl<'a> AppendTaskStepsReqBody<'a> {
 
     fn validate(&self) -> Result<(), LarkError> {
         if self.task_guid.trim().is_empty() || self.task_steps.is_empty() {
-            return Err(LarkError::IllegalParam(
-                "task_guid and task_steps are required".into(),
+            return Err(LarkError::missing(
+                "task_guid",
+                "task_guid and task_steps are required",
             ));
         }
         if self.idempotent_key.is_some_and(|key| key.trim().is_empty()) {
-            return Err(LarkError::IllegalParam(
-                "idempotent_key cannot be blank".into(),
+            return Err(LarkError::missing(
+                "idempotent_key",
+                "idempotent_key cannot be blank",
             ));
         }
         for step in self.task_steps {
@@ -166,7 +169,7 @@ impl TaskAgentResource<'_> {
     ) -> Result<EmptyRespV2, LarkError> {
         self.write_request("/open-apis/task/v2/agent/update_agent_profile", option)?
             .json_body(&AgentProfile { profile_content })?
-            .send_v2_response::<JsonValue, EmptyRespV2>()
+            .send_empty_v2()
             .await
     }
 
@@ -194,7 +197,7 @@ impl TaskAgentResource<'_> {
             option,
         )?
         .json_body(body)?
-        .send_v2_response::<JsonValue, EmptyRespV2>()
+        .send_empty_v2()
         .await
     }
 }

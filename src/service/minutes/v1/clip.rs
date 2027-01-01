@@ -20,8 +20,9 @@ impl ClipRange {
     /// The duration must exceed 1,000 ms, including for overlapping ranges.
     pub fn new(start_ms: u64, end_ms: u64) -> Result<Self, LarkError> {
         if end_ms.saturating_sub(start_ms) <= 1_000 {
-            return Err(LarkError::IllegalParam(
-                "each clip range must exceed 1000 ms".into(),
+            return Err(LarkError::out_of_range(
+                "ranges",
+                "each clip range must exceed 1000 ms",
             ));
         }
         Ok(Self {
@@ -69,8 +70,9 @@ impl MinutesResource<'_> {
         validate_user_json(self.config, option)?;
         validate_minute_token(minute_token)?;
         if time_ranges.is_empty() {
-            return Err(LarkError::IllegalParam(
-                "at least one clip range is required".into(),
+            return Err(LarkError::missing(
+                "ranges",
+                "at least one clip range is required",
             ));
         }
         RestRequest::new(

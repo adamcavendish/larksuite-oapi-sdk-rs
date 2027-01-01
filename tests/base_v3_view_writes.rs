@@ -482,12 +482,24 @@ async fn all_view_writes_are_single_attempt_even_with_managed_credentials() {
             assert!(!format!("{error:?}").contains("private-"));
             match status {
                 429 => assert!(
-                    matches!(error, LarkError::RateLimited(msg) if msg.contains("safe-id") && msg.contains("321"))
+                    error.status() == Some(429)
+                        && error.log_id() == Some("safe-id")
+                        && error.api_code() == Some(321)
                 ),
-                504 => assert!(matches!(error, LarkError::ServerTimeout(_))),
-                307 => assert!(
-                    matches!(error, LarkError::Http(aioduct::Error::Status(code)) if code == 307)
-                ),
+                504 => assert!(matches!(
+                    error,
+                    LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status {
+                        status: 504,
+                        ..
+                    })
+                )),
+                307 => assert!(matches!(
+                    error,
+                    LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status {
+                        status: 307,
+                        ..
+                    })
+                )),
                 _ => {
                     let LarkError::Api(error) = error else {
                         panic!("expected token rejection")
@@ -596,7 +608,7 @@ async fn raw_and_typed_view_writes_hide_paths_payloads_and_echoed_errors() {
         .set_filter("private-base", "private-table", "private-view", &body, &opt)
         .await
         .unwrap_err();
-    assert!(matches!(err, LarkError::Http(_)));
+    assert!(matches!(err, LarkError::Transport(_)));
     assert!(!format!("{err:?}").contains("private-"));
     let raw = LarkClient::builder("app", "secret")
         .base_url(format!("http://{addr}/open-apis"))

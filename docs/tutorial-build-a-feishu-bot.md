@@ -100,8 +100,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         move |event: P2MessageReceiveV1| {
             let event_tx = event_tx.clone();
             async move {
-                event_tx.try_send(event).map_err(|error| {
-                    LarkError::Event(format!("event queue is full or closed: {error}"))
+                event_tx.try_send(event).map_err(|_| {
+                    LarkError::Event(larksuite_oapi_sdk_rs::EventError::Handler)
                 })
             }
         },

@@ -477,8 +477,9 @@ impl PreHireV2Resource<'_> {
                 .as_deref()
                 .is_some_and(|note| note.chars().count() > 500)
         {
-            return Err(LarkError::IllegalParam(
-                "invalid onboarding approver change".into(),
+            return Err(LarkError::invalid(
+                "approver",
+                "invalid onboarding approver change",
             ));
         }
         RestRequest::new(
@@ -499,8 +500,9 @@ impl PreHireV2Resource<'_> {
 
 fn validate_limited_page(page: PageQuery<'_>) -> Result<(), LarkError> {
     if page.page_size.is_some_and(|n| !(1..=100).contains(&n)) {
-        return Err(LarkError::IllegalParam(
-            "page_size must be in 1..=100".into(),
+        return Err(LarkError::out_of_range(
+            "page_size",
+            "page_size must be in 1..=100",
         ));
     }
     Ok(())
@@ -569,8 +571,9 @@ impl<'a> SeverancePayV2Resource<'a> {
             .is_none_or(|id| id.trim().is_empty())
             || body.custom_fields.len() > 1000
         {
-            return Err(LarkError::IllegalParam(
-                "expected an employment ID and at most 1000 custom fields".into(),
+            return Err(LarkError::invalid(
+                "employment_id",
+                "expected an employment ID and at most 1000 custom fields",
             ));
         }
         RestRequest::new(
@@ -602,8 +605,9 @@ impl<'a> SeverancePayV2Resource<'a> {
             .is_none_or(|id| id.trim().is_empty())
             || body.update_data.is_empty()
         {
-            return Err(LarkError::IllegalParam(
-                "expected a severance pay ID and update data".into(),
+            return Err(LarkError::invalid(
+                "severance_pay_id",
+                "expected a severance pay ID and update data",
             ));
         }
         RestRequest::new(
@@ -636,8 +640,9 @@ impl<'a> SeverancePayV2Resource<'a> {
                 .as_deref()
                 .is_some_and(|reason| reason.chars().count() > 255)
         {
-            return Err(LarkError::IllegalParam(
-                "invalid severance pay ID, operator ID or withdrawal reason".into(),
+            return Err(LarkError::invalid(
+                "severance_pay_id",
+                "invalid severance pay ID, operator ID or withdrawal reason",
             ));
         }
         RestRequest::new(

@@ -28,23 +28,18 @@ impl fmt::Debug for TemplateVariables {
 impl TemplateVariables {
     /// Check a dynamic JSON object. Values may contain any JSON, including null.
     pub fn new(value: JsonValue) -> Result<Self, LarkError> {
-        let object = value.as_object().ok_or(LarkError::InvalidParameter {
-            field: "template_variable",
-            requirement: "template bindings must be an object",
+        let object = value.as_object().ok_or_else(|| {
+            LarkError::invalid("template_variable", "template bindings must be an object")
         })?;
         for key in object.keys() {
-            validate_non_empty("template variable name", key)?;
+            validate_non_empty("template_variable_name", key)?;
         }
         Ok(Self(value))
     }
 
     /// Serialize an application's binding object once, before any request.
     pub fn from_serializable(value: impl Serialize) -> Result<Self, LarkError> {
-        let value =
-            JsonValue::from_serializable(value).map_err(|_| LarkError::CardSerialization {
-                field: "template_variable",
-            })?;
-        Self::new(value)
+        Self::new(super::serialize_field("template_variable", value)?)
     }
 
     /// Inspect the checked bindings.
@@ -148,7 +143,8 @@ impl TemplateMessage<JsonValue> {
         value: impl Into<JsonValue>,
     ) -> Result<Self, LarkError> {
         let name = name.into();
-        validate_non_empty("template variable name", &name)?;
+        validate_non_empty("template_variable_name", &name)?;
+
         let mut variables = self
             .data
             .template_variable
@@ -201,10 +197,7 @@ impl<T> TemplateMessage<T> {
 
 fn validate_non_empty(field: &'static str, value: &str) -> Result<(), LarkError> {
     if value.trim().is_empty() {
-        return Err(LarkError::InvalidParameter {
-            field,
-            requirement: "must not be blank",
-        });
+        return Err(LarkError::missing(field, "must not be blank"));
     }
     Ok(())
 }

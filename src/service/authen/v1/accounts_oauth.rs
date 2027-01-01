@@ -9,9 +9,11 @@ use super::{
     OAuthTokenRequestBody,
 };
 use crate::constants::{DEVICE_AUTHORIZATION_URL_PATH, OAUTH_TOKEN_URL_PATH, USER_AGENT};
-use crate::dpop::{DPoPBinding, DPoPClock, DPoPKey, OffsetDPoPClock};
-use crate::error::LarkError;
-use crate::resp::{ApiResp, CodeError};
+use crate::dpop::{DPoPBinding, DPoPClock, DPoPError, DPoPKey, OffsetDPoPClock};
+use crate::error::{
+    BodyFailure, LarkError, OAuthRejection, ResponseFieldFailure, TimeoutPhase, TransportError,
+};
+use crate::resp::{ApiResp, CodeError, diagnostic_header_id};
 
 mod bearer;
 pub use bearer::BearerTokenResp;
@@ -141,7 +143,7 @@ impl AccessToken<'_> {
                     _ => {}
                 }
             }
-            let binding = token.bind(response.status_code, key, grant.operation())?;
+            let binding = token.bind(&response, key, grant.operation())?;
             return Ok(DPoPDeviceTokenResp {
                 data: token.data,
                 binding,
@@ -175,7 +177,7 @@ impl AccessToken<'_> {
             } else {
                 (response, token)
             };
-        let binding = token.bind(response.status_code, key, grant.operation())?;
+        let binding = token.bind(&response, key, grant.operation())?;
         Ok(DPoPRefreshResp {
             data: token.data,
             binding,
@@ -194,23 +196,18 @@ impl AccessToken<'_> {
             .accounts_post(&endpoint, AccountsPost::Heartbeat, timeout)
             .await?;
         if response.status_code != StatusCode::OK.as_u16() {
-            return Err(accounts_status_error("heartbeat", response.status_code));
+            return Err(grant_rejection(&response, "Accounts heartbeat"));
         }
 
-        let heartbeat: HeartbeatResponse = serde_json::from_slice(&response.raw_body)?;
+        let heartbeat: HeartbeatResponse = decode_grant(&response, "Accounts heartbeat")?;
         if heartbeat.code != 0 {
-            return Err(CodeError {
-                code: heartbeat.code,
-                msg: "Accounts heartbeat failed".into(),
-                ..Default::default()
-            }
-            .into());
+            return Err(grant_rejection(&response, "Accounts heartbeat"));
         }
         let server_time = heartbeat
             .data
             .and_then(|data| data.now.parse::<i64>().ok())
             .filter(|&timestamp| timestamp > 0)
-            .ok_or_else(|| LarkError::Token("Accounts heartbeat returned invalid time".into()))?;
+            .ok_or_else(|| response.invalid_field("data.now", ResponseFieldFailure::Invalid))?;
         clock.adjust_to_server_time(server_time)?;
         Ok(())
     }
@@ -229,7 +226,10 @@ impl AccessToken<'_> {
 
     fn refresh_grant(&self, refresh_token: &str) -> Result<OAuthTokenRequestBody, LarkError> {
         if refresh_token.trim().is_empty() {
-            return Err(LarkError::IllegalParam("refresh token is empty".into()));
+            return Err(LarkError::missing(
+                "refresh_token",
+                "refresh token is empty",
+            ));
         }
         Ok(OAuthTokenRequestBody {
             grant_type: "refresh_token".into(),
@@ -252,7 +252,9 @@ impl AccessToken<'_> {
                     && url.query().is_none()
                     && url.fragment().is_none()
             })
-            .ok_or_else(|| LarkError::IllegalParam("invalid Accounts OAuth base URL".into()))?;
+            .ok_or_else(|| {
+                LarkError::invalid("oauth_base_url", "invalid Accounts OAuth base URL")
+            })?;
         let logical_url = format!("{}{path}", base.as_str().trim_end_matches('/'));
         crate::url_resolver::resolve(self.config.platform_url_resolver.as_ref(), &logical_url)
     }
@@ -271,9 +273,9 @@ impl AccessToken<'_> {
             .await?;
         let status = response.status_code;
         if !matches!(status, 200 | 400 | 401 | 403) {
-            return Err(accounts_status_error(grant.operation(), status));
+            return Err(grant_rejection(&response, grant.operation()));
         }
-        let token = serde_json::from_slice(&response.raw_body)?;
+        let token = decode_grant(&response, grant.operation())?;
         Ok((response, token))
     }
 
@@ -306,38 +308,46 @@ impl AccessToken<'_> {
                             header::CONTENT_TYPE,
                             header::HeaderValue::from_static("application/json; charset=utf-8"),
                         )
-                        .json(body)?,
+                        .json(body)
+                        .map_err(LarkError::request_json)?,
                     AccountsGrant::Device(fields) => request.form(&fields),
                 }
             }
             AccountsPost::Heartbeat => request,
         };
 
-        let send = async {
-            let response = request.send().await.map_err(|error| error.into_error())?;
-            let status_code = response.status().as_u16();
-            let header = response.headers().clone();
-            let mut stream = response.into_bytes_stream();
-            let mut raw_body = Vec::new();
-            while let Some(chunk) = stream.next().await {
-                let chunk = chunk?;
-                if chunk.len() > ACCOUNTS_BODY_LIMIT - raw_body.len() {
-                    return Err(LarkError::Token("Accounts response exceeded 1 MiB".into()));
+        let started = Instant::now();
+        let response = tokio::time::timeout(timeout, request.send())
+            .await
+            .map_err(|_| TransportError::timeout(TimeoutPhase::Total))??;
+        let status_code = response.status().as_u16();
+        let header = response.headers().clone();
+        let mut stream = response.into_bytes_stream();
+        let mut raw_body = Vec::new();
+        while let Some(chunk) =
+            tokio::time::timeout(timeout.saturating_sub(started.elapsed()), stream.next())
+                .await
+                .map_err(|_| TransportError::body_timeout(status_code, &header))?
+        {
+            let chunk = chunk.map_err(|error| {
+                TransportError::body(error, status_code, diagnostic_header_id(&header))
+            })?;
+            if chunk.len() > ACCOUNTS_BODY_LIMIT - raw_body.len() {
+                return Err(TransportError::Body {
+                    reason: BodyFailure::TooLarge,
+                    status: Some(status_code),
+                    log_id: diagnostic_header_id(&header).map(str::to_owned),
+                    io: None,
                 }
-                raw_body.extend_from_slice(&chunk);
+                .into());
             }
-            Ok(ApiResp {
-                status_code,
-                header,
-                raw_body,
-            })
-        };
-        match tokio::time::timeout(timeout, send).await {
-            Err(_) | Ok(Err(LarkError::Http(aioduct::Error::Timeout))) => Err(
-                LarkError::ClientTimeout("Accounts request timed out".into()),
-            ),
-            Ok(result) => result,
+            raw_body.extend_from_slice(&chunk);
         }
+        Ok(ApiResp {
+            status_code,
+            header,
+            raw_body,
+        })
     }
 }
 
@@ -349,12 +359,12 @@ struct DevicePoll {
 impl DevicePoll {
     fn new(device: &DeviceAuthorization) -> Result<Self, LarkError> {
         if device.device_code.trim().is_empty() {
-            return Err(LarkError::IllegalParam("device code is empty".into()));
+            return Err(LarkError::missing("device_code", "device code is empty"));
         }
         let deadline = Instant::now()
             .checked_add(Duration::from_secs(device.expires_in))
             .ok_or_else(|| {
-                LarkError::IllegalParam("device authorization expiry is out of range".into())
+                LarkError::out_of_range("expires_in", "device authorization expiry is out of range")
             })?;
         let interval = Duration::from_secs(if device.interval == 0 {
             DEFAULT_DEVICE_POLL_INTERVAL
@@ -372,7 +382,7 @@ impl DevicePoll {
         .await;
         let remaining = self.deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
-            return Err(LarkError::Token("device authorization expired".into()));
+            return Err(TransportError::timeout(TimeoutPhase::Workflow).into());
         }
         Ok(remaining)
     }
@@ -428,24 +438,14 @@ impl AccountsTokenResponse {
             && self.data.refresh_token.as_deref().is_none_or(str::is_empty)
     }
 
-    fn rejected(&self, status: u16, operation: &str) -> LarkError {
-        let error = oauth_reason(&self.error);
-        CodeError {
-            code: self.code,
-            msg: format!("Accounts {operation} failed (HTTP {status}, {error})"),
-            ..Default::default()
-        }
-        .into()
-    }
-
     fn bind(
         &mut self,
-        status: u16,
+        response: &ApiResp,
         key: &DPoPKey,
         operation: &str,
     ) -> Result<DPoPBinding, LarkError> {
-        if status != 200 || self.code != 0 || !self.error.is_empty() {
-            return Err(self.rejected(status, operation));
+        if response.status_code != 200 || self.code != 0 || !self.error.is_empty() {
+            return Err(grant_rejection(response, operation));
         }
         if !self
             .data
@@ -453,11 +453,14 @@ impl AccountsTokenResponse {
             .as_deref()
             .is_some_and(|value| value.eq_ignore_ascii_case("DPoP"))
         {
-            return Err(LarkError::DPoPBinding(format!(
-                "Accounts {operation} did not return a DPoP token"
-            )));
+            return Err(response.dpop_grant_error(DPoPError::ExpectedBoundToken));
         }
-        let token = self.data.access_token.as_deref().unwrap_or_default();
+        let token = self
+            .data
+            .access_token
+            .as_deref()
+            .filter(|token| !token.trim().is_empty())
+            .ok_or_else(|| response.missing_field("access_token"))?;
         let binding = DPoPBinding::new(token, key.clone())?;
         self.data.refresh_token = self
             .data
@@ -468,36 +471,21 @@ impl AccountsTokenResponse {
     }
 }
 
-// OAuth descriptions and unrecognized error strings may echo credentials.
-fn oauth_reason(error: &str) -> &str {
-    match error {
-        INVALID_DPOP_PROOF
-        | "invalid_grant"
-        | "invalid_client"
-        | "invalid_request"
-        | "unauthorized_client"
-        | "unsupported_grant_type"
-        | "invalid_scope"
-        | "authorization_pending"
-        | "slow_down"
-        | "access_denied"
-        | "expired_token" => error,
-        _ => "OAuth rejection",
-    }
-}
-
 pub(super) fn grant_rejection(response: &ApiResp, operation: &str) -> LarkError {
-    // Read only diagnostics on failure. A malformed token field must not hide
-    // the platform code, and serde errors can contain rejected credentials.
+    // Decode only safe signals. An invalid success payload must never obscure
+    // the server's rejection or expose an echoed credential.
     #[derive(Default, Deserialize)]
     struct Diagnostics {
-        code: Option<i64>,
+        code: Option<serde_json::Value>,
         log_id: Option<serde_json::Value>,
         error: Option<serde_json::Value>,
     }
     let fields = serde_json::from_slice::<Diagnostics>(&response.raw_body).unwrap_or_default();
     let error = fields.error.as_ref();
-    let reason = oauth_reason(error.and_then(|e| e.as_str()).unwrap_or_default());
+    let name = error
+        .and_then(|e| e.as_str())
+        .filter(|name| !name.is_empty());
+    let reason = OAuthRejection::from_name(name.unwrap_or_default());
     let id = response.diagnostic_id().or_else(|| {
         [fields.log_id.as_ref(), error.and_then(|e| e.get("log_id"))]
             .into_iter()
@@ -505,25 +493,56 @@ pub(super) fn grant_rejection(response: &ApiResp, operation: &str) -> LarkError 
             .filter_map(|id| id.as_str())
             .find(|id| !id.trim().is_empty())
     });
-    CodeError {
-        code: fields.code.unwrap_or_default(),
-        msg: format!(
-            "{operation} failed (HTTP {}, {reason})",
-            response.status_code
-        ),
-        error: id.map(|id| crate::resp::CodeErrorInfo {
-            log_id: Some(id.to_owned()),
-            ..Default::default()
-        }),
+    let code = fields
+        .code
+        .as_ref()
+        .and_then(serde_json::Value::as_i64)
+        .filter(|code| *code != 0);
+    if let Some(code) = code {
+        let mut rejection = CodeError::new(
+            code,
+            format!(
+                "{operation} failed (HTTP {}, {reason})",
+                response.status_code
+            ),
+        );
+        rejection.status = Some(response.status_code);
+        rejection.oauth_rejection = Some(reason);
+        if let Some(id) = id {
+            rejection = rejection.with_log_id(id);
+        }
+        return rejection.into();
     }
-    .into()
+    if name.is_none() && !(200..300).contains(&response.status_code) {
+        return response.status_error();
+    }
+    LarkError::OAuthTokenRejected {
+        reason,
+        code,
+        status: Some(response.status_code),
+        log_id: id.map(str::to_owned),
+    }
 }
 
 pub(super) fn decode_grant<T: serde::de::DeserializeOwned>(
     response: &ApiResp,
     operation: &str,
 ) -> Result<T, LarkError> {
-    serde_json::from_slice(&response.raw_body).map_err(|_| grant_rejection(response, operation))
+    response.decode_private().map_err(|error| {
+        let rejection = grant_rejection(response, operation);
+        if matches!(
+            rejection,
+            LarkError::OAuthTokenRejected {
+                reason: OAuthRejection::Unspecified,
+                ..
+            }
+        ) && (200..300).contains(&response.status_code)
+        {
+            error
+        } else {
+            rejection
+        }
+    })
 }
 
 fn deserialize_status_message<'de, D: serde::Deserializer<'de>>(
@@ -549,15 +568,6 @@ fn adjust_from_date(clock: &OffsetDPoPClock, headers: &http::HeaderMap) -> bool 
         .and_then(|time| i64::try_from(time.as_secs()).ok())
         .filter(|&time| time > 0);
     timestamp.is_some_and(|time| clock.adjust_to_server_time(time).is_ok())
-}
-
-fn accounts_status_error(operation: &str, status: u16) -> LarkError {
-    let message = format!("Accounts {operation} failed (HTTP {status})");
-    match status {
-        429 => LarkError::RateLimited(message),
-        504 => LarkError::ServerTimeout(message),
-        _ => LarkError::Token(message),
-    }
 }
 
 #[derive(Deserialize)]

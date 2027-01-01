@@ -197,7 +197,10 @@ async fn inner_rejections_are_errors_even_for_empty_responses() {
     }
     for _ in 0..2 {
         let err = roles.list("b", &opt).await.unwrap_err();
-        assert!(matches!(err, LarkError::Http(_)));
+        assert!(matches!(
+            err,
+            LarkError::InvalidResponseField { field: "data", .. }
+        ));
         assert!(!format!("{err:?}").contains("private-"));
     }
     assert_eq!(requests.lock().unwrap().len(), 5);
@@ -245,7 +248,10 @@ async fn role_validation_precedes_io_and_mutations_are_single_attempt() {
             .await
             .unwrap_err(),
     ] {
-        assert!(matches!(err, LarkError::ServerTimeout(_)));
+        assert!(matches!(
+            err,
+            LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status { status: 504, .. })
+        ));
     }
     assert_eq!(requests.lock().unwrap().len(), 4);
     server.abort();

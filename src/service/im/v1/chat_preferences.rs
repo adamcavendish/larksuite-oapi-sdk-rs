@@ -103,8 +103,9 @@ impl_resp!(
 
 fn validate_batch_size(len: usize) -> Result<(), LarkError> {
     if !(1..=10).contains(&len) {
-        return Err(LarkError::IllegalParam(
-            "expected 1 to 10 chats per request".into(),
+        return Err(LarkError::out_of_range(
+            "chats",
+            "expected 1 to 10 chats per request",
         ));
     }
     Ok(())
@@ -143,8 +144,9 @@ impl ChatResource<'_> {
         validate_user_json(self.config, option)?;
         validate_path_id("chat_id", chat_id)?;
         if !(1..=300).contains(&nickname.len()) {
-            return Err(LarkError::IllegalParam(
-                "nickname must be 1 to 300 bytes".into(),
+            return Err(LarkError::out_of_range(
+                "nickname",
+                "nickname must be 1 to 300 bytes",
             ));
         }
         RestRequest::new(

@@ -1054,18 +1054,19 @@ impl<'a> WhiteboardResource<'a> {
         .send::<SvgExportData>()
         .await?;
 
-        let invalid = |reason| api_resp.invalid_sensitive_response("Whiteboard export", reason);
-        let mut payload = raw.data.ok_or_else(|| invalid("missing export data"))?;
+        let mut payload = raw.data.ok_or_else(|| api_resp.missing_field("data"))?;
         // Standard Base64 may be wrapped across lines.
         if payload.content.contains(['\r', '\n']) {
             payload.content.retain(|c| !matches!(c, '\r' | '\n'));
         }
         if payload.content.is_empty() {
-            return Err(invalid("empty SVG content"));
+            return Err(api_resp.missing_field("data.content"));
         }
         let data = base64::engine::general_purpose::STANDARD
             .decode(payload.content)
-            .map_err(|_| invalid("invalid Base64 SVG content"))?;
+            .map_err(|_| {
+                api_resp.invalid_field("data.content", crate::ResponseFieldFailure::Invalid)
+            })?;
         Ok(ExportSvgWhiteboardResp {
             api_resp,
             mime_type: payload.mime_type,

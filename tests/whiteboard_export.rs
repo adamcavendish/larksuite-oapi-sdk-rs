@@ -188,14 +188,16 @@ async fn business_and_http_errors_take_precedence_over_export_content() {
     }
     for status in [403, 502] {
         let err = export().await.unwrap_err();
-        assert!(matches!(err, LarkError::Http(_)));
+        assert!(matches!(err, LarkError::Transport(_)));
         assert!(err.to_string().contains(&format!("HTTP {status}")));
         assert!(!format!("{err:?}").contains("private-"));
     }
     let err = export().await.unwrap_err();
     assert!(!format!("{err:?}").contains("private-"));
     assert!(
-        matches!(err, LarkError::RateLimited(msg) if msg.contains("rate-id") && msg.contains("2345"))
+        err.status() == Some(429)
+            && err.log_id() == Some("rate-id")
+            && err.api_code() == Some(2345)
     );
     assert_eq!(requests.lock().unwrap().len(), 6);
     server.abort();
@@ -226,7 +228,15 @@ async fn malformed_json_and_missing_empty_or_corrupt_content_never_return_a_file
             .export_svg("private-id", &user())
             .await
             .unwrap_err();
-        assert!(matches!(err, LarkError::Http(_)), "{body}");
+        assert!(
+            matches!(
+                err,
+                LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::InvalidResponse { .. })
+                    | LarkError::MissingResponseField { .. }
+                    | LarkError::InvalidResponseField { .. }
+            ),
+            "{body}"
+        );
         assert!(err.to_string().contains("malformed-id"), "{body}");
         assert!(!format!("{err:?}").contains("private-"));
     }

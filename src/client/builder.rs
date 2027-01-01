@@ -159,10 +159,10 @@ impl LarkClientBuilder {
     pub fn build(self) -> Result<LarkClient, LarkError> {
         let mut config = self.config;
         if config.max_attempts == 0 {
-            return Err(LarkError::InvalidParameter {
-                field: "max_attempts",
-                requirement: "expected at least one attempt",
-            });
+            return Err(LarkError::out_of_range(
+                "max_attempts",
+                "max_attempts must be at least one",
+            ));
         }
         config.http_client = aioduct::TokioClient::builder()
             .system_proxy()

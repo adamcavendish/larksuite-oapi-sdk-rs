@@ -5,10 +5,10 @@ It requires an explicit user or tenant token with `spark:app:read`. This is app 
 export, not Spark storage-file download.
 
 ```rust,no_run
-use larksuite_oapi_sdk_rs::{LarkClient, RequestOption};
-use larksuite_oapi_sdk_rs::service::spark::v1::{ExportAppError, ExportAppLocator};
+use larksuite_oapi_sdk_rs::{LarkClient, LarkError, RequestOption};
+use larksuite_oapi_sdk_rs::service::spark::v1::ExportAppLocator;
 
-# async fn example(client: &LarkClient, user_token: String) -> Result<(), ExportAppError> {
+# async fn example(client: &LarkClient, user_token: String) -> Result<(), LarkError> {
 let option = RequestOption {
     user_access_token: Some(user_token),
     ..Default::default()
@@ -44,14 +44,17 @@ response. Missing or unrecognized Content-Type values and text/JSON responses
 (including structured `+json` types) are still rejected. This is a content-type
 check, not ZIP integrity validation; a mislabeled body can still pass.
 
-Non-archive responses, including HTTP 200 JSON/text failures, return
-`ExportAppError::InvalidResponse` with HTTP status/headers, up to 4 KiB of body
-prefix in `api_resp.raw_body`, and a `code_error` when a complete nonzero JSON
-error envelope can be decoded. Oversized/truncated or malformed envelopes may
-have no decoded code; the request still fails. Code `40901` means the app has
-no published build to export: publish the appropriate build before retrying.
-Transport/auth failures use `ExportAppError::Request`; stream read failures
-after export starts return `LarkError` from `next_chunk`.
+Export and subsequent `next_chunk` calls return `LarkError`. For a
+non-archive response, the SDK checks up to 4 KiB for a complete error
+envelope. A nonzero code produces `LarkError::Api`. For code `40901`,
+publish the appropriate build before retrying. A missing, truncated or
+malformed envelope produces `LarkError::InvalidSparkArchive` when the body
+can be read. Use `status()`, `log_id()` and `api_code()` for diagnostics.
+
+When migrating from `ExportAppError`, remove the `Request` wrapper and
+replace inspection of `InvalidResponse` with those accessors. Errors no
+longer contain response headers, server messages or raw body prefixes.
+The successful archive stream still exposes its HTTP metadata.
 
 The source snapshot depends on app type. The official CLI describes the
 default branch's last commit (not uncommitted sandbox work) for source-backed

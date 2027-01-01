@@ -10,8 +10,9 @@ pub(super) fn infer_video_duration_ms(data: &[u8]) -> Result<i64, LarkError> {
 
 fn parse_opus_ogg_duration_ms(data: &[u8]) -> Result<i64, LarkError> {
     if data.len() < 27 {
-        return Err(LarkError::IllegalParam(
-            "audio duration could not be determined: file too small".into(),
+        return Err(LarkError::invalid(
+            "audio",
+            "audio duration could not be determined: file too small",
         ));
     }
 
@@ -22,38 +23,48 @@ fn parse_opus_ogg_duration_ms(data: &[u8]) -> Result<i64, LarkError> {
             granule.copy_from_slice(&data[idx + 6..idx + 14]);
             let granule = i64::from_le_bytes(granule);
             if granule < 0 {
-                return Err(LarkError::IllegalParam(
-                    "audio duration could not be determined: invalid granule".into(),
+                return Err(LarkError::invalid(
+                    "audio",
+                    "audio duration could not be determined: invalid granule",
                 ));
             }
             return Ok(((granule as f64) / 48.0).round() as i64);
         }
     }
 
-    Err(LarkError::IllegalParam(
-        "audio duration could not be determined: OggS not found".into(),
+    Err(LarkError::invalid(
+        "audio",
+        "audio duration could not be determined: OggS not found",
     ))
 }
 
 fn parse_mp4_duration_ms(data: &[u8]) -> Result<i64, LarkError> {
     let (moov_start, moov_end) =
         find_box_payload(data, 0, data.len(), b"moov").ok_or_else(|| {
-            LarkError::IllegalParam("video duration could not be determined: moov not found".into())
+            LarkError::invalid(
+                "video",
+                "video duration could not be determined: moov not found",
+            )
         })?;
     let (mvhd_start, _) =
         find_box_payload(data, moov_start, moov_end, b"mvhd").ok_or_else(|| {
-            LarkError::IllegalParam("video duration could not be determined: mvhd not found".into())
+            LarkError::invalid(
+                "video",
+                "video duration could not be determined: mvhd not found",
+            )
         })?;
     if mvhd_start + 4 > data.len() {
-        return Err(LarkError::IllegalParam(
-            "video duration could not be determined: invalid mvhd".into(),
+        return Err(LarkError::invalid(
+            "video",
+            "video duration could not be determined: invalid mvhd",
         ));
     }
     let version = data[mvhd_start];
     let (timescale, duration) = if version == 1 {
         if mvhd_start + 32 > data.len() {
-            return Err(LarkError::IllegalParam(
-                "video duration could not be determined: truncated mvhd".into(),
+            return Err(LarkError::invalid(
+                "video",
+                "video duration could not be determined: truncated mvhd",
             ));
         }
         (
@@ -62,8 +73,9 @@ fn parse_mp4_duration_ms(data: &[u8]) -> Result<i64, LarkError> {
         )
     } else {
         if mvhd_start + 20 > data.len() {
-            return Err(LarkError::IllegalParam(
-                "video duration could not be determined: truncated mvhd".into(),
+            return Err(LarkError::invalid(
+                "video",
+                "video duration could not be determined: truncated mvhd",
             ));
         }
         (
@@ -72,8 +84,9 @@ fn parse_mp4_duration_ms(data: &[u8]) -> Result<i64, LarkError> {
         )
     };
     if timescale == 0 {
-        return Err(LarkError::IllegalParam(
-            "video duration could not be determined: invalid timescale".into(),
+        return Err(LarkError::invalid(
+            "video",
+            "video duration could not be determined: invalid timescale",
         ));
     }
     Ok(((duration / timescale as f64) * 1000.0) as i64)

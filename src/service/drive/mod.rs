@@ -10,7 +10,10 @@ pub use v1::*;
 fn validate_bare_token(file_token: &str) -> Result<(), LarkError> {
     validate_path_id("file_token", file_token)?;
     if file_token.chars().any(is_unsafe_token_char) {
-        return Err(LarkError::IllegalParam("expected a bare file token".into()));
+        return Err(LarkError::invalid(
+            "file_token",
+            "expected a bare file token",
+        ));
     }
     Ok(())
 }

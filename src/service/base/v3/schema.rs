@@ -21,9 +21,12 @@ pub use table_writes::*;
 pub use types::*;
 pub use view_writes::*;
 
-fn required(name: &str, value: &str) -> Result<(), LarkError> {
+fn required(name: &'static str, value: &str) -> Result<(), LarkError> {
     if value.trim().is_empty() {
-        return Err(LarkError::IllegalParam(format!("{name} must not be blank")));
+        return Err(LarkError::missing(
+            name,
+            format!("{name} must not be blank"),
+        ));
     }
     Ok(())
 }
@@ -56,9 +59,10 @@ impl SchemaPage {
     fn checked_limit(self, default: u32, max: u32) -> Result<u32, LarkError> {
         let limit = self.limit.unwrap_or(default);
         if !(1..=max).contains(&limit) {
-            return Err(LarkError::IllegalParam(format!(
-                "limit must be in 1..={max}"
-            )));
+            return Err(LarkError::out_of_range(
+                "limit",
+                format!("limit must be in 1..={max}"),
+            ));
         }
         Ok(limit)
     }
@@ -68,7 +72,7 @@ fn schema_request<'a>(
     config: &'a Config,
     method: http::Method,
     path: &'static str,
-    params: &[(&str, &str)],
+    params: &[(&'static str, &str)],
     option: &'a RequestOption,
 ) -> Result<RestRequest<'a>, LarkError> {
     validate_user_or_tenant_json(config, option)?;
@@ -134,8 +138,9 @@ impl<'a> V3<'a> {
         option: &RequestOption,
     ) -> Result<GetBaseResp, LarkError> {
         if base_token == "templates" {
-            return Err(LarkError::IllegalParam(
-                "reserved Base template route".into(),
+            return Err(LarkError::unsupported(
+                "template",
+                "reserved Base template route",
             ));
         }
         let option = with_app_id(self.view.config, option)?;
@@ -282,8 +287,9 @@ impl FieldResource<'_> {
         option: &RequestOption,
     ) -> Result<GetButtonRuleResp, LarkError> {
         if !field_id.starts_with("fld") {
-            return Err(LarkError::IllegalParam(
-                "a canonical field ID is required".into(),
+            return Err(LarkError::missing(
+                "field_id",
+                "a canonical field ID is required",
             ));
         }
         let option = with_app_id(self.config, option)?;

@@ -11,10 +11,10 @@ pub struct SessionResource<'a> {
     pub(super) config: &'a Config,
 }
 
-fn required<'a>(name: &str, value: &'a str) -> Result<&'a str, LarkError> {
+fn required<'a>(name: &'static str, value: &'a str) -> Result<&'a str, LarkError> {
     let value = value.trim();
     if value.is_empty() {
-        return Err(LarkError::IllegalParam(format!("{name} is required")));
+        return Err(LarkError::missing_parameter(name));
     }
     Ok(value)
 }
@@ -47,8 +47,9 @@ impl SessionResource<'_> {
         option: &RequestOption,
     ) -> Result<JsonResp, LarkError> {
         if page.page_size.is_some_and(|size| !(1..=50).contains(&size)) {
-            return Err(LarkError::IllegalParam(
-                "page_size must be between 1 and 50".into(),
+            return Err(LarkError::out_of_range(
+                "page_size",
+                "page_size must be between 1 and 50",
             ));
         }
         RestRequest::new(

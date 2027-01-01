@@ -2808,8 +2808,9 @@ impl<'a> ExportResource<'a> {
     ) -> Result<DownloadResp, LarkError> {
         validate_user_or_tenant(self.config, option)?;
         if file_token.trim().is_empty() {
-            return Err(LarkError::IllegalParam(
-                "file_token must not be blank".into(),
+            return Err(LarkError::missing(
+                "file_token",
+                "file_token must not be blank",
             ));
         }
         RestRequest::new(

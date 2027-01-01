@@ -117,8 +117,11 @@ runs and may print them, so keep secrets out of panic messages.
 credentials or contacting the bootstrap endpoint. Invalid settings return
 `LarkError::IllegalParam` even when automatic reconnects are disabled.
 
-For rejected upgrades, the SDK uses the numeric `Handshake-Status` header.
-If it is missing, invalid or zero, the HTTP status takes its place. With
+For rejected upgrades, match `error.event()` against
+`Some(EventError::Handshake { status, code, auth_code, log_id })`. The
+HTTP status, optional nonzero `Handshake-Status` and optional
+`Handshake-Autherrcode` are separate. Only the reconnect decision falls
+back to HTTP status when the handshake status is absent or invalid. With
 automatic reconnects enabled, status `403` or status `514` with
 `Handshake-Autherrcode: 1000040350` (connection limit) stops the client
 after `on_error` and returns the error from `start()`. Other handshake
@@ -135,7 +138,7 @@ The default WebSocket client requests a gateway from
 `POST /callback/ws/endpoint`. Supply an AppSecret or configure a
 [ClientAssertion provider](marketplace-client-assertion.md#websocket-connections).
 Without either credential or a tenant token provider, `start()` returns
-`LarkError::ClientAssertion` before making a request.
+`LarkError::IllegalParam` for `app_secret` before making a request.
 
 The SDK accepts a gateway and its reconnect settings only after an HTTP
 200 response with code zero and a valid WebSocket URL. With automatic
@@ -167,7 +170,7 @@ impl TenantAccessTokenProvider for EnvTokenProvider {
     fn retrieve_token(&self) -> Pin<Box<dyn Future<Output = Result<String, LarkError>> + Send + '_>> {
         Box::pin(async {
             std::env::var("LARK_TENANT_ACCESS_TOKEN")
-                .map_err(|_| LarkError::Token("tenant access token is unavailable".into()))
+                .map_err(|_| LarkError::Token(larksuite_oapi_sdk_rs::TokenError::Provider))
         })
     }
 }
@@ -229,7 +232,7 @@ impl TenantDPoPBindingProvider for TenantBindings {
     ) -> Pin<Box<dyn Future<Output = Result<DPoPBinding, LarkError>> + Send + '_>> {
         Box::pin(async {
             self.0.borrow().clone().ok_or_else(|| {
-                LarkError::DPoPBinding("tenant binding unavailable".into())
+                LarkError::Token(larksuite_oapi_sdk_rs::TokenError::Provider)
             })
         })
     }
@@ -381,7 +384,7 @@ fn register(dispatcher: EventDispatcher, queue: tokio::sync::mpsc::Sender<String
         let queue = queue.clone();
         async move {
             if let Some(token) = event.minute_token {
-                queue.send(token).await.map_err(|_| LarkError::Event("queue closed".into()))?;
+                queue.send(token).await.map_err(|_| LarkError::Event(larksuite_oapi_sdk_rs::EventError::Handler))?;
             }
             Ok(())
         }

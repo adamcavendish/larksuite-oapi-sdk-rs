@@ -90,12 +90,12 @@ fn create_request(kind: &str, data: &impl Serialize) -> Result<CreateCardReqBody
 }
 
 fn encode_data(value: &impl Serialize, max_chars: usize) -> Result<String, LarkError> {
-    let data = serde_json::to_string(value)?;
+    let data = serde_json::to_string(value).map_err(LarkError::json_encode)?;
     if data.len() > max_chars && data.chars().count() > max_chars {
-        return Err(LarkError::InvalidParameter {
-            field: "data",
-            requirement: "encoded card data exceeds the operation limit",
-        });
+        return Err(LarkError::out_of_range(
+            "data",
+            "encoded card data exceeds the operation limit",
+        ));
     }
     Ok(data)
 }
@@ -160,8 +160,9 @@ impl IdempotencyKey {
     pub fn new(value: impl Into<String>) -> Result<Self, LarkError> {
         let value = value.into();
         if value.is_empty() {
-            return Err(LarkError::IllegalParam(
-                "CardKit idempotency key must not be empty".to_string(),
+            return Err(LarkError::missing(
+                "idempotency_key",
+                "CardKit idempotency key must not be empty",
             ));
         }
         Ok(Self(value))
@@ -184,8 +185,9 @@ impl UpdateSequence {
     /// Validate a CardKit sequence number.
     pub fn new(value: i32) -> Result<Self, LarkError> {
         if value < 1 {
-            return Err(LarkError::IllegalParam(
-                "CardKit sequence must be a positive i32".to_string(),
+            return Err(LarkError::out_of_range(
+                "sequence",
+                "CardKit sequence must be a positive i32",
             ));
         }
         Ok(Self(value))
@@ -248,8 +250,9 @@ impl CardSettings {
     /// Validate the settings update before sending it to CardKit.
     pub fn validate(&self) -> Result<(), LarkError> {
         if self.config.is_none() && self.card_link.is_none() {
-            return Err(LarkError::IllegalParam(
-                "CardKit settings must update config or card_link".to_string(),
+            return Err(LarkError::missing(
+                "settings",
+                "CardKit settings must update config or card_link",
             ));
         }
         if self
@@ -257,15 +260,17 @@ impl CardSettings {
             .as_ref()
             .is_some_and(|link| link.url.as_deref().is_none_or(str::is_empty))
         {
-            return Err(LarkError::IllegalParam(
-                "CardKit settings card_link requires a non-empty url".to_string(),
+            return Err(LarkError::missing(
+                "card_link",
+                "CardKit settings card_link requires a non-empty url",
             ));
         }
         if self.config.as_ref().is_some_and(|config| {
             config.streaming_config.is_some() && config.streaming_mode != Some(true)
         }) {
-            return Err(LarkError::IllegalParam(
-                "CardKit settings streaming_config requires streaming_mode".to_string(),
+            return Err(LarkError::conflict(
+                "streaming_config",
+                "CardKit settings streaming_config requires streaming_mode",
             ));
         }
         if self
@@ -273,15 +278,16 @@ impl CardSettings {
             .as_ref()
             .is_some_and(|config| config.update_multi == Some(false))
         {
-            return Err(LarkError::IllegalParam(
-                "CardKit settings do not support update_multi: false".to_string(),
+            return Err(LarkError::unsupported(
+                "update_multi",
+                "CardKit settings do not support update_multi: false",
             ));
         }
         Ok(())
     }
 
     fn encoded_data(&self) -> Result<String, LarkError> {
-        serde_json::to_string(&self.json_data()?).map_err(LarkError::Json)
+        serde_json::to_string(&self.json_data()?).map_err(LarkError::json_encode)
     }
 
     fn json_data(&self) -> Result<serde_json::Value, LarkError> {
@@ -290,7 +296,7 @@ impl CardSettings {
             config: self.config.as_ref(),
             card_link: self.card_link.as_ref(),
         })
-        .map_err(LarkError::Json)
+        .map_err(LarkError::json_encode)
     }
 }
 
@@ -323,11 +329,11 @@ impl CardElement {
     }
 
     fn encoded_data(&self) -> Result<String, LarkError> {
-        serde_json::to_string(&self.json_data()?).map_err(LarkError::Json)
+        serde_json::to_string(&self.json_data()?).map_err(LarkError::json_encode)
     }
 
     fn json_data(&self) -> Result<serde_json::Value, LarkError> {
-        serde_json::to_value(&self.element).map_err(LarkError::Json)
+        serde_json::to_value(&self.element).map_err(LarkError::json_encode)
     }
 }
 
@@ -341,23 +347,25 @@ impl PartialCardElement {
     /// Validate a non-empty partial element update that leaves its `tag` unchanged.
     pub fn new(fields: JsonValue) -> Result<Self, LarkError> {
         let object = fields.as_value().as_object().ok_or_else(|| {
-            LarkError::IllegalParam("CardKit partial element must be a JSON object".to_string())
+            LarkError::invalid("element", "CardKit partial element must be a JSON object")
         })?;
         if object.is_empty() {
-            return Err(LarkError::IllegalParam(
-                "CardKit partial element must not be empty".to_string(),
+            return Err(LarkError::missing(
+                "element",
+                "CardKit partial element must not be empty",
             ));
         }
         if object.contains_key("tag") {
-            return Err(LarkError::IllegalParam(
-                "CardKit partial element must not update tag".to_string(),
+            return Err(LarkError::conflict(
+                "tag",
+                "CardKit partial element must not update tag",
             ));
         }
         Ok(Self { fields })
     }
 
     fn encoded_data(&self) -> Result<String, LarkError> {
-        serde_json::to_string(&self.json_data()?).map_err(LarkError::Json)
+        serde_json::to_string(&self.json_data()?).map_err(LarkError::json_encode)
     }
 
     fn json_data(&self) -> Result<serde_json::Value, LarkError> {
@@ -402,8 +410,9 @@ impl ElementInsertion {
     ) -> Result<Self, LarkError> {
         let elements: Vec<_> = elements.into_iter().collect();
         if elements.is_empty() {
-            return Err(LarkError::IllegalParam(
-                "CardKit element insertion requires an element".to_string(),
+            return Err(LarkError::missing(
+                "elements",
+                "CardKit element insertion requires an element",
             ));
         }
         Ok(Self {
@@ -428,15 +437,16 @@ impl ElementInsertion {
             ElementInsertionPosition::InsertBefore | ElementInsertionPosition::InsertAfter
         ) && self.target_element_id.is_none()
         {
-            return Err(LarkError::IllegalParam(
-                "CardKit insert_before and insert_after require target_element_id".to_string(),
+            return Err(LarkError::missing(
+                "target_element_id",
+                "CardKit insert_before and insert_after require target_element_id",
             ));
         }
         Ok(())
     }
 
     fn encoded_elements(&self) -> Result<String, LarkError> {
-        serde_json::to_string(&self.json_elements()?).map_err(LarkError::Json)
+        serde_json::to_string(&self.json_elements()?).map_err(LarkError::json_encode)
     }
 
     fn json_elements(&self) -> Result<Vec<serde_json::Value>, LarkError> {
@@ -498,8 +508,9 @@ impl CardBatchAction {
     ) -> Result<Self, LarkError> {
         let element_ids: Vec<_> = element_ids.into_iter().collect();
         if element_ids.is_empty() {
-            return Err(LarkError::IllegalParam(
-                "CardKit batch deletion requires an element_id".to_string(),
+            return Err(LarkError::missing(
+                "element_id",
+                "CardKit batch deletion requires an element_id",
             ));
         }
         for element_id in &element_ids {
@@ -891,8 +902,9 @@ impl<'a> CardKitUpdateSession<'a> {
     ) -> Result<BatchUpdateCardResp, LarkError> {
         let actions: Vec<_> = actions.into_iter().collect();
         if actions.is_empty() {
-            return Err(LarkError::IllegalParam(
-                "CardKit batch update requires an action".to_string(),
+            return Err(LarkError::missing(
+                "actions",
+                "CardKit batch update requires an action",
             ));
         }
         let sequence = self.current_sequence()?;
@@ -901,7 +913,7 @@ impl<'a> CardKitUpdateSession<'a> {
         let request = BatchUpdateCardReqBody {
             uuid: Some(idempotency_key.as_str().to_string()),
             sequence: Some(sequence.get()),
-            actions: Some(serde_json::to_string(&actions?)?),
+            actions: Some(serde_json::to_string(&actions?).map_err(LarkError::json_encode)?),
         };
         let response = self
             .client
@@ -923,7 +935,7 @@ impl<'a> CardKitUpdateSession<'a> {
 
     fn current_sequence(&self) -> Result<UpdateSequence, LarkError> {
         self.next_sequence
-            .ok_or_else(|| LarkError::IllegalParam("CardKit sequence is exhausted".to_string()))
+            .ok_or_else(|| LarkError::out_of_range("sequence", "CardKit sequence is exhausted"))
     }
 
     fn advance_sequence(&mut self, sequence: UpdateSequence) {
@@ -990,14 +1002,17 @@ impl LarkClient {
     }
 }
 
-fn validate_identifier(name: &str, value: &str) -> Result<(), LarkError> {
+fn validate_identifier(name: &'static str, value: &str) -> Result<(), LarkError> {
     if value.trim().is_empty() {
-        return Err(LarkError::IllegalParam(format!("{name} must not be empty")));
+        return Err(LarkError::missing(
+            name,
+            format!("{name} must not be empty"),
+        ));
     }
     Ok(())
 }
 
-fn validate_element_id(name: &str, value: &str) -> Result<(), LarkError> {
+fn validate_element_id(name: &'static str, value: &str) -> Result<(), LarkError> {
     if value.is_empty()
         || value.len() > 20
         || !value
@@ -1008,9 +1023,12 @@ fn validate_element_id(name: &str, value: &str) -> Result<(), LarkError> {
             .chars()
             .all(|character| character.is_ascii_alphanumeric() || character == '_')
     {
-        return Err(LarkError::IllegalParam(format!(
-            "{name} must start with a letter and contain at most 20 ASCII letters, digits, or underscores"
-        )));
+        return Err(LarkError::out_of_range(
+            name,
+            format!(
+                "{name} must start with a letter and contain at most 20 ASCII letters, digits, or underscores"
+            ),
+        ));
     }
     Ok(())
 }

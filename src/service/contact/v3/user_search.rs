@@ -97,13 +97,15 @@ impl<'a> SearchUserQuery<'a> {
 
     fn validate(&self) -> Result<(), LarkError> {
         if self.query.is_none() && self.filter.is_none() {
-            return Err(LarkError::IllegalParam(
-                "a query or user filter is required".into(),
+            return Err(LarkError::missing(
+                "query",
+                "a query or user filter is required",
             ));
         }
         if self.query.is_some_and(|q| q.chars().count() > 50) {
-            return Err(LarkError::IllegalParam(
-                "query must contain at most 50 characters".into(),
+            return Err(LarkError::out_of_range(
+                "query",
+                "query must contain at most 50 characters",
             ));
         }
         if let Some(ids) = self.filter.and_then(|filter| filter.user_ids)
@@ -112,13 +114,15 @@ impl<'a> SearchUserQuery<'a> {
                     !id.starts_with("ou_") || id.len() == 3 || id.contains(char::is_whitespace)
                 }))
         {
-            return Err(LarkError::IllegalParam(
-                "user_ids must contain 1 to 100 open IDs".into(),
+            return Err(LarkError::out_of_range(
+                "user_ids",
+                "user_ids must contain 1 to 100 open IDs",
             ));
         }
         if !(1..=30).contains(&self.page_size) {
-            return Err(LarkError::IllegalParam(
-                "page_size must be between 1 and 30".into(),
+            return Err(LarkError::out_of_range(
+                "page_size",
+                "page_size must be between 1 and 30",
             ));
         }
         Ok(())

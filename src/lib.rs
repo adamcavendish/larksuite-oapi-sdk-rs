@@ -155,7 +155,13 @@ pub use dpop::{
     DPoPBinding, DPoPClock, DPoPError, DPoPKey, DPoPKeyStore, DPoPMode, MemoryDPoPKeyStore,
     OffsetDPoPClock, SystemDPoPClock,
 };
-pub use error::LarkError;
+pub use error::{
+    Base64Failure, BodyFailure, ConnectionFailure, EventError, IoError, JsonCategory, JsonError,
+    JsonPhase, LarkError, OAuthRejection, ParameterError, ParameterKind, ResponseFieldFailure,
+    SubmissionState, TimeoutPhase, TokenError, TransportError,
+};
+#[cfg(feature = "ws")]
+pub use error::{WebSocketFailure, WebSocketOperation};
 pub use event::{
     CallbackAction, CallbackCard, CallbackContext, CallbackHandlerFn, CallbackOperator, CardAction,
     CardActionHandler, CardActionTriggerRequest, CardActionTriggerResponse, CardHandlerFn,

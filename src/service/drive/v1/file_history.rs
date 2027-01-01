@@ -99,8 +99,9 @@ fn valid_decimal(value: &str) -> bool {
 
 fn validate_version(version: &str) -> Result<(), LarkError> {
     if !valid_decimal(version) {
-        return Err(LarkError::IllegalParam(
-            "version must contain 1–19 digits".into(),
+        return Err(LarkError::invalid(
+            "version",
+            "version must contain 1–19 digits",
         ));
     }
     Ok(())
@@ -140,13 +141,15 @@ impl FileResource<'_> {
         validate_user_or_tenant_json(self.config, option)?;
         validate_path_id("file_token", query.file_token)?;
         if !(1..=200).contains(&query.page_size) {
-            return Err(LarkError::IllegalParam(
-                "page_size must be between 1 and 200".into(),
+            return Err(LarkError::out_of_range(
+                "page_size",
+                "page_size must be between 1 and 200",
             ));
         }
         if query.last_edit_time.is_some_and(|s| !valid_decimal(s)) {
-            return Err(LarkError::IllegalParam(
-                "last_edit_time must contain 1–19 digits".into(),
+            return Err(LarkError::invalid(
+                "last_edit_time",
+                "last_edit_time must contain 1–19 digits",
             ));
         }
         RestRequest::new(
@@ -181,8 +184,10 @@ impl FileResource<'_> {
         // A successful JSON file may itself look like a platform error.
         let response = &download.api_resp;
         if let Err(status) = response.check_status() {
-            let error = response.decode_json::<IgnoredAny>().err().unwrap_or(status);
-            return Err(SensitiveResource::DriveDownload.redact_error(response, error));
+            return Err(response
+                .decode_json_for::<IgnoredAny>(Some(SensitiveResource::DriveDownload))
+                .err()
+                .unwrap_or(status));
         }
         Ok(download)
     }

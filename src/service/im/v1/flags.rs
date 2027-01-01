@@ -45,7 +45,10 @@ impl<'a> FlagTarget<'a> {
         };
         let item_id = id.trim();
         if !item_id.starts_with("om_") || item_id.len() == 3 {
-            return Err(LarkError::IllegalParam("expected an om_ message ID".into()));
+            return Err(LarkError::invalid(
+                "message_id",
+                "expected an om_ message ID",
+            ));
         }
         Ok(FlagWrite {
             flag_items: [FlagWriteItem {
@@ -139,8 +142,9 @@ impl FlagsResource<'_> {
         validate_user_json(self.config, option)?;
         let size = page.page_size.unwrap_or(50);
         if !(1..=50).contains(&size) {
-            return Err(LarkError::IllegalParam(
-                "page_size must be between 1 and 50".into(),
+            return Err(LarkError::out_of_range(
+                "page_size",
+                "page_size must be between 1 and 50",
             ));
         }
         RestRequest::new(

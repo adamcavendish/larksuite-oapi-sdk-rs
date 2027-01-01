@@ -70,19 +70,22 @@ impl<'a> SparkResolveStackTraceRequest<'a> {
 
     fn validate(&self) -> Result<(), LarkError> {
         if self.commit_id.is_empty() || self.source_map_file_prefix.is_empty() {
-            return Err(LarkError::IllegalParam(
-                "commit_id and source_map_file_prefix are required".into(),
+            return Err(LarkError::missing(
+                "commit_id",
+                "commit_id and source_map_file_prefix are required",
             ));
         }
         if self.frames.is_empty() {
-            return Err(LarkError::IllegalParam(
-                "at least one frame is required".into(),
+            return Err(LarkError::missing(
+                "frames",
+                "at least one frame is required",
             ));
         }
         for frame in self.frames {
             if frame.file_name.is_empty() || frame.line == 0 || frame.column == 0 {
-                return Err(LarkError::IllegalParam(
-                    "each frame requires a file name and positive line and column numbers".into(),
+                return Err(LarkError::invalid(
+                    "frames",
+                    "each frame requires a file name and positive line and column numbers",
                 ));
             }
         }

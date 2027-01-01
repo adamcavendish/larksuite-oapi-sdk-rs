@@ -186,12 +186,13 @@ impl ChatMembersResource<'_> {
         validate_user_or_tenant_json(self.config, option)?;
         validate_path_id("chat_id", query.chat_id)?;
         if !matches!(query.member_id_type, "open_id" | "union_id" | "user_id") {
-            return Err(LarkError::IllegalParam("invalid member_id_type".into()));
+            return Err(LarkError::invalid_parameter("member_id_type"));
         }
         let page_size = query.page.page_size.unwrap_or(20);
         if !(1..=100).contains(&page_size) {
-            return Err(LarkError::IllegalParam(
-                "page_size must be between 1 and 100".into(),
+            return Err(LarkError::out_of_range(
+                "page_size",
+                "page_size must be between 1 and 100",
             ));
         }
         RestRequest::new(
@@ -252,7 +253,7 @@ impl FileResource<'_> {
             MessageFolderSource::MessageLink(token) => ("messagelink", token),
         };
         if source_id.trim().is_empty() {
-            return Err(LarkError::IllegalParam("srcid is required".into()));
+            return Err(LarkError::missing_parameter("srcid"));
         }
         RestRequest::new(
             self.config,

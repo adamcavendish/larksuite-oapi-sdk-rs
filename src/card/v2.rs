@@ -1906,13 +1906,9 @@ impl Behavior {
     /// Serialize a callback object once. A string is valid on inbound
     /// callbacks, but the v2 authoring schema requires an object here.
     pub fn callback_typed(value: &impl Serialize) -> Result<Self, LarkError> {
-        let value = JsonValue::from_serializable(value)
-            .map_err(|_| LarkError::CardSerialization { field: "value" })?;
+        let value = super::serialize_field("value", value)?;
         if !value.is_object() {
-            return Err(LarkError::InvalidParameter {
-                field: "value",
-                requirement: "expected an object",
-            });
+            return Err(LarkError::invalid("value", "expected an object"));
         }
         Ok(Self::callback(value))
     }

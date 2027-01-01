@@ -6,7 +6,7 @@ use std::str::FromStr;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use super::SparkEnvironment;
-use super::sensitive_response::{decode_response, invalid_response, required_segment};
+use super::sensitive_response::{decode_response, required_segment};
 use crate::config::Config;
 use crate::constants::AccessTokenType;
 use crate::error::LarkError;
@@ -41,8 +41,9 @@ impl<'a> SparkCacheKey<'a> {
 
     fn validate(&self) -> Result<&str, LarkError> {
         if self.key.trim().is_empty() {
-            return Err(LarkError::IllegalParam(
-                "a nonblank cache key is required".into(),
+            return Err(LarkError::missing(
+                "cache_key",
+                "a nonblank cache key is required",
             ));
         }
         required_segment("app_id", self.app_id)
@@ -168,8 +169,8 @@ impl CacheResource<'_> {
         .send_raw()
         .await?;
         let resource = SensitiveResource::SparkCache;
-        let data: Lookup = decode_response(resource, &response)?
-            .ok_or_else(|| invalid_response(resource, &response, "missing cache lookup"))?;
+        let data: Lookup =
+            decode_response(resource, &response)?.ok_or_else(|| response.missing_field("data"))?;
         Ok(SparkCacheEntry {
             env: data.env,
             exists: data.exists,

@@ -13,7 +13,8 @@ use crate::constants::{
     ERR_CODE_APP_ACCESS_TOKEN_INVALID, ERR_CODE_APP_TICKET_INVALID,
     ERR_CODE_TENANT_ACCESS_TOKEN_INVALID, USER_AGENT,
 };
-use crate::error::LarkError;
+use crate::dpop::DPoPError;
+use crate::error::{ConnectionFailure, LarkError, SubmissionState, TokenError, TransportError};
 use crate::req::{ApiReq, FormDataValue, ReqBody, RequestOption};
 use crate::resp::{ApiResp, CodeError, RawResponse, diagnostic_header_id};
 use crate::token::{AppTicketManager, TokenManager, usable_token};
@@ -80,6 +81,16 @@ impl RequestPolicy {
         };
         Self { replay, sensitive }
     }
+
+    // A read has no earlier write to reconcile. Keep unclassified POSTs
+    // conservative, even if the route name looks like a query.
+    fn may_write(self, method: &http::Method) -> bool {
+        !method.is_safe()
+            && !(*method == http::Method::POST
+                && self
+                    .sensitive
+                    .is_some_and(SensitiveResource::read_only_post))
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -114,6 +125,19 @@ pub(crate) fn request<'a>(
     option: &'a RequestOption,
     policy: RequestPolicy,
 ) -> BoxFuture<'a, Result<ApiResp, LarkError>> {
+    Box::pin(async move {
+        request_outcome(config, api_req, option, policy)
+            .await
+            .map(|outcome| outcome.value)
+    })
+}
+
+fn request_outcome<'a>(
+    config: &'a Config,
+    api_req: &'a ApiReq,
+    option: &'a RequestOption,
+    policy: RequestPolicy,
+) -> BoxFuture<'a, Result<RequestOutcome<ApiResp>, LarkError>> {
     Box::pin(async move {
         let span = request_span(api_req, policy);
 
@@ -152,16 +176,30 @@ pub(crate) fn request_stream<'a>(
     })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EnvelopeMode {
+    Required,
+    AllowEmpty,
+}
+
 pub(crate) async fn request_typed<T: for<'de> serde::Deserialize<'de>>(
     config: &Config,
     api_req: &ApiReq,
     option: &RequestOption,
     policy: RequestPolicy,
+    envelope: EnvelopeMode,
 ) -> Result<(ApiResp, RawResponse<T>), LarkError> {
-    let resp = request(config, api_req, option, policy).await?;
+    let RequestOutcome {
+        value: resp,
+        uncertain,
+    } = request_outcome(config, api_req, option, policy).await?;
 
     // Single-attempt writes have always decoded the platform envelope.
-    if option.file_download && policy.replay == ReplayPolicy::Standard {
+    if (option.file_download && policy.replay == ReplayPolicy::Standard)
+        || (envelope == EnvelopeMode::AllowEmpty
+            && (200..300).contains(&resp.status_code)
+            && resp.raw_body.is_empty())
+    {
         return Ok((
             resp,
             RawResponse {
@@ -171,10 +209,9 @@ pub(crate) async fn request_typed<T: for<'de> serde::Deserialize<'de>>(
         ));
     }
 
-    let raw = resp.decode_json().map_err(|error| match policy.sensitive {
-        Some(resource) => resource.redact_error(&resp, error),
-        None => error,
-    })?;
+    let raw = resp
+        .decode_json_for(policy.sensitive)
+        .map_err(|error| after_attempt(error, uncertain))?;
     Ok((resp, raw))
 }
 
@@ -188,20 +225,26 @@ pub(crate) struct StreamResp {
 pub(crate) struct StreamBody {
     replay: std::collections::VecDeque<bytes::Bytes>,
     inner: Option<aioduct::BodyStreamSend>,
+    status: u16,
+    log_id: Option<String>,
 }
 
 impl StreamBody {
-    fn streaming(inner: aioduct::BodyStreamSend) -> Self {
+    fn streaming(inner: aioduct::BodyStreamSend, status: u16, header: &http::HeaderMap) -> Self {
         Self {
             replay: std::collections::VecDeque::new(),
             inner: Some(inner),
+            status,
+            log_id: diagnostic_header_id(header).map(str::to_owned),
         }
     }
 
-    fn replay(chunk: bytes::Bytes) -> Self {
+    fn replay(chunk: bytes::Bytes, status: u16) -> Self {
         Self {
             replay: [chunk].into(),
             inner: None,
+            status,
+            log_id: None,
         }
     }
 
@@ -216,7 +259,9 @@ impl StreamBody {
 
         match inner.next().await {
             Some(Ok(chunk)) => Ok(Some(chunk)),
-            Some(Err(err)) => Err(LarkError::Http(err)),
+            Some(Err(err)) => {
+                Err(TransportError::body(err, self.status, self.log_id.as_deref()).into())
+            }
             None => {
                 self.inner = None;
                 Ok(None)
@@ -283,9 +328,7 @@ fn prepare_request<'a>(
     }
     if let Some(token) = option.app_access_token.as_deref() {
         if config.client_assertion_provider.is_some() {
-            return Err(LarkError::ClientAssertion(
-                "AppAccessToken APIs are not available in ClientAssertion mode".into(),
-            ));
+            return Err(TokenError::AppTokenUnsupported.into());
         }
         return Ok(CredentialSource::Explicit(token));
     }
@@ -303,7 +346,7 @@ fn prepare_request<'a>(
 
 fn validate(config: &Config, api_req: &ApiReq, option: &RequestOption) -> Result<(), LarkError> {
     if config.app_id.is_empty() {
-        return Err(LarkError::IllegalParam("app_id is empty".to_string()));
+        return Err(LarkError::missing("app_id", "app_id is empty"));
     }
 
     let has_manual_token = option.user_access_token.is_some()
@@ -314,7 +357,7 @@ fn validate(config: &Config, api_req: &ApiReq, option: &RequestOption) -> Result
         && config.app_secret.is_empty()
         && !has_manual_token
     {
-        return Err(LarkError::IllegalParam("app_secret is empty".to_string()));
+        return Err(LarkError::missing("app_secret", "app_secret is empty"));
     }
 
     let requires_token = !api_req.supported_access_token_types.is_empty()
@@ -327,7 +370,7 @@ fn validate(config: &Config, api_req: &ApiReq, option: &RequestOption) -> Result
         && requires_token
         && !has_manual_token
     {
-        return Err(LarkError::IllegalParam("access token is empty".to_string()));
+        return Err(LarkError::missing("access_token", "access token is empty"));
     }
 
     if config.app_type == AppType::Marketplace {
@@ -341,19 +384,21 @@ fn validate(config: &Config, api_req: &ApiReq, option: &RequestOption) -> Result
                 .as_deref()
                 .is_none_or(|key| key.trim().is_empty())
         {
-            return Err(LarkError::IllegalParam("tenant key is empty".to_string()));
+            return Err(LarkError::missing("tenant_key", "tenant key is empty"));
         }
     }
 
     if let Some(ref headers) = option.headers {
         if headers.contains_key("X-Request-Id") {
-            return Err(LarkError::IllegalParam(
-                "use X-Request-Id as header key is not allowed".to_string(),
+            return Err(LarkError::unsupported(
+                "X-Request-Id",
+                "use X-Request-Id as header key is not allowed",
             ));
         }
         if headers.contains_key("Request-Id") {
-            return Err(LarkError::IllegalParam(
-                "use Request-Id as header key is not allowed".to_string(),
+            return Err(LarkError::unsupported(
+                "Request-Id",
+                "use Request-Id as header key is not allowed",
             ));
         }
     }
@@ -364,14 +409,10 @@ fn validate(config: &Config, api_req: &ApiReq, option: &RequestOption) -> Result
         if option.headers.as_ref().is_some_and(|headers| {
             headers.contains_key(http::header::AUTHORIZATION) || headers.contains_key("DPoP")
         }) {
-            return Err(LarkError::DPoPBinding(
-                "Authorization and DPoP headers cannot be overridden for a DPoP request".into(),
-            ));
+            return Err(DPoPError::HeaderConflict.into());
         }
         if option.user_access_token.as_deref() != Some(binding.access_token()) {
-            return Err(LarkError::DPoPBinding(
-                "user_access_token does not match the DPoP binding".to_string(),
-            ));
+            return Err(DPoPError::TokenMismatch.into());
         }
         if !api_req
             .supported_access_token_types
@@ -380,9 +421,7 @@ fn validate(config: &Config, api_req: &ApiReq, option: &RequestOption) -> Result
                 .supported_access_token_types
                 .contains(&AccessTokenType::None)
         {
-            return Err(LarkError::DPoPBinding(
-                "the request does not select a user access token".to_string(),
-            ));
+            return Err(DPoPError::WrongTokenKind.into());
         }
     }
 
@@ -398,18 +437,21 @@ fn validate_token_type(
     }
 
     if option.user_access_token.is_some() && !supported.contains(&AccessTokenType::User) {
-        return Err(LarkError::IllegalParam(
-            "user access token is not supported for this API".to_string(),
+        return Err(LarkError::unsupported(
+            "user_access_token",
+            "user access token is not supported for this API",
         ));
     }
     if option.tenant_access_token.is_some() && !supported.contains(&AccessTokenType::Tenant) {
-        return Err(LarkError::IllegalParam(
-            "tenant access token is not supported for this API".to_string(),
+        return Err(LarkError::unsupported(
+            "tenant_access_token",
+            "tenant access token is not supported for this API",
         ));
     }
     if option.app_access_token.is_some() && !supported.contains(&AccessTokenType::App) {
-        return Err(LarkError::IllegalParam(
-            "app access token is not supported for this API".to_string(),
+        return Err(LarkError::unsupported(
+            "app_access_token",
+            "app access token is not supported for this API",
         ));
     }
 
@@ -422,7 +464,7 @@ async fn do_request(
     option: &RequestOption,
     source: CredentialSource<'_>,
     policy: RequestPolicy,
-) -> Result<ApiResp, LarkError> {
+) -> Result<RequestOutcome<ApiResp>, LarkError> {
     // Resolve a delivery once so even a stateful gateway cannot change the
     // target between SDK attempts. Authentication proofs are still fresh.
     let destination = match policy.sensitive {
@@ -433,27 +475,34 @@ async fn do_request(
         Some(url) => SendMode::Delivery(policy, url),
         None => SendMode::Resource(policy),
     };
-    send_request(config, option, source, policy, |credentials| async move {
-        let mut attempt = option.clone();
-        if attempt.dpop_binding.is_none() {
-            attempt.dpop_binding = credentials.binding;
-        }
-        let resp = raw_send_inner(
-            config,
-            api_req,
-            &attempt,
-            credentials.token.as_deref(),
-            mode,
-        )
-        .await?;
-        let Some(error) = token_rejection(config, &resp, mode).await else {
-            return Ok(RequestAttempt::Done(resp));
-        };
-        Ok(RequestAttempt::TokenRejected(
-            error.into(),
-            credentials.token,
-        ))
-    })
+    send_request(
+        config,
+        option,
+        source,
+        policy,
+        &api_req.http_method,
+        |credentials| async move {
+            let mut attempt = option.clone();
+            if attempt.dpop_binding.is_none() {
+                attempt.dpop_binding = credentials.binding;
+            }
+            let resp = raw_send_inner(
+                config,
+                api_req,
+                &attempt,
+                credentials.token.as_deref(),
+                mode,
+            )
+            .await?;
+            let Some(error) = token_rejection(config, &resp, mode).await else {
+                return Ok(AttemptOutcome::Done(resp));
+            };
+            Ok(AttemptOutcome::TokenRejected(
+                Box::new(error),
+                credentials.token,
+            ))
+        },
+    )
     .await
 }
 
@@ -468,10 +517,7 @@ fn token_rejection<'a>(
             return None;
         }
 
-        let raw_body = &resp.raw_body;
-        let Ok(mut code_err) = serde_json::from_slice::<CodeError>(raw_body) else {
-            return None;
-        };
+        let code_err = resp.token_rejection(mode.sensitive())?;
 
         if code_err.code == ERR_CODE_APP_TICKET_INVALID
             && !(config.app_type == AppType::Marketplace
@@ -480,29 +526,7 @@ fn token_rejection<'a>(
             let atm = AppTicketManager::new(config.token_cache.clone());
             let _ = atm.apply_app_ticket(config).await;
         }
-        if is_token_invalid_error(code_err.code) {
-            // A token rejection can bypass the resource decoder.
-            if let Some(resource) = mode.sensitive() {
-                let body_id = code_err
-                    .error
-                    .as_ref()
-                    .and_then(|info| info.log_id.as_deref());
-                return Some(resource.rejection(resp, code_err.code, body_id));
-            }
-            if let Some(id) = resp.diagnostic_id() {
-                let info = code_err.error.get_or_insert_with(Default::default);
-                if info
-                    .log_id
-                    .as_deref()
-                    .is_none_or(|value| value.trim().is_empty())
-                {
-                    info.log_id = Some(id.to_owned());
-                }
-            }
-            return Some(code_err);
-        }
-
-        None
+        is_token_invalid_error(code_err.code).then_some(code_err)
     })
 }
 
@@ -515,31 +539,74 @@ async fn do_request_stream(
     stream_mode: StreamMode,
 ) -> Result<StreamResp, LarkError> {
     let mode = SendMode::Resource(policy);
-    send_request(config, option, source, policy, |credentials| async move {
-        let mut attempt = option.clone();
-        if attempt.dpop_binding.is_none() {
-            attempt.dpop_binding = credentials.binding;
-        }
-        let resp = raw_send_stream_inner(
-            config,
-            api_req,
-            &attempt,
-            credentials.token.as_deref(),
-            mode,
-            stream_mode,
-        )
-        .await?;
-        Ok(match token_rejection(config, &resp.api_resp, mode).await {
-            Some(error) => RequestAttempt::TokenRejected(error.into(), credentials.token),
-            None => RequestAttempt::Done(resp),
-        })
-    })
+    send_request(
+        config,
+        option,
+        source,
+        policy,
+        &api_req.http_method,
+        |credentials| async move {
+            let mut attempt = option.clone();
+            if attempt.dpop_binding.is_none() {
+                attempt.dpop_binding = credentials.binding;
+            }
+            let resp = raw_send_stream_inner(
+                config,
+                api_req,
+                &attempt,
+                credentials.token.as_deref(),
+                mode,
+                stream_mode,
+            )
+            .await?;
+            Ok(match token_rejection(config, &resp.api_resp, mode).await {
+                Some(error) => AttemptOutcome::TokenRejected(Box::new(error), credentials.token),
+                None => AttemptOutcome::Done(resp),
+            })
+        },
+    )
     .await
+    .map(|outcome| outcome.value)
 }
 
-enum RequestAttempt<T> {
+enum AttemptOutcome<T> {
     Done(T),
-    TokenRejected(LarkError, Option<String>),
+    TokenRejected(Box<CodeError>, Option<String>),
+}
+
+struct RequestOutcome<T> {
+    value: T,
+    uncertain: Option<LarkError>,
+}
+
+fn after_attempt(error: LarkError, uncertain: Option<LarkError>) -> LarkError {
+    match uncertain {
+        Some(prior) if error.submission_state() != SubmissionState::Unconfirmed => {
+            LarkError::Unconfirmed {
+                prior: Box::new(prior),
+                source: Box::new(error),
+            }
+        }
+        _ => error,
+    }
+}
+
+// Keep request policy narrower than the public transient-error classifier.
+// A response timeout or reset may already have applied a write.
+fn transport_retry(error: &LarkError) -> bool {
+    match error {
+        LarkError::Transport(TransportError::Status { status: 504, .. }) => true,
+        LarkError::Transport(TransportError::Connection {
+            reason: ConnectionFailure::Io,
+            io: Some(io),
+        }) => matches!(
+            io.kind,
+            std::io::ErrorKind::ConnectionRefused
+                | std::io::ErrorKind::ConnectionReset
+                | std::io::ErrorKind::ConnectionAborted
+        ),
+        _ => false,
+    }
 }
 
 async fn send_request<T, F, Fut>(
@@ -547,50 +614,72 @@ async fn send_request<T, F, Fut>(
     option: &RequestOption,
     source: CredentialSource<'_>,
     policy: RequestPolicy,
+    method: &http::Method,
     mut send: F,
-) -> Result<T, LarkError>
+) -> Result<RequestOutcome<T>, LarkError>
 where
     F: FnMut(ResolvedCredentials) -> Fut,
-    Fut: Future<Output = Result<RequestAttempt<T>, LarkError>>,
+    Fut: Future<Output = Result<AttemptOutcome<T>, LarkError>>,
 {
     let attempts = match policy.replay {
         ReplayPolicy::Standard | ReplayPolicy::SameRequest => config.max_attempts,
         ReplayPolicy::Never => 1,
     };
     let mut refreshed: Option<ResolvedCredentials> = None;
-    for attempt in 1..=attempts {
+    let mut uncertain = None;
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
         let credentials = match &refreshed {
             // A failed cache write must not bring back a rejected token.
             Some(replacement) => replacement.clone(),
-            None => resolve_credentials(config, option, source, None).await?,
+            None => match resolve_credentials(config, option, source, None).await {
+                Ok(credentials) => credentials,
+                Err(error) => return Err(after_attempt(error.preflight(), uncertain)),
+            },
         };
         match send(credentials).await {
-            Ok(RequestAttempt::Done(value)) => return Ok(value),
-            Ok(RequestAttempt::TokenRejected(error, rejected)) => {
+            Ok(AttemptOutcome::Done(value)) => return Ok(RequestOutcome { value, uncertain }),
+            Ok(AttemptOutcome::TokenRejected(error, rejected)) => {
                 if refreshed.is_some()
                     || attempt == attempts
                     || !matches!(source, CredentialSource::App | CredentialSource::Tenant)
                 {
-                    return Err(error);
+                    return Err(after_attempt(LarkError::Api(error), uncertain));
                 }
                 let replacement =
-                    resolve_credentials(config, option, source, rejected.as_deref()).await?;
+                    match resolve_credentials(config, option, source, rejected.as_deref()).await {
+                        Ok(credentials) => credentials,
+                        Err(source) => {
+                            return Err(after_attempt(
+                                LarkError::Refresh {
+                                    rejection: error,
+                                    source: Box::new(source),
+                                },
+                                uncertain,
+                            ));
+                        }
+                    };
                 if !replacement
                     .token
                     .as_deref()
                     .is_some_and(|token| usable_token(token, rejected.as_deref()))
                 {
-                    return Err(error);
+                    return Err(after_attempt(LarkError::Api(error), uncertain));
                 }
                 refreshed = Some(replacement);
             }
-            Err(LarkError::DialFailed(_) | LarkError::ServerTimeout(_)) if attempt < attempts => {
-                continue;
+            Err(error) if attempt < attempts && transport_retry(&error) => {
+                if uncertain.is_none()
+                    && policy.may_write(method)
+                    && error.submission_state() == SubmissionState::Unconfirmed
+                {
+                    uncertain = Some(error);
+                }
             }
-            Err(error) => return Err(error),
+            Err(error) => return Err(after_attempt(error, uncertain)),
         }
     }
-    Err(LarkError::MaxRetries)
 }
 
 #[derive(Clone)]
@@ -716,9 +805,7 @@ impl HttpDiagnostics {
             url.set_path(template);
         }
         Self {
-            omit_bodies: mode == SendMode::OAuthGrantOnce
-                || resource.is_some()
-                || is_sensitive_token_path(url.path()),
+            omit_bodies: mode == SendMode::OAuthGrantOnce || resource.is_some(),
             url: url.into(),
         }
     }
@@ -747,37 +834,39 @@ fn receive_response<'a>(
                 .sensitive()
                 .is_some_and(SensitiveResource::decode_redirect)
         {
-            return Err(LarkError::Http(aioduct::Error::Status(status)));
+            return Err(
+                TransportError::status(status.as_u16(), received.response.headers()).into(),
+            );
         }
-        if let Err(error) = check_status_errors(
-            diagnostic_path(api_req, mode.sensitive()),
-            status.as_u16(),
-            received.response.headers(),
-        ) {
-            if mode
-                .sensitive()
-                .is_some_and(|resource| resource.gateway_diagnostics(&api_req.http_method))
+        if matches!(status.as_u16(), 429 | 504) {
+            let headers = received.response.headers();
+            let error = TransportError::status(status.as_u16(), headers);
+            let message = if status.as_u16() == 429 {
+                "rate limited (429)"
+            } else {
+                "server timeout (504)"
+            };
+            tracing::info!(
+                status = status.as_u16(),
+                diagnostic_id = diagnostic_header_id(headers),
+                "{message}"
+            );
+            if is_json_header(headers)
+                || mode
+                    .sensitive()
+                    .is_some_and(|resource| resource.gateway_diagnostics(&api_req.http_method))
             {
-                return Err(sensitive_gateway_diagnostics(
-                    error,
-                    received.response,
-                    received.body_timeout,
-                )
-                .await);
+                return Err(
+                    gateway_diagnostics(error, received.response, received.body_timeout)
+                        .await
+                        .into(),
+                );
             }
-            return Err(error);
+            return Err(error.into());
         }
 
         Ok(received)
     })
-}
-
-fn response_body_timeout(status: u16, headers: &http::HeaderMap) -> LarkError {
-    let mut message = format!("timed out reading response body (HTTP {status})");
-    if let Some(id) = diagnostic_header_id(headers) {
-        message.push_str(&format!(" (diagnostic ID: {id})"));
-    }
-    LarkError::ClientTimeout(message)
 }
 
 async fn raw_send_inner(
@@ -792,7 +881,30 @@ async fn raw_send_inner(
         response,
         body_timeout,
     } = receive_response(config, api_req, option, bearer_token, mode).await?;
+    let api_resp = buffer_response(response, body_timeout, mode.sensitive()).await?;
+    log_buffered_response(
+        config,
+        &diagnostics,
+        api_resp.status_code,
+        &api_resp.header,
+        &api_resp.raw_body,
+    );
+    Ok(api_resp)
+}
+
+pub(crate) async fn buffer_response(
+    response: aioduct::Response,
+    body_timeout: Duration,
+    sensitive: Option<SensitiveResource>,
+) -> Result<ApiResp, LarkError> {
     let status_code = response.status().as_u16();
+    // The OAuth and WebSocket bootstrap paths also use this reader directly.
+    if matches!(status_code, 429 | 504) {
+        let error = TransportError::status(status_code, response.headers());
+        return Err(gateway_diagnostics(error, response, body_timeout)
+            .await
+            .into());
+    }
     let mut api_resp = ApiResp {
         status_code,
         header: response.headers().clone(),
@@ -800,20 +912,15 @@ async fn raw_send_inner(
     };
     api_resp.raw_body = timeout(body_timeout, response.bytes())
         .await
-        .map_err(|_| response_body_timeout(status_code, &api_resp.header))?
-        .map_err(|error| match mode.sensitive() {
-            Some(resource) => resource.body_error(&api_resp),
-            None => LarkError::Http(error),
+        .map_err(|_| TransportError::body_timeout(status_code, &api_resp.header))?
+        .map_err(|error| match sensitive {
+            Some(SensitiveResource::Agent(_) | SensitiveResource::Coworker(_)) => {
+                crate::service::agent::AgentFailure::Read.error(Some(&api_resp))
+            }
+            _ => api_resp.body_error(error),
         })?
         .to_vec();
 
-    log_buffered_response(
-        config,
-        &diagnostics,
-        status_code,
-        &api_resp.header,
-        &api_resp.raw_body,
-    );
     Ok(api_resp)
 }
 
@@ -843,9 +950,16 @@ async fn raw_send_stream_inner(
                     .bytes()
                     .await
                     .map(|bytes| bytes.to_vec())
-                    .map_err(LarkError::Http);
+                    .map_err(|error| {
+                        LarkError::from(TransportError::body(
+                            error,
+                            status_code,
+                            diagnostic_header_id(&header),
+                        ))
+                    });
             };
-            let mut body = StreamBody::streaming(response.into_bytes_stream());
+            let mut body =
+                StreamBody::streaming(response.into_bytes_stream(), status_code, &header);
             let mut bytes = Vec::new();
             while bytes.len() < limit {
                 let Some(chunk) = body.next_chunk().await? else {
@@ -857,7 +971,7 @@ async fn raw_send_stream_inner(
         };
         let raw_body = timeout(body_timeout, read_error)
             .await
-            .map_err(|_| response_body_timeout(status_code, &header))??;
+            .map_err(|_| TransportError::body_timeout(status_code, &header))??;
         log_buffered_response(config, &diagnostics, status_code, &header, &raw_body);
 
         return Ok(StreamResp {
@@ -866,19 +980,19 @@ async fn raw_send_stream_inner(
                 header,
                 raw_body: raw_body.clone(),
             },
-            body: StreamBody::replay(bytes::Bytes::from(raw_body)),
+            body: StreamBody::replay(bytes::Bytes::from(raw_body), status_code),
         });
     }
 
     log_stream_response(config, &diagnostics.url, status_code);
 
     Ok(StreamResp {
+        body: StreamBody::streaming(response.into_bytes_stream(), status_code, &header),
         api_resp: ApiResp {
             status_code,
             header,
             raw_body: Vec::new(),
         },
-        body: StreamBody::streaming(response.into_bytes_stream()),
     })
 }
 
@@ -914,21 +1028,19 @@ async fn send_http_response(
     } else {
         &config.http_client
     };
-    let mut builder = client
-        .request(api_req.http_method.clone(), full_url)
-        .map_err(|e| LarkError::IllegalParam(format!("invalid url: {e}")))?;
+    let mut builder = client.request(api_req.http_method.clone(), full_url)?;
 
     builder = builder.header(UA_HEADER, HeaderValue::from_static(USER_AGENT));
 
     if let Some(ref id) = option.request_id {
         builder = builder
             .header_str(CUSTOM_REQUEST_ID, id.as_str())
-            .map_err(|e| LarkError::IllegalParam(format!("invalid request id header: {e}")))?;
+            .map_err(|_| LarkError::invalid_parameter("request_id"))?;
     } else {
         let id = uuid::Uuid::new_v4().to_string();
         builder = builder
             .header_str(CUSTOM_REQUEST_ID, &id)
-            .map_err(|e| LarkError::IllegalParam(format!("invalid request id header: {e}")))?;
+            .map_err(|_| LarkError::invalid_parameter("request_id"))?;
     }
 
     if let Some(token) = bearer_token.filter(|_| option.dpop_binding.is_none()) {
@@ -940,7 +1052,7 @@ async fn send_http_response(
     {
         builder = builder
             .header_str("X-Lark-Helpdesk-Authorization", auth_token.as_str())
-            .map_err(|e| LarkError::IllegalParam(format!("invalid helpdesk header: {e}")))?;
+            .map_err(|_| LarkError::invalid_parameter("helpdesk_auth_token"))?;
     }
 
     for (key, value) in &config.default_headers {
@@ -954,24 +1066,20 @@ async fn send_http_response(
 
     if let Some(binding) = &option.dpop_binding {
         if bearer_token != Some(binding.access_token()) {
-            return Err(LarkError::DPoPBinding(
-                "selected token does not match the DPoP binding".to_string(),
-            ));
+            return Err(DPoPError::TokenMismatch.into());
         }
         let now = config.dpop_clock.now_unix_seconds()?;
         let proof = binding.proof(api_req.http_method.as_str(), full_url, now)?;
         builder = builder
             .header_str("Authorization", &format!("DPoP {}", binding.access_token()))
-            .map_err(|e| LarkError::DPoPBinding(format!("invalid DPoP authorization: {e}")))?
+            .map_err(|_| DPoPError::InvalidAuthorization)?
             .header_str("DPoP", &proof)
-            .map_err(|e| LarkError::DPoPBinding(format!("invalid DPoP proof header: {e}")))?;
+            .map_err(|_| DPoPError::InvalidProofHeader)?;
     }
 
     match &api_req.body {
         Some(ReqBody::Json(value)) => {
-            builder = builder.json(value).map_err(|e| {
-                LarkError::IllegalParam(format!("failed to serialize json body: {e}"))
-            })?;
+            builder = builder.json(value).map_err(LarkError::request_json)?;
         }
         Some(ReqBody::UrlEncoded(fields)) => {
             let body = url::form_urlencoded::Serializer::new(String::new())
@@ -1070,27 +1178,7 @@ async fn send_http_response(
     // aioduct's timeout ends at the headers. Only SDK-owned body reads
     // consume the rest of this attempt's budget.
     let started = Instant::now();
-    let response = builder.send().await.map_err(|e| {
-        let url = HttpDiagnostics::new(&e.url().to_string(), &api_req.http_method, mode).url;
-        let err = e.into_error();
-        match err {
-            aioduct::Error::Timeout => {
-                tracing::debug!(%url, "request timed out");
-                LarkError::ClientTimeout(format!("request timed out at {url}"))
-            }
-            aioduct::Error::Io(ref io_err)
-                if matches!(
-                    io_err.kind(),
-                    std::io::ErrorKind::ConnectionRefused
-                        | std::io::ErrorKind::ConnectionReset
-                        | std::io::ErrorKind::ConnectionAborted
-                ) =>
-            {
-                LarkError::DialFailed(format!("{err} at {url}"))
-            }
-            other => LarkError::Http(other),
-        }
-    })?;
+    let response = builder.send().await?;
 
     Ok(ReceivedResponse {
         diagnostics,
@@ -1099,75 +1187,12 @@ async fn send_http_response(
     })
 }
 
-fn check_status_errors(
-    path: &str,
-    status_code: u16,
-    headers: &http::HeaderMap,
-) -> Result<(), LarkError> {
-    if status_code == 504 {
-        let log_id = headers
-            .get("X-Tt-Logid")
-            .or_else(|| headers.get("X-Request-Id"))
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("");
-        tracing::info!(
-            %path,
-            log_id = %log_id,
-            "server timeout (504)"
-        );
-        return Err(LarkError::ServerTimeout(
-            "server returned 504 Gateway Timeout".to_string(),
-        ));
-    }
-
-    if status_code == 429 {
-        let log_id = headers
-            .get("X-Tt-Logid")
-            .or_else(|| headers.get("X-Request-Id"))
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("");
-        tracing::info!(
-            %path,
-            log_id = %log_id,
-            "rate limited (429)"
-        );
-        return Err(LarkError::RateLimited(
-            "server returned 429 Too Many Requests".to_string(),
-        ));
-    }
-
-    Ok(())
-}
-
-async fn sensitive_gateway_diagnostics(
-    error: LarkError,
+async fn gateway_diagnostics(
+    mut error: TransportError,
     response: aioduct::Response,
-    timeout: std::time::Duration,
-) -> LarkError {
-    let (mut message, kind): (String, fn(String) -> LarkError) = match error {
-        LarkError::RateLimited(message) => (message, LarkError::RateLimited),
-        LarkError::ServerTimeout(message) => (message, LarkError::ServerTimeout),
-        error => return error,
-    };
-    let headers = response.headers();
-    let diagnostic_header = |name: &str| {
-        headers
-            .get(name)?
-            .to_str()
-            .ok()
-            .filter(|id| !id.trim().is_empty())
-    };
-    let request_id = diagnostic_header(crate::constants::HTTP_HEADER_KEY_REQUEST_ID)
-        .or_else(|| diagnostic_header(crate::constants::HTTP_HEADER_REQUEST_ID));
-    let log_id = diagnostic_header(crate::constants::HTTP_HEADER_KEY_LOG_ID);
-    for (label, id) in [("request ID", request_id), ("log ID", log_id)] {
-        if let Some(id) = id {
-            message.push_str(&format!(" ({label}: {id})"));
-        }
-    }
-
-    // A gateway may interrupt or omit the body. Keep the HTTP error and any
-    // IDs in that case. Only a numeric platform code is read from the body.
+    remaining: Duration,
+) -> TransportError {
+    // Reading optional diagnostics must never replace the original 429 or 504.
     let read_code = async {
         const BODY_LIMIT: usize = 4 * 1024;
         let mut stream = response.into_bytes_stream();
@@ -1179,15 +1204,38 @@ async fn sensitive_gateway_diagnostics(
             }
             bytes.extend_from_slice(&chunk);
         }
-        let body: Value = serde_json::from_slice(&bytes).ok()?;
-        body.get("code")
-            .and_then(Value::as_i64)
-            .filter(|&code| code != 0)
+        #[derive(serde::Deserialize)]
+        struct Diagnostics {
+            code: Option<i64>,
+            error: Option<serde_json::Value>,
+            log_id: Option<serde_json::Value>,
+        }
+        let body: Diagnostics = serde_json::from_slice(&bytes).ok()?;
+        let id = [
+            body.log_id.as_ref(),
+            body.error.as_ref().and_then(|e| e.get("log_id")),
+        ]
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .find(|id| !id.trim().is_empty())
+        .map(str::to_owned);
+        Some((body.code.filter(|code| *code != 0), id))
     };
-    if let Ok(Some(code)) = tokio::time::timeout(timeout, read_code).await {
-        message.push_str(&format!(" (platform code: {code})"));
+    if let Ok(Some((api_code, body_id))) = timeout(remaining, read_code).await
+        && let TransportError::Status {
+            code,
+            log_id,
+            request_id,
+            ..
+        } = &mut error
+    {
+        *code = api_code;
+        if log_id.is_none() && request_id.is_none() {
+            *log_id = body_id;
+        }
     }
-    kind(message)
+    error
 }
 
 fn log_buffered_response(
@@ -1257,21 +1305,6 @@ fn response_body_for_debug<'a>(
     } else {
         format!("<binary> len {}", raw_body.len()).into()
     }
-}
-
-fn is_sensitive_token_path(path: &str) -> bool {
-    matches!(
-        path,
-        crate::constants::OAUTH_TOKEN_URL_PATH
-            | crate::constants::USER_OAUTH_TOKEN_URL_PATH
-            | crate::constants::DEVICE_AUTHORIZATION_URL_PATH
-            | crate::constants::TOKEN_REVOCATION_URL_PATH
-            | crate::constants::APP_ACCESS_TOKEN_INTERNAL_URL_PATH
-            | crate::constants::APP_ACCESS_TOKEN_URL_PATH
-            | crate::constants::TENANT_ACCESS_TOKEN_INTERNAL_URL_PATH
-            | crate::constants::TENANT_ACCESS_TOKEN_URL_PATH
-            | crate::constants::APPLY_APP_TICKET_PATH
-    )
 }
 
 fn redact_json_for_logging(value: &Value) -> Value {
@@ -1378,6 +1411,22 @@ mod tests {
 
     fn test_config() -> Config {
         Config::new("test_id", "test_secret")
+    }
+
+    #[test]
+    fn preserving_socket_details_does_not_expand_the_replay_policy() {
+        let reset =
+            || aioduct::Error::Io(std::io::Error::from(std::io::ErrorKind::ConnectionReset));
+        let direct = LarkError::from(reset());
+        let wrapped = LarkError::from(aioduct::Error::RemoteAddr {
+            remote_addr: "192.0.2.1:443".parse().unwrap(),
+            source: Box::new(reset()),
+        });
+        assert!(direct.is_retryable() && wrapped.is_retryable());
+        assert_eq!(direct.submission_state(), SubmissionState::Unconfirmed);
+        assert_eq!(wrapped.submission_state(), SubmissionState::Unconfirmed);
+        assert!(transport_retry(&direct));
+        assert!(!transport_retry(&wrapped));
     }
 
     #[test]

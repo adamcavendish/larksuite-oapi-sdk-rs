@@ -130,22 +130,25 @@ impl FieldDefinition {
                     | "default_value"
                     | "workflow_id"
             ) {
-                return Err(LarkError::IllegalParam(
-                    "reserved field setting name".into(),
+                return Err(LarkError::unsupported(
+                    "setting",
+                    "reserved field setting name",
                 ));
             }
         }
         if self.extra.contains_key("dynamic_options_source")
             && (self.options.is_some() || self.default_value.is_some())
         {
-            return Err(LarkError::IllegalParam(
-                "dynamic options cannot have static options or a default".into(),
+            return Err(LarkError::conflict(
+                "dynamic_options",
+                "dynamic options cannot have static options or a default",
             ));
         }
         if let Some(options) = &self.options {
             if options.len() > 10_000 {
-                return Err(LarkError::IllegalParam(
-                    "expected at most 10000 select options".into(),
+                return Err(LarkError::out_of_range(
+                    "options",
+                    "expected at most 10000 select options",
                 ));
             }
             for option in options {
@@ -209,9 +212,7 @@ impl TableResource<'_> {
     ) -> Result<CreateTableResp, LarkError> {
         required("table name", &body.name)?;
         if body.fields.is_empty() {
-            return Err(LarkError::IllegalParam(
-                "an initial field is required".into(),
-            ));
+            return Err(LarkError::missing("fields", "an initial field is required"));
         }
         for field in &body.fields {
             field.validate()?;
@@ -310,8 +311,9 @@ impl FieldResource<'_> {
     ) -> Result<UpdateFieldResp, LarkError> {
         field.validate()?;
         if field.extra.contains_key("dynamic_options_source") {
-            return Err(LarkError::IllegalParam(
-                "dynamic_options_source is only supported at creation".into(),
+            return Err(LarkError::unsupported(
+                "dynamic_options_source",
+                "dynamic_options_source is only supported at creation",
             ));
         }
         let option = with_app_id(self.config, option)?;
@@ -361,8 +363,9 @@ impl FieldResource<'_> {
     ) -> Result<SetButtonRuleResp, LarkError> {
         let workflow_id = workflow_id.trim();
         if !valid_id(workflow_id, "wkf") {
-            return Err(LarkError::IllegalParam(
-                "a public workflow ID is required".into(),
+            return Err(LarkError::missing(
+                "workflow_id",
+                "a public workflow ID is required",
             ));
         }
         self.write_button_rule(base_token, table_id, field_id, workflow_id, option)
@@ -390,8 +393,9 @@ impl FieldResource<'_> {
         option: &RequestOption,
     ) -> Result<SetButtonRuleResp, LarkError> {
         if !valid_id(field_id, "fld") {
-            return Err(LarkError::IllegalParam(
-                "a canonical field ID is required".into(),
+            return Err(LarkError::missing(
+                "field_id",
+                "a canonical field ID is required",
             ));
         }
         let option = with_app_id(self.config, option)?;

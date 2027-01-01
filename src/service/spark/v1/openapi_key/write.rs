@@ -4,7 +4,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use super::super::sensitive_response::{decode_response, invalid_response, required_segment};
+use super::super::sensitive_response::{decode_response, required_segment};
 use super::{OpenApiKeyInfo, OpenApiKeyResource, key_metadata};
 use crate::constants::AccessTokenType;
 use crate::error::LarkError;
@@ -25,8 +25,9 @@ impl<'a> OpenApiKeyRoute<'a> {
     /// The method must be uppercase and the path must not contain `..` or `//`.
     pub fn new(method: &'a str, path: &'a str) -> Result<Self, LarkError> {
         if !matches!(method, "GET" | "POST" | "PUT" | "PATCH" | "DELETE") {
-            return Err(LarkError::IllegalParam(
-                "unsupported OpenAPI key method".into(),
+            return Err(LarkError::unsupported(
+                "method",
+                "unsupported OpenAPI key method",
             ));
         }
         if !path.starts_with("/openapi/")
@@ -34,7 +35,7 @@ impl<'a> OpenApiKeyRoute<'a> {
             || path.contains("//")
             || path.contains(char::is_whitespace)
         {
-            return Err(LarkError::IllegalParam("invalid OpenAPI key route".into()));
+            return Err(LarkError::invalid("path", "invalid OpenAPI key route"));
         }
         Ok(Self {
             http_method: method,
@@ -94,13 +95,15 @@ struct KeyBody<'a> {
 impl KeyBody<'_> {
     fn validate(&self) -> Result<(), LarkError> {
         if self.name == Some("") {
-            return Err(LarkError::IllegalParam(
-                "a nonblank key name is required".into(),
+            return Err(LarkError::missing(
+                "key_name",
+                "a nonblank key name is required",
             ));
         }
         if self.name.is_none() && self.config.is_empty() {
-            return Err(LarkError::IllegalParam(
-                "a key update must change at least one field".into(),
+            return Err(LarkError::missing(
+                "key",
+                "a key update must change at least one field",
             ));
         }
         Ok(())
@@ -217,8 +220,8 @@ fn issued_key(
     response: &ApiResp,
     existing_id: Option<&str>,
 ) -> Result<IssuedOpenApiKey, LarkError> {
-    let data: Issuance = decode_response(resource, response)?
-        .ok_or_else(|| invalid_response(resource, response, "missing key issuance data"))?;
+    let data: Issuance =
+        decode_response(resource, response)?.ok_or_else(|| response.missing_field("data"))?;
     let info = data.info.unwrap_or_default();
     let nonblank = |s: &String| !s.trim().is_empty();
     let api_key_id = data
@@ -227,12 +230,12 @@ fn issued_key(
         .filter(nonblank)
         .or_else(|| info.api_key_id.filter(nonblank))
         .or_else(|| existing_id.map(str::to_owned))
-        .ok_or_else(|| invalid_response(resource, response, "missing key ID"))?;
+        .ok_or_else(|| response.missing_field("data.api_key_id"))?;
     let api_key = info
         .api_key
         .filter(nonblank)
         .or_else(|| data.fields.api_key.filter(nonblank))
-        .ok_or_else(|| invalid_response(resource, response, "missing issued key"))?;
+        .ok_or_else(|| response.missing_field("data.api_key"))?;
     Ok(IssuedOpenApiKey {
         api_key_id,
         api_key,

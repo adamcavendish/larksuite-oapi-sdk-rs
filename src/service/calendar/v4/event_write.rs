@@ -43,9 +43,7 @@ impl EventCheckIn {
 
     fn validate(&self) -> Result<(), LarkError> {
         if self.enable_check_in.is_none() {
-            return Err(LarkError::IllegalParam(
-                "enable_check_in is required".into(),
-            ));
+            return Err(LarkError::missing_parameter("enable_check_in"));
         }
         let start = self
             .check_in_start_time
@@ -61,8 +59,9 @@ impl EventCheckIn {
             // The event duration may be unknown on PATCH. Only reject a window
             // that is invalid for every positive event duration.
             if start_anchor >= end_anchor && start_offset >= end_offset {
-                return Err(LarkError::IllegalParam(
-                    "check-in must open before it closes".into(),
+                return Err(LarkError::conflict(
+                    "check_in",
+                    "check-in must open before it closes",
                 ));
             }
         }
@@ -88,16 +87,18 @@ impl CheckInTime {
 
     fn offset(&self) -> Result<(Anchor, i32), LarkError> {
         let Some(minutes @ (0 | 5 | 15 | 30 | 60)) = self.duration else {
-            return Err(LarkError::IllegalParam(
-                "invalid check-in duration in minutes".into(),
+            return Err(LarkError::out_of_range(
+                "duration",
+                "invalid check-in duration in minutes",
             ));
         };
         match self.time_type.as_deref() {
             Some("before_event_start") if minutes > 0 => Ok((Anchor::Start, -minutes)),
             Some("after_event_start") => Ok((Anchor::Start, minutes)),
             Some("after_event_end") => Ok((Anchor::End, minutes)),
-            _ => Err(LarkError::IllegalParam(
-                "invalid check-in time type or offset".into(),
+            _ => Err(LarkError::invalid(
+                "check_in",
+                "invalid check-in time type or offset",
             )),
         }
     }
@@ -154,19 +155,22 @@ impl<'a> EventWriteOptions<'a> {
         method: http::Method,
     ) -> Result<(), LarkError> {
         if description.is_some() && self.description_rich.is_some() {
-            return Err(LarkError::IllegalParam(
-                "description and description_rich are mutually exclusive".into(),
+            return Err(LarkError::conflict(
+                "description_rich",
+                "description and description_rich are mutually exclusive",
             ));
         }
         for change in self.attachments.unwrap_or_default() {
             if change.file_token.trim().is_empty() {
-                return Err(LarkError::IllegalParam(
-                    "file_token must not be blank".into(),
+                return Err(LarkError::missing(
+                    "file_token",
+                    "file_token must not be blank",
                 ));
             }
             if method == http::Method::POST && change.is_deleted == Some(true) {
-                return Err(LarkError::IllegalParam(
-                    "cannot remove attachments during creation".into(),
+                return Err(LarkError::conflict(
+                    "attachments",
+                    "cannot remove attachments during creation",
                 ));
             }
         }
@@ -259,15 +263,16 @@ impl<'a> DeleteEventQuery<'a> {
         instance: &'a Instance,
     ) -> Result<Self, LarkError> {
         let Some(event_id) = instance.event_id.as_deref() else {
-            return Err(LarkError::IllegalParam("missing exception event_id".into()));
+            return Err(LarkError::missing("event_id", "missing exception event_id"));
         };
         validate_path_id("calendar_id", calendar_id)?;
         validate_path_id("event_id", event_id)?;
         if instance.is_exception != Some(true)
             || instance.recurring_event_id.as_deref() == Some(event_id)
         {
-            return Err(LarkError::IllegalParam(
-                "expected a recurring event exception".into(),
+            return Err(LarkError::invalid(
+                "event",
+                "expected a recurring event exception",
             ));
         }
         Ok(Self {
@@ -328,8 +333,9 @@ impl ReplyEventReqBody {
         .iter()
         .any(|status| self.rsvp_status.as_deref() == Some(status.as_str()))
         {
-            return Err(LarkError::IllegalParam(
-                "expected an accept, decline or tentative RSVP".into(),
+            return Err(LarkError::invalid(
+                "rsvp",
+                "expected an accept, decline or tentative RSVP",
             ));
         }
         Ok(())

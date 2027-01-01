@@ -1,6 +1,6 @@
 use super::LarkClient;
 use crate::constants::AccessTokenType;
-use crate::error::LarkError;
+use crate::error::{LarkError, TransportError};
 use crate::req::{ApiReq, RequestOption};
 use crate::resp::{ApiResp, RawResponse};
 use crate::transport::{self, RequestPolicy};
@@ -53,6 +53,7 @@ impl LarkClient {
             api_req,
             option,
             RequestPolicy::for_request(&self.config, api_req),
+            transport::EnvelopeMode::Required,
         )
         .await
     }
@@ -70,21 +71,21 @@ impl LarkClient {
     }
 
     pub async fn download_file(&self, url: &str) -> Result<Vec<u8>, LarkError> {
+        let started = tokio::time::Instant::now();
         let resp = self
             .config
             .http_client
             .request(http::Method::GET, url)?
             .send()
-            .await
-            .map_err(|e| LarkError::Http(e.into_error()))?;
+            .await?;
 
         let status = resp.status();
-        let bytes = resp.bytes().await?;
-
         if !status.is_success() {
-            return Err(LarkError::Http(aioduct::Error::Status(status)));
+            return Err(TransportError::status(status.as_u16(), resp.headers()).into());
         }
-
-        Ok(bytes.to_vec())
+        let remaining = self.config.req_timeout.saturating_sub(started.elapsed());
+        Ok(transport::buffer_response(resp, remaining, None)
+            .await?
+            .raw_body)
     }
 }

@@ -89,7 +89,7 @@ async fn buffered_reply_times_out_after_the_first_body_byte() {
     .await
     .expect("buffered reply exceeded the outer deadline");
     assert!(
-        matches!(result, Err(LarkError::ClientTimeout(message)) if message.contains("reply-log"))
+        matches!(result, Err(error) if error.is_timeout() && error.log_id() == Some("reply-log"))
     );
     let requests = requests.lock().unwrap();
     assert_eq!(requests.len(), 1);
@@ -141,13 +141,19 @@ async fn stalled_body_after_slow_headers(status: u16) -> LarkError {
 #[tokio::test]
 async fn buffered_response_uses_only_the_time_left_after_headers() {
     let error = stalled_body_after_slow_headers(200).await;
-    assert!(matches!(error, LarkError::ClientTimeout(_)));
+    assert!(matches!(
+        error,
+        LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Timeout { .. })
+    ));
 }
 
 #[tokio::test]
 async fn buffered_gateway_diagnostics_preserve_the_status_at_the_attempt_deadline() {
     let error = stalled_body_after_slow_headers(504).await;
-    assert!(matches!(error, LarkError::ServerTimeout(_)));
+    assert!(matches!(
+        error,
+        LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status { status: 504, .. })
+    ));
 }
 
 #[tokio::test]
@@ -177,7 +183,12 @@ async fn download_timeout_covers_buffered_errors_but_leaves_successful_streams_o
         .await
         .expect("SDK-owned error body exceeded the outer deadline");
         if status == 400 {
-            assert!(matches!(result, Err(LarkError::ClientTimeout(_))));
+            assert!(matches!(
+                result,
+                Err(LarkError::Transport(
+                    larksuite_oapi_sdk_rs::TransportError::Timeout { .. }
+                ))
+            ));
             continue;
         }
         let mut body = result.unwrap().body;
@@ -380,7 +391,7 @@ async fn marketplace_client_assertion_requires_manual_token_when_cache_disabled(
     };
 
     let err = client.raw_request(&api_req, &option).await.unwrap_err();
-    assert!(matches!(err, LarkError::IllegalParam(message) if message == "access token is empty"));
+    assert!(matches!(err, LarkError::IllegalParam(message) if message.field == "access_token"));
     assert!(requests.lock().unwrap().is_empty());
 
     let option = RequestOption {
@@ -459,9 +470,10 @@ async fn transport_rejects_conflicting_dpop_headers() {
         ..Default::default()
     };
     let err = client.raw_request(&req, &option).await.unwrap_err();
-    assert!(
-        matches!(err, LarkError::DPoPBinding(message) if message.contains("cannot be overridden"))
-    );
+    assert!(matches!(
+        err,
+        LarkError::DPoPProof(larksuite_oapi_sdk_rs::DPoPError::HeaderConflict)
+    ));
 }
 
 #[tokio::test]
@@ -543,8 +555,12 @@ async fn typed_requests_classify_the_envelope_before_success_data() {
     assert_eq!(error.msg, "denied");
     assert_eq!(error.error.unwrap().log_id.as_deref(), Some("response-log"));
     assert!(matches!(
-        client.raw_request_typed::<TestData>(&request, &option).await,
-        Err(LarkError::Http(aioduct::Error::Status(status))) if status == 502
+        client
+            .raw_request_typed::<TestData>(&request, &option)
+            .await,
+        Err(LarkError::Transport(
+            larksuite_oapi_sdk_rs::TransportError::Status { status: 502, .. }
+        ))
     ));
     assert!(matches!(
         client
@@ -670,7 +686,9 @@ async fn gateway_timeouts_consume_the_first_attempt_and_return_the_last_error() 
         let client = builder.build().unwrap();
         let req = ApiReq::new(http::Method::GET, "/open-apis/test");
         let result = client.raw_request(&req, &RequestOption::default()).await;
-        assert!(matches!(result, Err(LarkError::ServerTimeout(_))));
+        let error = result.unwrap_err();
+        assert_eq!(error.status(), Some(504));
+        assert!(error.is_timeout());
         assert_eq!(requests.lock().unwrap().len(), count);
     }
 }
@@ -696,7 +714,8 @@ async fn rate_limit_response_stops_before_the_next_attempt() {
         .raw_request(&api_req, &RequestOption::default())
         .await
         .unwrap_err();
-    assert!(matches!(err, LarkError::RateLimited(_)));
+    assert_eq!(err.status(), Some(429));
+    assert!(err.is_rate_limited());
     assert_eq!(requests.lock().unwrap().len(), 1);
 }
 

@@ -33,7 +33,9 @@ async fn feature_contract_and_no_replay() {
             .app
             .enable_feature("app/a", "data/base", KEY, &user)
             .await,
-        Err(LarkError::ServerTimeout(_))
+        Err(LarkError::Transport(
+            larksuite_oapi_sdk_rs::TransportError::Status { status: 504, .. }
+        ))
     ));
     let requests = requests.lock().unwrap();
     assert_eq!(requests.len(), 2);

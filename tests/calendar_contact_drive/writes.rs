@@ -243,11 +243,27 @@ async fn drive_writes_do_not_retry_redirect_or_refresh_a_rejected_credential() {
         ] {
             assert!(!format!("{error:?}").contains("private-echo"));
             match status {
-                504 => assert!(matches!(error, LarkError::ServerTimeout(_))),
-                429 => assert!(matches!(error, LarkError::RateLimited(_))),
-                307 => assert!(
-                    matches!(error, LarkError::Http(aioduct::Error::Status(code)) if code == 307)
-                ),
+                504 => assert!(matches!(
+                    error,
+                    LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status {
+                        status: 504,
+                        ..
+                    })
+                )),
+                429 => assert!(matches!(
+                    error,
+                    LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status {
+                        status: 429,
+                        ..
+                    })
+                )),
+                307 => assert!(matches!(
+                    error,
+                    LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status {
+                        status: 307,
+                        ..
+                    })
+                )),
                 _ => {
                     let LarkError::Api(err) = error else {
                         panic!("missing API error")
@@ -801,7 +817,10 @@ async fn event_creation_retries_only_with_the_original_query_key() {
         .create("cal", &body, Some("open_id"), &user())
         .await
         .unwrap_err();
-    assert!(matches!(err, LarkError::ServerTimeout(_)));
+    assert!(matches!(
+        err,
+        LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status { status: 504, .. })
+    ));
     assert_eq!(requests.lock().unwrap().len(), 1);
     let query = CreateEventQuery::new("文/%", &body)
         .user_id_type("open_id")
@@ -847,7 +866,10 @@ async fn event_creation_never_redirects_or_retries_an_explicit_token_rejection()
     let keyed = query.idempotency_key("stable");
     for create in [query, keyed] {
         let err = events.create_by_query(&create, &user()).await.unwrap_err();
-        assert!(matches!(err,LarkError::Http(aioduct::Error::Status(code)) if code == 307));
+        assert!(matches!(
+            err,
+            LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status { status: 307, .. })
+        ));
     }
     let err = events.create_by_query(&keyed, &user()).await.unwrap_err();
     assert!(matches!(err,LarkError::Api(e) if e.code==99991663));
@@ -995,10 +1017,15 @@ async fn event_updates_never_replay_notifications_or_follow_redirects() {
     let query = PatchEventQuery::new("cal", "event", &body);
     assert!(matches!(
         events.patch("cal", "event", &body, None, &user()).await,
-        Err(LarkError::ServerTimeout(_))
+        Err(LarkError::Transport(
+            larksuite_oapi_sdk_rs::TransportError::Status { status: 504, .. }
+        ))
     ));
     let redirect = events.patch_by_query(&query, &tenant()).await.unwrap_err();
-    assert!(matches!(redirect, LarkError::Http(aioduct::Error::Status(code)) if code == 307));
+    assert!(matches!(
+        redirect,
+        LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status { status: 307, .. })
+    ));
     let expired = events.patch_by_query(&query, &user()).await.unwrap_err();
     assert!(matches!(expired, LarkError::Api(e) if e.code == 99991663));
     assert_eq!(requests.lock().unwrap().len(), 3);
@@ -1325,10 +1352,20 @@ async fn attendee_writes_do_not_replay_on_timeout_redirect_or_rejected_token() {
                     .unwrap_err()
             };
             match attempt {
-                0 => assert!(matches!(error, LarkError::ServerTimeout(_))),
-                1 => assert!(
-                    matches!(error, LarkError::Http(aioduct::Error::Status(code)) if code == 307)
-                ),
+                0 => assert!(matches!(
+                    error,
+                    LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status {
+                        status: 504,
+                        ..
+                    })
+                )),
+                1 => assert!(matches!(
+                    error,
+                    LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status {
+                        status: 307,
+                        ..
+                    })
+                )),
                 _ => assert!(matches!(error, LarkError::Api(e) if e.code == 99991663)),
             }
         }
@@ -1724,10 +1761,20 @@ async fn calendar_deletes_and_replies_never_replay_or_follow_redirects() {
                     .unwrap_err()
             };
             match attempt {
-                0 => assert!(matches!(error, LarkError::ServerTimeout(_))),
-                1 => assert!(
-                    matches!(error, LarkError::Http(aioduct::Error::Status(code)) if code == 307)
-                ),
+                0 => assert!(matches!(
+                    error,
+                    LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status {
+                        status: 504,
+                        ..
+                    })
+                )),
+                1 => assert!(matches!(
+                    error,
+                    LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status {
+                        status: 307,
+                        ..
+                    })
+                )),
                 _ => assert!(matches!(error, LarkError::Api(e) if e.code == 99991663)),
             }
         }

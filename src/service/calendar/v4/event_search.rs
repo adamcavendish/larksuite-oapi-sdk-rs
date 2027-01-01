@@ -197,8 +197,9 @@ impl CalendarEventResource<'_> {
             .page_size
             .is_some_and(|size| !(1..=30).contains(&size))
         {
-            return Err(LarkError::IllegalParam(
-                "page_size must be between 1 and 30".into(),
+            return Err(LarkError::out_of_range(
+                "page_size",
+                "page_size must be between 1 and 30",
             ));
         }
         RestRequest::new(

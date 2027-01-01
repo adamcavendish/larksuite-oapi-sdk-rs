@@ -17,6 +17,7 @@ Most examples use this shape:
 | Example | Service | Scenario | Required env vars | Command |
 | --- | --- | --- | --- | --- |
 | `client_config` | LarkClient | Build default and tuned clients with Go-SDK-style builder options | optional `APP_ID`, `APP_SECRET` | `cargo run --example client_config` |
+| `error_handling` | SDK errors | Distinguish timeouts, rejections and incomplete receipts before deciding whether to retry | none | `cargo run --example error_handling` |
 | `platform_gateway` | Platform routing | Route SDK-owned platform requests through a trusted enterprise gateway | none for compilation | `cargo run --example platform_gateway` |
 | `dpop_file_key_store` | DPoP | Implement application-owned persistent key storage and explicit rotation policy | none for compilation | `cargo run --example dpop_file_key_store` |
 | `raw_api` | Raw OpenAPI | Call endpoints through `ApiReq` with path/query params and explicit token mode | `APP_ID`, `APP_SECRET`, `USER_ID`, `USER_ACCESS_TOKEN`, optional `CHAT_ID` | `cargo run --example raw_api` |

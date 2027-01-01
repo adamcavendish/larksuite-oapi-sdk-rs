@@ -108,6 +108,12 @@ macro_rules! impl_resp {
             pub fn success(&self) -> bool {
                 self.code_error.success()
             }
+
+            /// Consume the response and require a non-null `data` field.
+            /// Empty strings, lists, and other present values are preserved.
+            pub fn into_data(self) -> Result<$data, $crate::LarkError> {
+                self.data.ok_or_else(|| self.api_resp.missing_field("data"))
+            }
         }
         impl $crate::service::common::FromRawResponse<$data> for $name {
             fn from_raw_response(
@@ -134,6 +140,12 @@ macro_rules! impl_resp {
             pub fn success(&self) -> bool {
                 self.api_resp.status_code == 200
                     && self.code_error.as_ref().is_none_or(|e| e.code == 0)
+            }
+
+            /// Consume the response and require a non-null `data` field.
+            /// Empty strings, lists, and other present values are preserved.
+            pub fn into_data(self) -> Result<crate::JsonValue, $crate::LarkError> {
+                self.data.ok_or_else(|| self.api_resp.missing_field("data"))
             }
         }
         impl $crate::service::common::FromV2Response<crate::JsonValue> for $name {
@@ -171,6 +183,12 @@ macro_rules! impl_resp_v2 {
         impl $name {
             pub fn success(&self) -> bool {
                 self.code_error.as_ref().is_none_or(|e| e.code == 0)
+            }
+
+            /// Consume the response and require a non-null `data` field.
+            /// Empty strings, lists, and other present values are preserved.
+            pub fn into_data(self) -> Result<$data, $crate::LarkError> {
+                self.data.ok_or_else(|| self.api_resp.missing_field("data"))
             }
         }
         impl $crate::service::common::FromV2Response<$data> for $name {

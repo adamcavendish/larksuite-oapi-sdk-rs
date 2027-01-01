@@ -6,7 +6,7 @@ use crate::constants::{
     AccessTokenType, DEVICE_AUTHORIZATION_URL_PATH, FEISHU_BASE_URL, FEISHU_OAUTH_BASE_URL,
     LARK_BASE_URL, LARK_OAUTH_BASE_URL, TOKEN_REVOCATION_URL_PATH, USER_OAUTH_TOKEN_URL_PATH,
 };
-use crate::error::LarkError;
+use crate::error::{LarkError, ResponseFieldFailure};
 use crate::req::{ApiReq, ReqBody, RequestOption};
 use crate::service::common::RestRequest;
 use crate::transport;
@@ -145,10 +145,10 @@ pub struct CreateRefreshAccessTokenReqBody {
 
 // ── Response wrappers ──
 
-impl_resp!(CreateAccessTokenResp, UserAccessTokenInfo);
-impl_resp!(CreateOidcAccessTokenResp, TokenInfo);
-impl_resp!(CreateOidcRefreshAccessTokenResp, TokenInfo);
-impl_resp!(CreateRefreshAccessTokenResp, UserAccessTokenInfo);
+impl_resp!(CreateAccessTokenResp, UserAccessTokenInfo, redacted);
+impl_resp!(CreateOidcAccessTokenResp, TokenInfo, redacted);
+impl_resp!(CreateOidcRefreshAccessTokenResp, TokenInfo, redacted);
+impl_resp!(CreateRefreshAccessTokenResp, UserAccessTokenInfo, redacted);
 impl_resp!(GetUserInfoResp, UserInfo);
 
 #[derive(Debug, Clone, Copy)]
@@ -391,39 +391,6 @@ impl AccessTokenResp {
     }
 }
 
-/// Error returned when the OAuth token endpoint responds with a non-success
-/// status or a non-zero `code` / non-empty `error` field.
-#[derive(Debug)]
-pub struct AccessTokenError {
-    pub api_resp: Option<crate::resp::ApiResp>,
-    pub code: i64,
-    pub error_type: String,
-    pub error_description: String,
-}
-
-impl std::fmt::Display for AccessTokenError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let msg = if !self.error_description.is_empty() {
-            &self.error_description
-        } else if !self.error_type.is_empty() {
-            &self.error_type
-        } else {
-            "access token request failed"
-        };
-        if let Some(ref api_resp) = self.api_resp {
-            write!(
-                f,
-                "statusCode:{}, code:{}, msg:{}",
-                api_resp.status_code, self.code, msg
-            )
-        } else {
-            write!(f, "code:{}, msg:{}", self.code, msg)
-        }
-    }
-}
-
-impl std::error::Error for AccessTokenError {}
-
 /// OAuth 2.0 access token client.
 ///
 /// Provides user OAuth authorization-code, refresh-token, device authorization,
@@ -476,7 +443,7 @@ impl<'a> AccessToken<'a> {
             .insert(
                 http::header::AUTHORIZATION,
                 http::HeaderValue::from_str(&basic_auth)
-                    .map_err(|err| LarkError::IllegalParam(err.to_string()))?,
+                    .map_err(|_| LarkError::invalid_parameter("Authorization"))?,
             );
 
         let mut fields = vec![("client_id".to_owned(), self.config.app_id.clone())];
@@ -513,9 +480,7 @@ impl<'a> AccessToken<'a> {
     ) -> Result<(), LarkError> {
         let app_secret = self.require_app_secret()?;
         if token.is_empty() {
-            return Err(LarkError::IllegalParam(
-                "token must not be empty".to_owned(),
-            ));
+            return Err(LarkError::missing("token", "token must not be empty"));
         }
 
         let mut fields = vec![
@@ -546,12 +511,15 @@ impl<'a> AccessToken<'a> {
             return Ok(());
         }
 
-        let response: OAuthErrorResponse = serde_json::from_slice(&api_resp.raw_body)
-            .map_err(|err| LarkError::Token(err.to_string()))?;
+        let response: OAuthErrorResponse =
+            accounts_oauth::decode_grant(&api_resp, "OAuth token revocation")?;
         if (200..300).contains(&api_resp.status_code) && !response.is_failure() {
             return Ok(());
         }
-        Err(oauth_response_error("revoke OAuth token", &response))
+        Err(accounts_oauth::grant_rejection(
+            &api_resp,
+            "OAuth token revocation",
+        ))
     }
 
     async fn send_oauth_request(
@@ -603,30 +571,13 @@ impl<'a> AccessToken<'a> {
     }
 
     fn decode_code_exchange(api_resp: crate::resp::ApiResp) -> Result<AccessTokenResp, LarkError> {
-        let resp_body: OAuthTokenResponseBody =
-            serde_json::from_slice(&api_resp.raw_body).unwrap_or_default();
-
+        const OPERATION: &str = "Authorization code exchange";
+        let resp_body: OAuthTokenResponseBody = accounts_oauth::decode_grant(&api_resp, OPERATION)?;
         if api_resp.status_code != 200 || resp_body.code != 0 || !resp_body.error.is_empty() {
-            let desc = if !resp_body.error_description.is_empty() {
-                resp_body.error_description.clone()
-            } else if !resp_body.error.is_empty() {
-                resp_body.error.clone()
-            } else {
-                String::new()
-            };
-            return Err(LarkError::Api(Box::new(crate::resp::CodeError {
-                code: resp_body.code,
-                msg: desc,
-                ..Default::default()
-            })));
+            return Err(accounts_oauth::grant_rejection(&api_resp, OPERATION));
         }
-
-        if resp_body.access_token.is_empty() {
-            return Err(LarkError::Api(Box::new(crate::resp::CodeError {
-                code: resp_body.code,
-                msg: "access_token is empty".to_string(),
-                ..Default::default()
-            })));
+        if resp_body.access_token.trim().is_empty() {
+            return Err(api_resp.missing_field("access_token"));
         }
 
         Ok(AccessTokenResp {
@@ -652,8 +603,9 @@ impl<'a> AccessToken<'a> {
 
     fn require_app_secret(&self) -> Result<&str, LarkError> {
         if self.config.app_secret.is_empty() {
-            return Err(LarkError::IllegalParam(
-                "AppSecret must be configured for user OAuth access-token APIs".to_owned(),
+            return Err(LarkError::missing(
+                "app_secret",
+                "AppSecret must be configured for user OAuth access-token APIs",
             ));
         }
         Ok(&self.config.app_secret)
@@ -714,8 +666,6 @@ struct OAuthTokenResponseBody {
     #[serde(default)]
     error: String,
     #[serde(default)]
-    error_description: String,
-    #[serde(default)]
     access_token: String,
     #[serde(default)]
     token_type: String,
@@ -734,26 +684,12 @@ struct OAuthErrorResponse {
     #[serde(default)]
     code: i64,
     #[serde(default)]
-    msg: String,
-    #[serde(default)]
     error: String,
-    #[serde(default)]
-    error_description: String,
 }
 
 impl OAuthErrorResponse {
     fn is_failure(&self) -> bool {
         self.code != 0 || !self.error.is_empty()
-    }
-
-    fn message(&self) -> &str {
-        if !self.error_description.is_empty() {
-            &self.error_description
-        } else if !self.error.is_empty() {
-            &self.error
-        } else {
-            &self.msg
-        }
     }
 }
 
@@ -782,18 +718,17 @@ impl DeviceAuthorizationResponse {
         if !(200..300).contains(&api_resp.status_code) || response.error.is_failure() {
             return Err(accounts_oauth::grant_rejection(api_resp, OPERATION));
         }
-        if response.device_code.trim().is_empty()
-            || response.user_code.trim().is_empty()
-            || response.verification_uri.trim().is_empty()
-        {
-            return Err(LarkError::Token(
-                "device authorization response is missing required fields".to_owned(),
-            ));
+        for (field, value) in [
+            ("device_code", &response.device_code),
+            ("user_code", &response.user_code),
+            ("verification_uri", &response.verification_uri),
+        ] {
+            if value.trim().is_empty() {
+                return Err(api_resp.missing_field(field));
+            }
         }
         if response.expires_in == 0 {
-            return Err(LarkError::Token(
-                "device authorization response has an invalid expires_in".to_owned(),
-            ));
+            return Err(api_resp.invalid_field("expires_in", ResponseFieldFailure::Invalid));
         }
 
         Ok(DeviceAuthorization {
@@ -821,14 +756,6 @@ fn oauth_accounts_base_url(base_url: &str) -> &str {
         LARK_BASE_URL => LARK_OAUTH_BASE_URL,
         custom_base_url => custom_base_url,
     }
-}
-
-fn oauth_response_error(operation: &str, response: &OAuthErrorResponse) -> LarkError {
-    LarkError::Api(Box::new(crate::resp::CodeError {
-        code: response.code,
-        msg: format!("{operation}: {}", response.message()),
-        ..Default::default()
-    }))
 }
 
 pub struct UserInfoResource<'a> {

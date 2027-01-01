@@ -245,7 +245,7 @@ async fn member_list_redacts_typed_and_raw_diagnostics_and_keeps_error_ids() {
     assert_eq!(error.error.unwrap().log_id.as_deref(), Some("safe-id"));
     for _ in 0..2 {
         let error = members.list(&query, &tenant()).await.unwrap_err();
-        assert!(matches!(error, LarkError::Http(_)));
+        assert!(matches!(error, LarkError::Transport(_)));
         assert!(!format!("{error:?} {error}").contains("private-"));
     }
     for path in [
@@ -582,11 +582,21 @@ async fn im_writes_never_replay_and_surface_platform_errors() {
         let (addr, server, requests) = mock_server_with_requests(vec![response]).await;
         for err in write_errors(&client_for(addr), &user()).await {
             if status == 504 {
-                assert!(matches!(err, LarkError::ServerTimeout(_)));
+                assert!(matches!(
+                    err,
+                    LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status {
+                        status: 504,
+                        ..
+                    })
+                ));
             } else if status == 307 {
-                assert!(
-                    matches!(err, LarkError::Http(aioduct::Error::Status(code)) if code == 307)
-                );
+                assert!(matches!(
+                    err,
+                    LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status {
+                        status: 307,
+                        ..
+                    })
+                ));
             } else {
                 assert!(matches!(err, LarkError::Api(error) if error.code == 9499));
             }

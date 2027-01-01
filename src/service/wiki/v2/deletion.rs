@@ -50,8 +50,9 @@ impl<'a> DeleteNodeQuery<'a> {
     ) -> Result<Self, LarkError> {
         validate_path_id("space_id", space_id)?;
         if node.space_id.as_deref() != Some(space_id) {
-            return Err(LarkError::IllegalParam(
-                "Wiki space does not match the resolved node".into(),
+            return Err(LarkError::conflict(
+                "space_id",
+                "Wiki space does not match the resolved node",
             ));
         }
         let token = match obj_type {
@@ -63,8 +64,9 @@ impl<'a> DeleteNodeQuery<'a> {
                 node.obj_token.as_deref()
             }
             _ => {
-                return Err(LarkError::IllegalParam(
-                    "Wiki deletion requires a node or a matching original document".into(),
+                return Err(LarkError::missing(
+                    "node_token",
+                    "Wiki deletion requires a node or a matching original document",
                 ));
             }
         }
@@ -111,7 +113,7 @@ async fn submit_delete(request: RestRequest<'_>) -> Result<WikiDeleteResp, LarkE
     {
         return Err(response
             .api_resp
-            .invalid_sensitive_response("Wiki deletion", "invalid task ID"));
+            .invalid_field("data.task_id", crate::ResponseFieldFailure::Invalid));
     }
     Ok(response)
 }

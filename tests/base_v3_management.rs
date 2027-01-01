@@ -347,7 +347,10 @@ async fn document_and_block_writes_reject_bad_inputs_and_never_replay() {
         sidebar.rename("b", "id", "New", &opt).await.unwrap_err(),
         sidebar.delete("b", "id", &opt).await.unwrap_err(),
     ] {
-        assert!(matches!(err, LarkError::ServerTimeout(_)));
+        assert!(matches!(
+            err,
+            LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status { status: 504, .. })
+        ));
     }
     assert_eq!(requests.lock().unwrap().len(), 6);
     server.abort();

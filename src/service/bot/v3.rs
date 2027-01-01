@@ -217,8 +217,9 @@ impl BotMenuBehavior {
                 Ok(())
             }
             (Some("target"), None, Some(link)) if link.is_valid() => Ok(()),
-            _ => Err(LarkError::IllegalParam(
-                "invalid bot menu action or payload".into(),
+            _ => Err(LarkError::invalid(
+                "action",
+                "invalid bot menu action or payload",
             )),
         }
     }
@@ -341,14 +342,16 @@ fn validate_items(
     total: &mut usize,
 ) -> Result<(), LarkError> {
     let Some((&limit, deeper)) = limits.split_first() else {
-        return Err(LarkError::IllegalParam(
-            "bot menu exceeds three levels".into(),
+        return Err(LarkError::out_of_range(
+            "menu",
+            "bot menu exceeds three levels",
         ));
     };
     *total += items.len();
     if items.is_empty() || items.len() > limit || *total > 100 {
-        return Err(LarkError::IllegalParam(
-            "invalid bot menu item count".into(),
+        return Err(LarkError::out_of_range(
+            "items",
+            "invalid bot menu item count",
         ));
     }
     for item in items {
@@ -367,9 +370,7 @@ fn validate_items(
                 .is_some_and(|tag| tag.chars().count() > 20)
             || item.icon.as_ref().is_some_and(|icon| !icon.is_valid())
         {
-            return Err(LarkError::IllegalParam(
-                "invalid bot menu item metadata".into(),
-            ));
+            return Err(LarkError::invalid("item", "invalid bot menu item metadata"));
         }
         match (&item.children, &item.behaviors) {
             (Some(children), None) => validate_items(children, deeper, total)?,
@@ -386,8 +387,9 @@ fn validate_items(
                         .count()
                         != 1
                 {
-                    return Err(LarkError::IllegalParam(
-                        "multiple bot menu actions require one primary action".into(),
+                    return Err(LarkError::missing(
+                        "primary_action",
+                        "multiple bot menu actions require one primary action",
                     ));
                 }
                 for action in actions {
@@ -395,8 +397,9 @@ fn validate_items(
                 }
             }
             _ => {
-                return Err(LarkError::IllegalParam(
-                    "expected either a submenu or actions matching the menu level".into(),
+                return Err(LarkError::conflict(
+                    "submenu",
+                    "expected either a submenu or actions matching the menu level",
                 ));
             }
         }
@@ -451,7 +454,7 @@ impl BotMenuResource<'_> {
     ) -> Result<RestRequest<'a>, LarkError> {
         validate_tenant_json(self.config, option)?;
         if user.user_id.trim().is_empty() {
-            return Err(LarkError::IllegalParam("user_id must not be blank".into()));
+            return Err(LarkError::missing("user_id", "user_id must not be blank"));
         }
         Ok(RestRequest::new(
             self.config,

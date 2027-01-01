@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::cache::Cache;
 use crate::crypto;
-use crate::error::LarkError;
+use crate::error::{EventError, JsonError, LarkError};
 
 mod callback;
 mod card_action;
@@ -93,13 +93,17 @@ impl DispatchOutcome {
 }
 
 impl EventResp {
-    pub fn success(body: impl Serialize) -> Self {
-        Self::json_bytes(200, serde_json::to_vec(&body).unwrap_or_default())
+    /// Serialize a successful webhook response, propagating encoding failures.
+    pub fn success(body: impl Serialize) -> Result<Self, LarkError> {
+        Ok(Self::json_bytes(
+            200,
+            serde_json::to_vec(&body).map_err(LarkError::json_encode)?,
+        ))
     }
 
     pub fn error(status: u16, msg: &str) -> Self {
         let body = serde_json::json!({ "msg": msg });
-        Self::json_bytes(status, serde_json::to_vec(&body).unwrap_or_default())
+        Self::json_bytes(status, body.to_string().into_bytes())
     }
 
     fn json_bytes(status_code: u16, body: Vec<u8>) -> Self {
@@ -250,7 +254,8 @@ impl std::fmt::Debug for WebhookCredentials {
 }
 
 /// A credential lookup failure without secret-bearing error details.
-#[derive(Debug, Clone, Copy, thiserror::Error)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 #[error("webhook credentials provider failed")]
 pub struct WebhookCredentialsError;
 
@@ -287,7 +292,7 @@ enum SignAlgorithm {
 }
 
 /// Internal result produced by [`DispatchPipeline::process`].
-enum PipelineResult {
+enum PipelineOutcome {
     /// URL verification challenge — return this response immediately.
     Challenge(EventResp),
     /// Decrypted, verified event body with the original request.
@@ -321,12 +326,12 @@ impl DispatchPipeline {
         }
     }
 
-    fn process(&self, req: EventReq) -> Result<PipelineResult, LarkError> {
+    fn process(&self, req: EventReq) -> Result<PipelineOutcome, LarkError> {
         let credentials = match &self.credentials_provider {
             Some(provider) => catch_unwind(AssertUnwindSafe(|| provider.credentials()))
                 .map_err(|_| WebhookCredentialsError)
                 .and_then(|result| result)
-                .map_err(|_| LarkError::Event(WebhookCredentialsError.to_string()))?,
+                .map_err(|_| EventError::Credentials)?,
             None => WebhookCredentials {
                 verification_token: self.verification_token.clone(),
                 encrypt_key: self.event_encrypt_key.clone(),
@@ -339,14 +344,14 @@ impl DispatchPipeline {
         &self,
         req: EventReq,
         credentials: &WebhookCredentials,
-    ) -> Result<PipelineResult, LarkError> {
-        let body_str = std::str::from_utf8(&req.body)
-            .map_err(|e| LarkError::Event(format!("invalid utf8 body: {e}")))?;
+    ) -> Result<PipelineOutcome, LarkError> {
+        let body_str =
+            std::str::from_utf8(&req.body).map_err(|_| LarkError::Event(EventError::Utf8))?;
 
         let body_str = decrypt_if_needed(&credentials.encrypt_key, body_str)?;
 
         let parsed: crate::JsonValue = serde_json::from_str(&body_str)
-            .map_err(|e| LarkError::Event(format!("failed to parse body: {e}")))?;
+            .map_err(|e| EventError::Body(JsonError::decode(e).redacted()))?;
 
         // Check for URL verification in both V2 ("req_type") and card ("type") shapes.
         let is_challenge = parsed.get("type").and_then(|v| v.as_str()) == Some("url_verification")
@@ -358,9 +363,9 @@ impl DispatchPipeline {
                 .get("challenge")
                 .and_then(|v| v.as_str())
                 .unwrap_or_default();
-            return Ok(PipelineResult::Challenge(EventResp::success(
+            return Ok(PipelineOutcome::Challenge(EventResp::success(
                 serde_json::json!({ "challenge": challenge }),
-            )));
+            )?));
         }
 
         if matches!(self.sign_algorithm, SignAlgorithm::Sha256)
@@ -388,9 +393,7 @@ impl DispatchPipeline {
                             &req.body,
                             &sig,
                         ) {
-                            return Err(LarkError::Event(
-                                "signature verification failed".to_string(),
-                            ));
+                            return Err(EventError::Signature.into());
                         }
                     }
                 }
@@ -404,16 +407,14 @@ impl DispatchPipeline {
                             &body_str,
                             &sig,
                         ) {
-                            return Err(LarkError::Event(
-                                "card signature verification failed".to_string(),
-                            ));
+                            return Err(EventError::CardSignature.into());
                         }
                     }
                 }
             }
         }
 
-        Ok(PipelineResult::Event { body_str, req })
+        Ok(PipelineOutcome::Event { body_str, req })
     }
 }
 
@@ -432,7 +433,19 @@ fn verify_webhook_token(
     if valid {
         Ok(())
     } else {
-        Err(LarkError::Event("verification token mismatch".into()))
+        Err(EventError::VerificationToken.into())
+    }
+}
+
+// Only forward SDK decoder classifications to webhook logs and responses.
+// A caller-provided error may contain platform text, arbitrary IDs or credentials.
+fn handler_error(error: LarkError) -> EventError {
+    match error {
+        LarkError::Event(EventError::Payload(error)) => EventError::Payload(error.redacted()),
+        LarkError::Event(EventError::Callback(error)) => EventError::Callback(error.redacted()),
+        #[cfg(feature = "channel")]
+        LarkError::Event(EventError::DeliveryPending) => EventError::DeliveryPending,
+        _ => EventError::Handler,
     }
 }
 
@@ -562,7 +575,6 @@ impl EventDispatcher {
     fn on_typed_callback<Req, Resp, F, Fut>(
         mut self,
         callback_type: impl Into<String>,
-        response_name: &'static str,
         handler: F,
     ) -> Self
     where
@@ -581,18 +593,14 @@ impl EventDispatcher {
                         Ok(req) => req,
                         Err(e) => {
                             return Box::pin(async move {
-                                Err(LarkError::Event(format!(
-                                    "failed to deserialize callback payload: {e}"
-                                )))
+                                Err(EventError::Callback(JsonError::decode(e).redacted()).into())
                             });
                         }
                     };
                     let fut = handler(req);
                     Box::pin(async move {
                         let resp = fut.await?;
-                        crate::JsonValue::from_serializable(resp).map_err(|e| {
-                            LarkError::Event(format!("serialize {response_name} response: {e}"))
-                        })
+                        crate::JsonValue::from_serializable(resp)
                     })
                 },
             );
@@ -630,7 +638,7 @@ impl EventDispatcher {
         F: Fn(CardActionTriggerRequest) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<CardActionTriggerResponse, LarkError>> + Send + 'static,
     {
-        self.on_typed_callback("card.action.trigger", "trigger", handler)
+        self.on_typed_callback("card.action.trigger", handler)
     }
 
     /// Register a typed handler for `url.preview.get` callbacks.
@@ -639,7 +647,7 @@ impl EventDispatcher {
         F: Fn(URLPreviewGetRequest) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<URLPreviewGetResponse, LarkError>> + Send + 'static,
     {
-        self.on_typed_callback("url.preview.get", "preview", handler)
+        self.on_typed_callback("url.preview.get", handler)
     }
 
     /// Extract the raw event payload from an [`EventReq`].
@@ -649,8 +657,8 @@ impl EventDispatcher {
     /// Uses static constructor credentials; dynamic providers apply only to
     /// complete HTTP requests through [`Self::handle`].
     pub fn parse_req(&self, req: &EventReq) -> Result<String, LarkError> {
-        let body_str = std::str::from_utf8(&req.body)
-            .map_err(|e| LarkError::Event(format!("invalid utf8 body: {e}")))?;
+        let body_str =
+            std::str::from_utf8(&req.body).map_err(|_| LarkError::Event(EventError::Utf8))?;
 
         if self.pipeline.event_encrypt_key.is_empty() {
             return Ok(body_str.to_string());
@@ -692,12 +700,12 @@ impl EventDispatcher {
         // payload. Never resolve HTTP credentials or apply HTTP preprocessing.
         let prepared = std::str::from_utf8(&req.body)
             .map(|body| body.to_owned())
-            .map_err(|e| LarkError::Event(format!("invalid utf8 body: {e}")))
-            .map(|body_str| PipelineResult::Event { body_str, req });
+            .map_err(|_| LarkError::Event(EventError::Utf8))
+            .map(|body_str| PipelineOutcome::Event { body_str, req });
         self.dispatch(prepared).await
     }
 
-    async fn dispatch(&self, prepared: Result<PipelineResult, LarkError>) -> DispatchOutcome {
+    async fn dispatch(&self, prepared: Result<PipelineOutcome, LarkError>) -> DispatchOutcome {
         match self.do_handle(prepared).await {
             Ok(outcome) => outcome,
             Err(e) => {
@@ -709,15 +717,15 @@ impl EventDispatcher {
 
     async fn do_handle(
         &self,
-        prepared: Result<PipelineResult, LarkError>,
+        prepared: Result<PipelineOutcome, LarkError>,
     ) -> Result<DispatchOutcome, LarkError> {
         let (body_str, req) = match prepared? {
-            PipelineResult::Challenge(resp) => return Ok(DispatchOutcome::Event(resp)),
-            PipelineResult::Event { body_str, req } => (body_str, req),
+            PipelineOutcome::Challenge(resp) => return Ok(DispatchOutcome::Event(resp)),
+            PipelineOutcome::Event { body_str, req } => (body_str, req),
         };
 
         let parsed: EventV2Body = serde_json::from_str(&body_str)
-            .map_err(|e| LarkError::Event(format!("failed to parse event body: {e}")))?;
+            .map_err(|e| EventError::Body(JsonError::decode(e).redacted()))?;
 
         let event_type = parsed
             .header
@@ -730,31 +738,29 @@ impl EventDispatcher {
 
         if let Some(handler) = self.callback_handlers.get(event_type) {
             let event_data = parsed.event.clone();
-            let resp_data = handler(event_data).await?;
-            return Ok(DispatchOutcome::Callback(EventResp::success(resp_data)));
+            let resp_data = handler(event_data).await.map_err(handler_error)?;
+            return Ok(DispatchOutcome::Callback(EventResp::success(resp_data)?));
         }
 
         if let Some(handler) = self.customized_event_handlers.get(event_type) {
-            handler(req, parsed).await?;
+            handler(req, parsed).await.map_err(handler_error)?;
             return Ok(DispatchOutcome::Event(EventResp::success(
                 serde_json::json!({ "msg": "success" }),
-            )));
+            )?));
         }
 
         if let Some(handler) = self.event_handlers.get(event_type) {
             let event_data = parsed.event.clone();
-            handler(event_data).await?;
+            handler(event_data).await.map_err(handler_error)?;
             return Ok(DispatchOutcome::Event(EventResp::success(
                 serde_json::json!({ "msg": "success" }),
-            )));
+            )?));
         }
 
-        tracing::warn!("no handler registered for event type: {event_type}");
+        tracing::warn!("no handler registered for event type");
         Ok(DispatchOutcome::Event(EventResp::success(
-            serde_json::json!(
-                { "msg": format!("no handler for event type: {event_type}") }
-            ),
-        )))
+            serde_json::json!({ "msg": "no handler for event type" }),
+        )?))
     }
 }
 
@@ -783,9 +789,7 @@ fn extract_signature_headers(
     let sig = get_header(headers, "X-Lark-Signature");
 
     if sig.is_empty() {
-        return Err(LarkError::Event(
-            "missing X-Lark-Signature header".to_string(),
-        ));
+        return Err(EventError::MissingSignature.into());
     }
 
     Ok((timestamp, nonce, sig))

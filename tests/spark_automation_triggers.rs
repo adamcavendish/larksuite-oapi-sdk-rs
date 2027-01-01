@@ -261,7 +261,13 @@ async fn reads_other_condition_types_and_preserves_unknown_trigger_types() {
         .await
         .unwrap_err();
     assert!(
-        error.to_string().contains("missing data.trigger"),
+        matches!(
+            error,
+            LarkError::MissingResponseField {
+                field: "data.trigger",
+                ..
+            }
+        ),
         "{error}"
     );
     let requests = requests.lock().unwrap();
@@ -352,18 +358,22 @@ async fn keeps_safe_platform_http_and_gateway_diagnostics() {
         && error.error.as_ref().and_then(|info| info.log_id.as_deref()) == Some("token-error"))
     );
     assert!(
-        matches!(&errors[2], LarkError::Http(_) if errors[2].to_string().contains("HTTP 502")
+        matches!(&errors[2], LarkError::Transport(_) if errors[2].to_string().contains("HTTP 502")
         && errors[2].to_string().contains("bad-gateway"))
     );
     assert!(
-        matches!(&errors[3], LarkError::RateLimited(msg) if msg.contains("42901") && msg.contains("(request ID: rate-gateway-id)"))
+        errors[3].status() == Some(429)
+            && errors[3].api_code() == Some(42901)
+            && matches!(errors[3].transport(), Some(larksuite_oapi_sdk_rs::TransportError::Status {request_id, ..}) if request_id.as_deref() == Some("rate-gateway-id"))
     );
     assert!(
-        matches!(&errors[4], LarkError::ServerTimeout(msg) if msg.contains("50401")
-            && msg.contains("(request ID: timeout-gateway-id)") && msg.contains("(log ID: timeout-log-id)"))
+        errors[4].status() == Some(504)
+            && errors[4].api_code() == Some(50401)
+            && matches!(errors[4].transport(), Some(larksuite_oapi_sdk_rs::TransportError::Status {request_id, ..}) if request_id.as_deref() == Some("timeout-gateway-id"))
+            && errors[4].log_id() == Some("timeout-log-id")
     );
     assert!(
-        matches!(&errors[5], LarkError::Http(_) if errors[5].to_string().contains("HTTP 502")
+        matches!(&errors[5], LarkError::Transport(_) if errors[5].to_string().contains("HTTP 502")
         && errors[5].to_string().contains("truncated"))
     );
     for error in errors {
@@ -787,7 +797,12 @@ mod writes {
                 .unwrap_err(),
             api.enable(APP, NAME, &opt).await.unwrap_err(),
         ] {
-            assert!(matches!(error, LarkError::Http(_)));
+            assert!(matches!(
+                error,
+                LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::InvalidResponse { .. })
+                    | LarkError::MissingResponseField { .. }
+                    | LarkError::InvalidResponseField { .. }
+            ));
             check_no_credentials(&format!("{error:?} {error}"));
         }
         assert_eq!(requests.lock().unwrap().len(), 6);
@@ -839,11 +854,17 @@ mod writes {
                 check_no_credentials(&format!("{error:?} {error}"));
                 match failure {
                     0 => assert!(
-                        matches!(error,LarkError::ServerTimeout(msg) if msg.contains("50401") && msg.contains("safe-timeout"))
+                        error.status() == Some(504)
+                            && error.api_code() == Some(50401)
+                            && error.log_id() == Some("safe-timeout")
                     ),
-                    1 => assert!(
-                        matches!(error,LarkError::Http(aioduct::Error::Status(code)) if code == 307)
-                    ),
+                    1 => assert!(matches!(
+                        error,
+                        LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status {
+                            status: 307,
+                            ..
+                        })
+                    )),
                     _ => {
                         let LarkError::Api(e) = error else {
                             panic!("expected token rejection")

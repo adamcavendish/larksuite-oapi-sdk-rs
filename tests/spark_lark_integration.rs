@@ -467,7 +467,13 @@ async fn writes_preserve_platform_or_http_errors_without_replay() {
                     .unwrap_err()
             };
             match status {
-                504 => assert!(matches!(error, LarkError::ServerTimeout(_))),
+                504 => assert!(matches!(
+                    error,
+                    LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status {
+                        status: 504,
+                        ..
+                    })
+                )),
                 200 => {
                     let LarkError::Api(error) = error else {
                         panic!("expected platform error, got {error:?}");
@@ -479,7 +485,7 @@ async fn writes_preserve_platform_or_http_errors_without_replay() {
                     );
                 }
                 _ => assert!(
-                    matches!(error, LarkError::Http(aioduct::Error::Status(code)) if code == *status),
+                    matches!(error, LarkError::Transport(larksuite_oapi_sdk_rs::TransportError::Status {status: code, ..}) if code == *status),
                     "{method} HTTP {status}: {error:?}"
                 ),
             }

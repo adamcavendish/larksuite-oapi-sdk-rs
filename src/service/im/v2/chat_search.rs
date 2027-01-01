@@ -147,20 +147,19 @@ impl<'a> SearchChatV2Query<'a> {
     fn validate(&self) -> Result<(), LarkError> {
         let filter = self.filter.unwrap_or_default();
         if self.query.is_none() && filter.member_ids.is_none() {
-            return Err(LarkError::IllegalParam(
-                "expected query or member_ids".into(),
-            ));
+            return Err(LarkError::missing("query", "expected query or member_ids"));
         }
         if self
             .query
             .is_some_and(|s| s.trim().is_empty() || s.chars().count() > 50)
         {
-            return Err(LarkError::IllegalParam(
-                "expected a nonblank query of up to 50 characters".into(),
+            return Err(LarkError::invalid(
+                "query",
+                "expected a nonblank query of up to 50 characters",
             ));
         }
         if self.user_id_type.is_some_and(|s| s.trim().is_empty()) {
-            return Err(LarkError::IllegalParam("blank user_id_type".into()));
+            return Err(LarkError::missing("user_id_type", "blank user_id_type"));
         }
         if let Some(ids) = filter.member_ids {
             let open_ids = self.user_id_type.unwrap_or("open_id") == "open_id";
@@ -171,27 +170,32 @@ impl<'a> SearchChatV2Query<'a> {
                         || (open_ids && (!id.starts_with("ou_") || id.len() == 3))
                 })
             {
-                return Err(LarkError::IllegalParam(
-                    "expected 1–50 valid member IDs".into(),
+                return Err(LarkError::out_of_range(
+                    "member_ids",
+                    "expected 1–50 valid member IDs",
                 ));
             }
         }
         if filter.search_types.is_some_and(|types| types.is_empty()) {
-            return Err(LarkError::IllegalParam("empty search_types".into()));
+            return Err(LarkError::missing("search_types", "empty search_types"));
         }
         if let Some(modes) = filter.chat_modes
             && !matches!(modes, [_])
             && !matches!(modes, [a, b] if a != b)
         {
-            return Err(LarkError::IllegalParam(
-                "expected one or two distinct chat modes".into(),
+            return Err(LarkError::conflict(
+                "chat_modes",
+                "expected one or two distinct chat modes",
             ));
         }
         if self.page.page_size.is_some_and(|n| !(1..=100).contains(&n)) {
-            return Err(LarkError::IllegalParam("page_size must be 1–100".into()));
+            return Err(LarkError::out_of_range(
+                "page_size",
+                "page_size must be 1–100",
+            ));
         }
         if self.page.page_token.is_some_and(str::is_empty) {
-            return Err(LarkError::IllegalParam("empty page_token".into()));
+            return Err(LarkError::missing("page_token", "empty page_token"));
         }
         Ok(())
     }

@@ -102,8 +102,9 @@ impl MindnoteElement {
             MindnoteContent::Unknown { .. } => false,
         };
         if !valid || self.style.as_ref().is_some_and(|style| !style.is_object()) {
-            return Err(LarkError::IllegalParam(
-                "invalid Mindnote element or style".into(),
+            return Err(LarkError::invalid(
+                "element",
+                "invalid Mindnote element or style",
             ));
         }
         Ok(())
@@ -169,8 +170,9 @@ impl MindnoteNode {
                 .as_ref()
                 .is_some_and(|id| id.trim().is_empty())
         {
-            return Err(LarkError::IllegalParam(
-                "a node_id or parent_id is required".into(),
+            return Err(LarkError::missing(
+                "node_id",
+                "a node_id or parent_id is required",
             ));
         }
         if self
@@ -179,13 +181,16 @@ impl MindnoteNode {
             .flatten()
             .any(|image| image.token.trim().is_empty())
         {
-            return Err(LarkError::IllegalParam("image token is required".into()));
+            return Err(LarkError::missing("image_token", "image token is required"));
         }
         if !matches!(
             self.highlight.as_deref(),
             None | Some("red" | "yellow" | "pink" | "blue" | "cyan" | "olive" | "grey")
         ) {
-            return Err(LarkError::IllegalParam("invalid Mindnote highlight".into()));
+            return Err(LarkError::invalid(
+                "highlight",
+                "invalid Mindnote highlight",
+            ));
         }
         for element in self.texts.iter().chain(&self.notes).flatten() {
             element.validate()?;
@@ -247,7 +252,7 @@ impl NodeResource<'_> {
             user_id_type,
             None | Some("user_id" | "open_id" | "union_id")
         ) {
-            return Err(LarkError::IllegalParam("invalid user_id_type".into()));
+            return Err(LarkError::invalid_parameter("user_id_type"));
         }
         Ok(())
     }
@@ -304,8 +309,9 @@ impl NodeResource<'_> {
                 .client_token
                 .is_some_and(|token| token.trim().is_empty())
         {
-            return Err(LarkError::IllegalParam(
-                "nodes are required and client_token cannot be blank".into(),
+            return Err(LarkError::missing(
+                "nodes",
+                "nodes are required and client_token cannot be blank",
             ));
         }
         for node in body.nodes {
