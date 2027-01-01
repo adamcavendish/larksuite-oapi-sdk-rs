@@ -1,21 +1,21 @@
 use std::path::Path;
 
 use crate::card::PatchableCard;
+use crate::id::{FileKey, MessageId};
 use crate::service::common::{DownloadResp, EmptyResp};
 use crate::service::im::v1::{
     CreateFileResp, CreateImageResp, CreateMessageReqBody, CreateMessageResp, FileResource,
     ImageResource, MessageResource, MessageResourceDownload, MessageType, PatchMessageReqBody,
     ReplyMessageReqBody, ReplyMessageResp, UpdateMessageReqBody,
 };
+use crate::service::im::{MessageResourceKey, Recipient};
 use crate::{LarkClient, LarkError, RequestOption};
 
 use super::composition::{compose_mentions_text_prefix, markdown_to_post};
 use super::duration::{infer_audio_duration_ms, infer_video_duration_ms};
 use super::safety::{fetch_source_url, file_name_from_url};
 use super::stream::{StreamUpdate, split_markdown, text_content};
-use super::types::{
-    MediaKind, ReceiveIdType, SendInput, SendResult, SendTarget, UploadInput, UploadResult,
-};
+use super::types::{MediaKind, SendInput, SendResult, UploadInput};
 
 const DEFAULT_TEXT_CHUNK_LIMIT: usize = 20_000;
 
@@ -31,15 +31,14 @@ impl<'a> ChannelMessaging<'a> {
 
     pub async fn send_text(
         &self,
-        target: &SendTarget,
+        target: &Recipient,
         text: &str,
         option: &RequestOption,
     ) -> Result<CreateMessageResp, LarkError> {
         self.message_resource()
             .create(
-                &target.receive_id_type,
                 &CreateMessageReqBody {
-                    receive_id: Some(target.receive_id.clone()),
+                    receive_id: target.clone(),
                     msg_type: Some(MessageType::TEXT.to_string()),
                     content: Some(text_content(text)?),
                     uuid: None,
@@ -54,14 +53,17 @@ impl<'a> ChannelMessaging<'a> {
         input: &SendInput,
         option: &RequestOption,
     ) -> Result<SendResult, LarkError> {
-        let (receive_id_type, receive_id) = resolve_target(input)?;
+        let recipient = input
+            .recipient
+            .as_ref()
+            .ok_or_else(|| LarkError::missing_parameter("recipient"))?;
+        recipient.validate()?;
         let mut input = input.clone();
         validate_uuid(input.uuid.as_deref())?;
         self.prepare_uploads(&mut input, option).await?;
         let route = SendRoute {
-            receive_id_type: &receive_id_type,
-            receive_id: &receive_id,
-            reply_message_id: input.reply_message_id.as_deref(),
+            recipient,
+            reply_message_id: input.reply_message_id.as_ref(),
         };
 
         match build_payloads(&input)? {
@@ -103,7 +105,7 @@ impl<'a> ChannelMessaging<'a> {
     /// Reply to a message without retrying it as a top-level message.
     pub async fn reply(
         &self,
-        message_id: &str,
+        message_id: &MessageId,
         input: &SendInput,
         option: &RequestOption,
     ) -> Result<SendResult, LarkError> {
@@ -114,7 +116,7 @@ impl<'a> ChannelMessaging<'a> {
     /// Reply to a message in its topic without retrying it as a top-level message.
     pub async fn reply_in_thread(
         &self,
-        message_id: &str,
+        message_id: &MessageId,
         input: &SendInput,
         option: &RequestOption,
     ) -> Result<SendResult, LarkError> {
@@ -124,7 +126,7 @@ impl<'a> ChannelMessaging<'a> {
 
     pub async fn send_text_with_fallback(
         &self,
-        targets: &[SendTarget],
+        targets: &[Recipient],
         text: &str,
         option: &RequestOption,
     ) -> Result<CreateMessageResp, LarkError> {
@@ -150,7 +152,7 @@ impl<'a> ChannelMessaging<'a> {
 
     pub async fn reply_text(
         &self,
-        message_id: &str,
+        message_id: &MessageId,
         text: &str,
         reply_in_thread: bool,
         option: &RequestOption,
@@ -171,7 +173,7 @@ impl<'a> ChannelMessaging<'a> {
 
     pub async fn edit_text(
         &self,
-        message_id: &str,
+        message_id: &MessageId,
         text: &str,
         option: &RequestOption,
     ) -> Result<EmptyResp, LarkError> {
@@ -195,7 +197,7 @@ impl<'a> ChannelMessaging<'a> {
 
     pub async fn edit_card(
         &self,
-        message_id: &str,
+        message_id: &MessageId,
         card: &impl PatchableCard,
         option: &RequestOption,
     ) -> Result<EmptyResp, LarkError> {
@@ -207,7 +209,7 @@ impl<'a> ChannelMessaging<'a> {
 
     pub async fn send_markdown_chunks(
         &self,
-        target: &SendTarget,
+        target: &Recipient,
         markdown: &str,
         max_chars: usize,
         option: &RequestOption,
@@ -243,24 +245,22 @@ impl<'a> ChannelMessaging<'a> {
 
     pub async fn download_message_resource(
         &self,
-        message_id: &str,
-        file_key: &str,
-        resource_type: &str,
+        message_id: &MessageId,
+        key: MessageResourceKey<'_>,
         option: &RequestOption,
     ) -> Result<DownloadResp, LarkError> {
         self.message_resource_download()
-            .get(message_id, file_key, resource_type, option)
+            .get(message_id, key, option)
             .await
     }
 
     pub async fn download_file(
         &self,
-        message_id: &str,
-        file_key: &str,
-        media_type: &str,
+        message_id: &MessageId,
+        file_key: &FileKey,
         option: &RequestOption,
     ) -> Result<DownloadResp, LarkError> {
-        self.download_message_resource(message_id, file_key, media_type, option)
+        self.download_message_resource(message_id, MessageResourceKey::File(file_key), option)
             .await
     }
 
@@ -280,12 +280,12 @@ impl<'a> ChannelMessaging<'a> {
 
     async fn reply_with_threading(
         &self,
-        message_id: &str,
+        message_id: &MessageId,
         input: &SendInput,
         reply_in_thread: Option<bool>,
         option: &RequestOption,
     ) -> Result<SendResult, LarkError> {
-        validate_strict_reply_input(message_id, input)?;
+        validate_strict_reply_input(input)?;
         let mut input = input.clone();
         validate_uuid(input.uuid.as_deref())?;
         self.prepare_uploads(&mut input, option).await?;
@@ -348,7 +348,7 @@ impl<'a> ChannelMessaging<'a> {
             .image_path
             .as_deref()
             .is_some_and(|path| !path.is_empty())
-            && input.image_key.as_deref().is_none_or(str::is_empty)
+            && input.image_key.is_none()
         {
             let path = input.image_path.as_deref().unwrap();
             let data = std::fs::read(path)?;
@@ -358,8 +358,9 @@ impl<'a> ChannelMessaging<'a> {
             }
             input.image_key = Some(
                 resp.data
-                    .and_then(|data| data.image_key)
-                    .ok_or_else(|| resp.api_resp.missing_field("data.image_key"))?,
+                    .ok_or_else(|| resp.api_resp.missing_field("data"))?
+                    .image_key
+                    .into_response_field(&resp.api_resp, "data.image_key")?,
             );
         }
 
@@ -367,7 +368,7 @@ impl<'a> ChannelMessaging<'a> {
             .file_path
             .as_deref()
             .is_some_and(|path| !path.is_empty())
-            && input.file_key.as_deref().is_none_or(str::is_empty)
+            && input.file_key.is_none()
         {
             let path = input.file_path.as_deref().unwrap();
             let data = std::fs::read(path)?;
@@ -380,38 +381,34 @@ impl<'a> ChannelMessaging<'a> {
             }
             input.file_key = Some(
                 resp.data
-                    .and_then(|data| data.file_key)
-                    .ok_or_else(|| resp.api_resp.missing_field("data.file_key"))?,
+                    .ok_or_else(|| resp.api_resp.missing_field("data"))?
+                    .file_key
+                    .into_response_field(&resp.api_resp, "data.file_key")?,
             );
         }
 
-        if let Some(media) = input.media.as_ref().filter(|_| {
-            input.audio_key.as_deref().is_none_or(str::is_empty)
-                && input.video_key.as_deref().is_none_or(str::is_empty)
-                && input.file_key.as_deref().is_none_or(str::is_empty)
-                && input.image_key.as_deref().is_none_or(str::is_empty)
-        }) {
-            let uploaded = self.upload_media(media, option).await?;
-            match uploaded.kind {
-                Some(MediaKind::Image) => input.image_key = Some(uploaded.file_key),
-                Some(MediaKind::Audio) => input.audio_key = Some(uploaded.file_key),
-                Some(MediaKind::Video) => input.video_key = Some(uploaded.file_key),
-                Some(MediaKind::File) | None => input.file_key = Some(uploaded.file_key),
-            }
+        if input.audio_key.is_none()
+            && input.video_key.is_none()
+            && input.file_key.is_none()
+            && input.image_key.is_none()
+            && let Some(media) = input.media.take()
+        {
+            self.upload_media(media, input, option).await?;
         }
         Ok(())
     }
 
     async fn upload_media(
         &self,
-        input: &UploadInput,
+        input: UploadInput,
+        message: &mut SendInput,
         option: &RequestOption,
-    ) -> Result<UploadResult, LarkError> {
+    ) -> Result<(), LarkError> {
         let kind = input
             .kind
-            .ok_or_else(|| LarkError::missing("kind", "media kind is required"))?;
-        let data = if let Some(bytes) = &input.source_bytes {
-            bytes.clone()
+            .ok_or_else(|| LarkError::missing_parameter("kind"))?;
+        let data = if let Some(bytes) = input.source_bytes {
+            bytes
         } else if let Some(path) = input.source_path.as_deref().filter(|path| !path.is_empty()) {
             std::fs::read(path)?
         } else if let Some(url) = input.source_url.as_deref().filter(|url| !url.is_empty()) {
@@ -428,14 +425,13 @@ impl<'a> ChannelMessaging<'a> {
             if !resp.success() {
                 return Err(LarkError::Api(Box::new(resp.code_error)));
             }
-            return Ok(UploadResult {
-                kind: Some(kind),
-                file_key: resp
-                    .data
-                    .and_then(|data| data.image_key)
-                    .ok_or_else(|| resp.api_resp.missing_field("data.image_key"))?,
-                duration_ms: None,
-            });
+            message.image_key = Some(
+                resp.data
+                    .ok_or_else(|| resp.api_resp.missing_field("data"))?
+                    .image_key
+                    .into_response_field(&resp.api_resp, "data.image_key")?,
+            );
+            return Ok(());
         }
 
         let duration = match kind {
@@ -468,14 +464,20 @@ impl<'a> ChannelMessaging<'a> {
         if !resp.success() {
             return Err(LarkError::Api(Box::new(resp.code_error)));
         }
-        Ok(UploadResult {
-            kind: Some(kind),
-            file_key: resp
-                .data
-                .and_then(|data| data.file_key)
-                .ok_or_else(|| resp.api_resp.missing_field("data.file_key"))?,
-            duration_ms: duration,
-        })
+        let key = resp
+            .data
+            .ok_or_else(|| resp.api_resp.missing_field("data"))?
+            .file_key
+            .into_response_field(&resp.api_resp, "data.file_key")?;
+        match kind {
+            MediaKind::Audio => message.audio_key = Some(key),
+            MediaKind::Video => message.video_key = Some(key),
+            MediaKind::File => message.file_key = Some(key),
+            MediaKind::Image => {
+                return Err(LarkError::invalid_parameter("kind"));
+            }
+        }
+        Ok(())
     }
 
     async fn send_one_with_fallback(
@@ -535,7 +537,7 @@ impl<'a> ChannelMessaging<'a> {
         uuid: Option<&str>,
         option: &RequestOption,
     ) -> Result<SendResult, LarkError> {
-        if let Some(message_id) = route.reply_message_id.filter(|id| !id.is_empty()) {
+        if let Some(message_id) = route.reply_message_id {
             return self
                 .send_reply_one(message_id, msg_type, content, None, uuid, option)
                 .await;
@@ -544,9 +546,8 @@ impl<'a> ChannelMessaging<'a> {
         let resp = self
             .message_resource()
             .create(
-                route.receive_id_type,
                 &CreateMessageReqBody {
-                    receive_id: Some(route.receive_id.to_string()),
+                    receive_id: route.recipient.clone(),
                     msg_type: Some(msg_type.to_string()),
                     content: Some(content.to_string()),
                     uuid: uuid.map(str::to_string),
@@ -557,17 +558,28 @@ impl<'a> ChannelMessaging<'a> {
         if !resp.success() {
             return Err(LarkError::Api(Box::new(resp.code_error)));
         }
-        let data = resp.data.unwrap_or_default();
+        let data = resp
+            .data
+            .ok_or_else(|| resp.api_resp.missing_field("data"))?;
         Ok(SendResult {
-            message_id: data.message_id.unwrap_or_default(),
-            chat_id: data.chat_id,
+            message_id: data
+                .message_id
+                .into_response_field(&resp.api_resp, "data.message_id")?,
+            chat_id: data
+                .chat_id
+                .optional()
+                .map_err(|_| {
+                    resp.api_resp
+                        .invalid_field("data.chat_id", crate::error::ResponseFieldFailure::Invalid)
+                })?
+                .cloned(),
             chunk_ids: Vec::new(),
         })
     }
 
     async fn send_reply_one(
         &self,
-        message_id: &str,
+        message_id: &MessageId,
         msg_type: &str,
         content: &str,
         reply_in_thread: Option<bool>,
@@ -590,10 +602,21 @@ impl<'a> ChannelMessaging<'a> {
         if !resp.success() {
             return Err(LarkError::Api(Box::new(resp.code_error)));
         }
-        let data = resp.data.unwrap_or_default();
+        let data = resp
+            .data
+            .ok_or_else(|| resp.api_resp.missing_field("data"))?;
         Ok(SendResult {
-            message_id: data.message_id.unwrap_or_default(),
-            chat_id: data.chat_id,
+            message_id: data
+                .message_id
+                .into_response_field(&resp.api_resp, "data.message_id")?,
+            chat_id: data
+                .chat_id
+                .optional()
+                .map_err(|_| {
+                    resp.api_resp
+                        .invalid_field("data.chat_id", crate::error::ResponseFieldFailure::Invalid)
+                })?
+                .cloned(),
             chunk_ids: Vec::new(),
         })
     }
@@ -617,9 +640,8 @@ impl<'a> ChannelMessaging<'a> {
 
 #[derive(Clone, Copy)]
 struct SendRoute<'a> {
-    receive_id_type: &'a str,
-    receive_id: &'a str,
-    reply_message_id: Option<&'a str>,
+    recipient: &'a Recipient,
+    reply_message_id: Option<&'a MessageId>,
 }
 
 impl SendRoute<'_> {
@@ -631,39 +653,11 @@ impl SendRoute<'_> {
     }
 }
 
-fn resolve_target(input: &SendInput) -> Result<(String, String), LarkError> {
-    if let Some(receive_id) = input.receive_id.as_deref().filter(|id| !id.is_empty()) {
-        return Ok((
-            ReceiveIdType::detect(receive_id)?.as_str().to_string(),
-            receive_id.to_string(),
-        ));
-    }
-    if let Some(chat_id) = input.chat_id.as_deref().filter(|id| !id.is_empty()) {
-        return Ok((
-            ReceiveIdType::ChatId.as_str().to_string(),
-            chat_id.to_string(),
-        ));
-    }
-    if let Some(user_id) = input.user_id.as_deref().filter(|id| !id.is_empty()) {
-        return Ok((
-            ReceiveIdType::UserId.as_str().to_string(),
-            user_id.to_string(),
-        ));
-    }
-    Err(LarkError::missing(
-        "receive_id",
-        "ReceiveID, ChatID, or UserID must be provided",
-    ))
-}
-
-fn validate_strict_reply_input(message_id: &str, input: &SendInput) -> Result<(), LarkError> {
-    if message_id.is_empty() {
-        return Err(LarkError::missing_parameter("message_id"));
-    }
-    if input.receive_id.is_some() || input.chat_id.is_some() || input.user_id.is_some() {
+fn validate_strict_reply_input(input: &SendInput) -> Result<(), LarkError> {
+    if input.recipient.is_some() {
         return Err(LarkError::conflict(
-            "receive_id",
-            "strict channel replies must not set receive_id, chat_id, or user_id",
+            "recipient",
+            "strict channel replies must not set a recipient",
         ));
     }
     if input.reply_message_id.is_some() {
@@ -729,25 +723,25 @@ enum SendPayloads {
 }
 
 fn build_payloads(input: &SendInput) -> Result<SendPayloads, LarkError> {
-    if let Some(image_key) = non_empty(input.image_key.as_deref()) {
+    if let Some(image_key) = input.image_key.as_ref() {
         return single_json(
             MessageType::IMAGE,
             serde_json::json!({ "image_key": image_key }).into(),
         );
     }
-    if let Some(audio_key) = non_empty(input.audio_key.as_deref()) {
+    if let Some(audio_key) = input.audio_key.as_ref() {
         return single_json(
             MessageType::AUDIO,
             serde_json::json!({ "file_key": audio_key }).into(),
         );
     }
-    if let Some(video_key) = non_empty(input.video_key.as_deref()) {
+    if let Some(video_key) = input.video_key.as_ref() {
         return single_json(
             MessageType::MEDIA,
             serde_json::json!({ "file_key": video_key }).into(),
         );
     }
-    if let Some(file_key) = non_empty(input.file_key.as_deref()) {
+    if let Some(file_key) = input.file_key.as_ref() {
         return single_json(
             MessageType::FILE,
             serde_json::json!({ "file_key": file_key }).into(),
@@ -759,19 +753,19 @@ fn build_payloads(input: &SendInput) -> Result<SendPayloads, LarkError> {
     if let Some(post) = non_empty(input.post.as_deref()) {
         return Ok(single(MessageType::POST, post));
     }
-    if let Some(chat_id) = non_empty(input.share_chat_id.as_deref()) {
+    if let Some(chat_id) = input.share_chat_id.as_ref() {
         return single_json(
             MessageType::SHARE_CHAT,
             serde_json::json!({ "chat_id": chat_id }).into(),
         );
     }
-    if let Some(user_id) = non_empty(input.share_user_id.as_deref()) {
+    if let Some(user_id) = input.share_user_id.as_ref() {
         return single_json(
             MessageType::SHARE_USER,
             serde_json::json!({ "user_id": user_id }).into(),
         );
     }
-    if let Some(file_key) = non_empty(input.sticker_file_key.as_deref()) {
+    if let Some(file_key) = input.sticker_file_key.as_ref() {
         return single_json(
             MessageType::STICKER,
             serde_json::json!({ "file_key": file_key }).into(),

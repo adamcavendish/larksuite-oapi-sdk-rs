@@ -6,10 +6,10 @@ use crate::event::{CardActionTriggerResponse, EventDispatcher};
 use crate::events::im::{P2ChatMemberBotAddedV1, P2ChatMemberBotDeletedV1, P2MessageReceiveV1};
 use crate::{LarkClient, LarkError, RequestOption};
 
-use super::state::ChannelState;
+use super::state::{ChannelState, DeliveryOutcome};
 use super::types::{
-    BotMembership, BotMembershipAction, ChannelDecision, ChannelEvent, NormalizedCardAction,
-    NormalizedMessage, NormalizedReaction, ReactionAction, RejectEvent,
+    BotMembership, BotMembershipAction, ChannelEvent, NormalizedCardAction, NormalizedMessage,
+    NormalizedReaction, ReactionAction, RejectEvent,
 };
 
 pub(super) type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
@@ -126,13 +126,12 @@ pub(super) async fn emit_message_event(
     event: P2MessageReceiveV1,
 ) -> Result<(), LarkError> {
     let option = bot_identity_option_for_message(&event);
+    let mut message = NormalizedMessage::from_event(event)?;
     let _ = state.get_bot_identity(&client, &option).await;
 
-    let (decision, delivery) = state
-        .begin_delivery(event)
-        .map_err(|_| crate::EventError::DeliveryPending)?;
-    match decision {
-        ChannelDecision::Accepted(message) => {
+    match state.begin_delivery(&mut message) {
+        DeliveryOutcome::Pending(_) => Err(crate::EventError::DeliveryPending.into()),
+        DeliveryOutcome::Accepted(delivery) => {
             for handler in &handlers.messages {
                 handler(message.clone()).await?;
             }
@@ -140,7 +139,7 @@ pub(super) async fn emit_message_event(
             delivery.complete();
             Ok(())
         }
-        ChannelDecision::Rejected(reject) => {
+        DeliveryOutcome::Rejected(reject, delivery) => {
             delivery.complete();
             for handler in &handlers.rejected {
                 handler(reject.clone()).await?;

@@ -3,20 +3,21 @@ use serde::{Deserialize, Serialize};
 use crate::config::Config;
 use crate::constants::AccessTokenType;
 use crate::error::LarkError;
+use crate::id::{AppId, ChatId, ReceivedId};
 use crate::req::RequestOption;
 use crate::service::common::{PageQuery, RestRequest};
 
 #[derive(Debug, Clone, Copy)]
 #[non_exhaustive]
 pub struct ListChatJoinRequestsQuery<'a> {
-    pub chat_id: &'a str,
+    pub chat_id: &'a ChatId,
     /// ID format for applicants and inviters (`open_id`, `union_id`, or `user_id`).
     pub member_id_type: Option<&'a str>,
     pub page: PageQuery<'a>,
 }
 
 impl<'a> ListChatJoinRequestsQuery<'a> {
-    pub fn new(chat_id: &'a str) -> Self {
+    pub fn new(chat_id: &'a ChatId) -> Self {
         Self {
             chat_id,
             member_id_type: None,
@@ -35,15 +36,18 @@ impl<'a> ListChatJoinRequestsQuery<'a> {
     }
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 #[non_exhaustive]
 pub struct ChatJoinRequestMember {
     pub member_id: Option<String>,
     pub member_type: Option<String>,
     /// Application ID of a bot inviter, whose member ID may be absent.
-    pub app_id: Option<String>,
+    #[serde(default)]
+    pub app_id: ReceivedId<AppId>,
     pub name: Option<String>,
 }
+
+redacted_debug!(ChatJoinRequestMember);
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[non_exhaustive]
@@ -121,7 +125,7 @@ impl From<String> for ChatJoinRequestStatus {
     }
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 #[non_exhaustive]
 pub struct ChatJoinRequestResult {
     pub member_id: Option<String>,
@@ -131,6 +135,8 @@ pub struct ChatJoinRequestResult {
     pub error_message: Option<String>,
 }
 
+redacted_debug!(ChatJoinRequestResult);
+
 #[derive(Debug, Clone, Default, Deserialize)]
 #[non_exhaustive]
 pub struct HandleChatJoinRequestsRespData {
@@ -138,8 +144,16 @@ pub struct HandleChatJoinRequestsRespData {
     pub results: Option<Vec<ChatJoinRequestResult>>,
 }
 
-impl_resp!(ListChatJoinRequestsResp, ListChatJoinRequestsRespData);
-impl_resp!(HandleChatJoinRequestsResp, HandleChatJoinRequestsRespData);
+impl_resp!(
+    ListChatJoinRequestsResp,
+    ListChatJoinRequestsRespData,
+    redacted
+);
+impl_resp!(
+    HandleChatJoinRequestsResp,
+    HandleChatJoinRequestsRespData,
+    redacted
+);
 
 pub struct ChatJoinRequestsResource<'a> {
     pub(super) config: &'a Config,
@@ -163,7 +177,7 @@ impl ChatJoinRequestsResource<'_> {
             vec![AccessTokenType::User],
             option,
         )
-        .path_param("chat_id", query.chat_id)
+        .path_param("chat_id", query.chat_id.as_str())
         .query("member_id_type", query.member_id_type)
         .page_query(query.page)
         .send_response::<ListChatJoinRequestsRespData, ListChatJoinRequestsResp>()
@@ -180,7 +194,7 @@ impl ChatJoinRequestsResource<'_> {
     /// pending requests with [`Self::list`] before deciding what to retry.
     pub async fn handle(
         &self,
-        chat_id: &str,
+        chat_id: &ChatId,
         member_id_type: Option<&str>,
         items: &[ChatJoinRequestDecision<'_>],
         option: &RequestOption,
@@ -193,7 +207,7 @@ impl ChatJoinRequestsResource<'_> {
             vec![AccessTokenType::User],
             option,
         )
-        .path_param("chat_id", chat_id)
+        .path_param("chat_id", chat_id.as_str())
         .query("member_id_type", member_id_type)
         .json_body(&HandleChatJoinRequestsBody { items })?
         .without_replay()

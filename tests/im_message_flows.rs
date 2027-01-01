@@ -11,15 +11,18 @@ use larksuite_oapi_sdk_rs::card::v2::{
     Body as V2Body, Card as V2Card, CardDocument as V2CardDocument, Config as V2Config,
     Element as V2Element, Markdown as V2Markdown, ValidationError as V2ValidationError,
 };
+use larksuite_oapi_sdk_rs::events::im::P2MessageReceiveV1;
+use larksuite_oapi_sdk_rs::id::{ChatId, MessageId, ThreadId};
 use larksuite_oapi_sdk_rs::req::{ReqBody, RequestOption};
 use larksuite_oapi_sdk_rs::service::common::PageQuery;
 use larksuite_oapi_sdk_rs::service::go_compatibility::GoCompatibilityEndpoint;
 use larksuite_oapi_sdk_rs::service::im::v1::{
-    BatchMessageReactionsQuery, BatchQueryChatReqBody, CreateMessageReqBody, ForwardMessageReqBody,
-    ForwardThreadReqBody, GetMessageResourceDownloadQuery, ListMessageQuery,
+    ActorId, Attachment, BatchMessageReactionsQuery, BatchQueryChatReqBody,
+    CreateMessageReactionReqBody, CreateMessageReqBody, ForwardMessageReqBody,
+    ForwardThreadReqBody, GetMessageResourceDownloadQuery, ListMember, ListMessageQuery,
     MergeForwardMessageReqBody, MessageReactionQuery, MessageSendMode, MessageType,
-    MgetMessageQuery, PatchMessageReqBody, ReplyMessageReqBody, SearchMessageQuery,
-    UpdateMessageReqBody, V1,
+    MgetMessageQuery, Operator, PatchMessageReqBody, ReadUser, Recipient, ReplyMessageReqBody,
+    SearchMessageQuery, UpdateMessageReqBody, UrgentMessageReqBody, UserIdType, UserIds, V1,
 };
 use larksuite_oapi_sdk_rs::service::im::v2::{
     ChatSearchMode, ChatSearchSorter, ChatSearchType, SearchChatV2Query,
@@ -27,6 +30,10 @@ use larksuite_oapi_sdk_rs::service::im::v2::{
 use larksuite_oapi_sdk_rs::{AccessTokenType, ApiReq, LarkClient, LarkError};
 use serde_json::json;
 use tracing_subscriber::fmt::MakeWriter;
+
+fn chat_recipient(id: &str) -> Recipient {
+    Recipient::Chat(id.parse().unwrap())
+}
 
 fn div(content: impl Into<String>) -> Element {
     Element::Div(Div::new(Text::lark_md(content)))
@@ -52,8 +59,9 @@ fn client_for(addr: std::net::SocketAddr) -> LarkClient {
 
 #[test]
 fn non_exhaustive_message_type_wrapper_serializes_as_string() {
-    let known = CreateMessageReqBody::default().msg_type(MessageType::TEXT);
-    let custom = CreateMessageReqBody::default().msg_type(MessageType::new("future_type"));
+    let known = CreateMessageReqBody::new(chat_recipient("oc_target")).msg_type(MessageType::TEXT);
+    let custom = CreateMessageReqBody::new(chat_recipient("oc_target"))
+        .msg_type(MessageType::new("future_type"));
 
     assert_eq!(serde_json::to_value(known).unwrap()["msg_type"], "text");
     assert_eq!(
@@ -79,7 +87,7 @@ fn reply_in_thread_body_serializes() {
 
 #[test]
 fn message_request_uuid_builders_serialize() {
-    let create = CreateMessageReqBody::default().uuid("create-uuid");
+    let create = CreateMessageReqBody::new(chat_recipient("oc_target")).uuid("create-uuid");
     let reply = ReplyMessageReqBody::default()
         .reply_in_thread(true)
         .uuid("reply-uuid");
@@ -113,20 +121,15 @@ async fn im_writes_retry_after_504_only_with_a_nonblank_uuid() {
                 client
                     .im()
                     .message
-                    .reply("message", &body, &option)
+                    .reply(&"message".parse().unwrap(), &body, &option)
                     .await
                     .map(|_| ())
             } else {
                 let body = CreateMessageReqBody {
                     uuid: uuid.map(str::to_owned),
-                    ..Default::default()
+                    ..CreateMessageReqBody::new(chat_recipient("oc_target"))
                 };
-                client
-                    .im()
-                    .message
-                    .create("chat_id", &body, &option)
-                    .await
-                    .map(|_| ())
+                client.im().message.create(&body, &option).await.map(|_| ())
             };
             let requests = requests.lock().unwrap();
             if uuid == Some(" ") {
@@ -175,13 +178,12 @@ impl Forward {
         uuid: Option<&str>,
         option: &RequestOption,
     ) -> Result<(), LarkError> {
-        let receive_id = Some("oc_target".into());
+        let receive_id = chat_recipient("oc_target");
         match self {
             Self::Message => im
                 .message
                 .forward(
-                    "om/中%",
-                    "chat_id",
+                    &"om/中%".parse().unwrap(),
                     uuid,
                     &ForwardMessageReqBody { receive_id },
                     option,
@@ -191,11 +193,10 @@ impl Forward {
             Self::Merge => im
                 .message
                 .merge_forward(
-                    "chat_id",
                     uuid,
                     &MergeForwardMessageReqBody {
                         receive_id,
-                        message_id_list: Some(vec!["first".into(), "second".into()]),
+                        message_id_list: vec!["first".parse().unwrap(), "second".parse().unwrap()],
                     },
                     option,
                 )
@@ -204,8 +205,7 @@ impl Forward {
             Self::Thread => im
                 .thread
                 .forward(
-                    "omt/中%",
-                    "chat_id",
+                    &"omt/中%".parse().unwrap(),
                     uuid,
                     &ForwardThreadReqBody { receive_id },
                     option,
@@ -352,7 +352,7 @@ async fn user_send_mode_is_scoped_to_the_handle_and_serialized_in_all_five_bodie
     let client = client_for(addr);
     let option = batch_user();
     let create = CreateMessageReqBody {
-        receive_id: Some("oc_target".into()),
+        receive_id: chat_recipient("oc_target"),
         msg_type: Some("text".into()),
         content: Some(r#"{"text":"hello"}"#.into()),
         uuid: Some("create-id".into()),
@@ -369,11 +369,11 @@ async fn user_send_mode_is_scoped_to_the_handle_and_serialized_in_all_five_bodie
             Some(mode) => client.im().with_send_mode(mode),
             None => client.im(),
         };
+        im.message.create(&create, &option).await.unwrap();
         im.message
-            .create("chat_id", &create, &option)
+            .reply(&"om/中%".parse().unwrap(), &reply, &option)
             .await
             .unwrap();
-        im.message.reply("om/中%", &reply, &option).await.unwrap();
         for operation in Forward::ALL {
             operation.send(&im, Some("stable"), &option).await.unwrap();
         }
@@ -451,13 +451,20 @@ async fn user_send_mode_requires_user_json_before_io() {
         let im = sdk.im().with_send_mode(MessageSendMode::Delegated);
         assert!(matches!(
             im.message
-                .create("chat_id", &CreateMessageReqBody::default(), &option)
+                .create(
+                    &CreateMessageReqBody::new(chat_recipient("oc_target")),
+                    &option
+                )
                 .await,
             Err(LarkError::IllegalParam(_))
         ));
         assert!(matches!(
             im.message
-                .reply("om", &ReplyMessageReqBody::default(), &option)
+                .reply(
+                    &"om".parse().unwrap(),
+                    &ReplyMessageReqBody::default(),
+                    &option
+                )
                 .await,
             Err(LarkError::IllegalParam(_))
         ));
@@ -480,33 +487,20 @@ async fn im_write_ids_must_be_valid_path_segments_before_io() {
     let option = batch_user();
     for invalid in ["", " ", ".", ".."] {
         assert!(matches!(
-            im.message
-                .reply(invalid, &ReplyMessageReqBody::default(), &option)
-                .await,
+            invalid.parse::<MessageId>(),
             Err(LarkError::IllegalParam(_))
         ));
         assert!(matches!(
-            im.message
-                .forward(
-                    invalid,
-                    "chat_id",
-                    None,
-                    &ForwardMessageReqBody::default(),
-                    &option
-                )
-                .await,
+            invalid.parse::<ThreadId>(),
             Err(LarkError::IllegalParam(_))
         ));
         assert!(matches!(
-            im.thread
-                .forward(
-                    invalid,
-                    "chat_id",
-                    None,
-                    &ForwardThreadReqBody::default(),
-                    &option
-                )
-                .await,
+            invalid.parse::<ChatId>(),
+            Err(LarkError::IllegalParam(_))
+        ));
+        let message = CreateMessageReqBody::new(Recipient::Email(invalid.to_owned()));
+        assert!(matches!(
+            im.message.create(&message, &option).await,
             Err(LarkError::IllegalParam(_))
         ));
     }
@@ -610,10 +604,16 @@ async fn message_writes_reject_download_mode_and_preserve_platform_errors() {
     };
     let body = ReplyMessageReqBody::default();
     let im = client.im();
-    let result = im.message.reply("message", &body, &invalid).await;
+    let result = im
+        .message
+        .reply(&"message".parse().unwrap(), &body, &invalid)
+        .await;
     assert!(matches!(result, Err(LarkError::IllegalParam(_))));
     assert!(requests.lock().unwrap().is_empty());
-    let result = im.message.reply("message", &body, &batch_user()).await;
+    let result = im
+        .message
+        .reply(&"message".parse().unwrap(), &body, &batch_user())
+        .await;
     assert!(matches!(result, Err(LarkError::Api(error)) if error.code == 230001));
     assert_eq!(requests.lock().unwrap().len(), 1);
 }
@@ -635,18 +635,15 @@ async fn creates_and_replies_reject_redirects_with_or_without_a_key() {
                     ..Default::default()
                 };
                 im.message
-                    .reply("om", &body, &batch_user())
+                    .reply(&"om".parse().unwrap(), &body, &batch_user())
                     .await
                     .map(|_| ())
             } else {
                 let body = CreateMessageReqBody {
                     uuid: uuid.map(str::to_owned),
-                    ..Default::default()
+                    ..CreateMessageReqBody::new(chat_recipient("oc_target"))
                 };
-                im.message
-                    .create("chat_id", &body, &batch_user())
-                    .await
-                    .map(|_| ())
+                im.message.create(&body, &batch_user()).await.map(|_| ())
             };
             assert_eq!(result.unwrap_err().status(), Some(307));
             assert_eq!(requests.lock().unwrap().len(), 1);
@@ -688,7 +685,7 @@ fn card_can_be_sent_as_reply_and_patched_later() {
 #[test]
 fn interactive_message_update_requires_shared_card_patch() {
     let card = v1_document("Live", "Initial");
-    let create = CreateMessageReqBody::interactive_card("oc_group", &card).unwrap();
+    let create = CreateMessageReqBody::interactive_card(chat_recipient("oc_group"), &card).unwrap();
     let create_json = serde_json::to_value(&create).unwrap();
     assert_eq!(create_json["receive_id"], "oc_group");
     assert_eq!(create_json["msg_type"], "interactive");
@@ -699,7 +696,9 @@ fn interactive_message_update_requires_shared_card_patch() {
         let mut draft = Card::new();
         draft.config = update_multi.map(|shared| Config::new().update_multi(shared));
         let document = CardDocument::new(draft).unwrap();
-        assert!(CreateMessageReqBody::interactive_card("oc_group", &document).is_ok());
+        assert!(
+            CreateMessageReqBody::interactive_card(chat_recipient("oc_group"), &document).is_ok()
+        );
         assert!(matches!(
             PatchMessageReqBody::interactive_card(&document),
             Err(LarkError::IllegalParam(reason)) if reason.field == "config.update_multi"
@@ -716,7 +715,8 @@ fn card_json_v2_document_can_use_the_same_im_transport_seam() {
     )
     .expect("test Card JSON 2.0 document must be valid");
 
-    let create = CreateMessageReqBody::interactive_card("oc_group", &document).unwrap();
+    let create =
+        CreateMessageReqBody::interactive_card(chat_recipient("oc_group"), &document).unwrap();
     let content: serde_json::Value =
         serde_json::from_str(create.content.as_deref().expect("card content")).unwrap();
     assert_eq!(content["schema"], "2.0");
@@ -742,17 +742,20 @@ async fn reply_card_then_patch_uses_typed_im_methods() {
     let sent = client
         .im()
         .message
-        .reply("om_root", &body, &batch_tenant())
+        .reply(&"om_root".parse().unwrap(), &body, &batch_tenant())
         .await
         .unwrap();
-    assert_eq!(sent.data.unwrap().message_id.as_deref(), Some("om_live"));
+    assert_eq!(
+        sent.data.unwrap().message_id.valid().map(|id| id.as_str()),
+        Some("om_live")
+    );
 
     let final_card = v1_document("Done", "Final answer");
     let patch = PatchMessageReqBody::interactive_card(&final_card).unwrap();
     let patched = client
         .im()
         .message
-        .patch("om_live", &patch, &batch_tenant())
+        .patch(&"om_live".parse().unwrap(), &patch, &batch_tenant())
         .await
         .unwrap();
     assert!(patched.success());
@@ -795,10 +798,12 @@ async fn mget_repeats_ids_and_keeps_partial_results_and_sender_metadata() {
     .await;
     let client = client_for(addr);
     let messages = client.im().message;
-    let query = MgetMessageQuery::new(["om_a+/%", "om_missing", "om_z", "om_z"])
-        .unwrap()
-        .with_sender_name(true)
-        .raw_card_content(true);
+    let query = MgetMessageQuery::new(
+        ["om_a+/%", "om_missing", "om_z", "om_z"].map(|id| id.parse().unwrap()),
+    )
+    .unwrap()
+    .with_sender_name(true)
+    .raw_card_content(true);
     let items = messages
         .mget(&query, &batch_user())
         .await
@@ -808,18 +813,24 @@ async fn mget_repeats_ids_and_keeps_partial_results_and_sender_metadata() {
         .items
         .unwrap();
     assert_eq!(items.len(), 2);
-    assert_eq!(items[0].message_id.as_deref(), Some("om_z"));
+    assert_eq!(
+        items[0].message_id.valid().map(|id| id.as_str()),
+        Some("om_z")
+    );
     assert_eq!(
         items[0].body.as_ref().unwrap().content.as_deref(),
         Some("raw card")
     );
     let bot = items[0].sender.as_ref().unwrap();
-    assert_eq!(bot.id.as_deref(), Some("cli_bot"));
-    assert_eq!(bot.open_bot_id.as_deref(), Some("ou_bot"));
+    assert_eq!(bot.id.as_ref().and_then(|id| id.as_str()), Some("cli_bot"));
+    assert_eq!(
+        bot.open_bot_id.valid().map(|id| id.as_str()),
+        Some("ou_bot")
+    );
     assert_eq!(bot.sender_name.as_deref(), Some("Helper"));
     assert_eq!(bot.sender_i18n_names.as_ref().unwrap()["fr_fr"], "Aide");
     assert!(items[1].sender.as_ref().unwrap().sender_name.is_none());
-    let one = MgetMessageQuery::new(["om_one"]).unwrap();
+    let one = MgetMessageQuery::new(["om_one"].map(|id| id.parse().unwrap())).unwrap();
     let empty = messages
         .mget(&one, &batch_tenant())
         .await
@@ -860,7 +871,10 @@ async fn chat_batch_preserves_input_and_response_order_and_retries_gateway_timeo
     .await;
     let client = client_for(addr);
     let chat = client.im().chat;
-    let body = BatchQueryChatReqBody::new(["oc_z", "oc_missing", "oc_a", "oc_z"]).unwrap();
+    let body = BatchQueryChatReqBody::new(
+        ["oc_z", "oc_missing", "oc_a", "oc_z"].map(|id| id.parse().unwrap()),
+    )
+    .unwrap();
     let items = chat
         .batch_query(&body, &batch_tenant())
         .await
@@ -870,11 +884,14 @@ async fn chat_batch_preserves_input_and_response_order_and_retries_gateway_timeo
         .items
         .unwrap();
     assert_eq!(items.len(), 2);
-    assert_eq!(items[0].chat_id.as_deref(), Some("oc_a"));
+    assert_eq!(items[0].chat_id.valid().map(|id| id.as_str()), Some("oc_a"));
     assert_eq!(items[0].name.as_deref(), Some("Team"));
-    assert_eq!(items[0].owner_id.as_deref(), Some("ou_owner"));
+    assert_eq!(
+        items[0].owner_id.as_ref().and_then(|value| value.as_str()),
+        Some("ou_owner")
+    );
     assert_eq!(items[1].chat_mode.as_deref(), Some("p2p"));
-    let one = BatchQueryChatReqBody::new(["oc_one"]).unwrap();
+    let one = BatchQueryChatReqBody::new(["oc_one"].map(|id| id.parse().unwrap())).unwrap();
     let empty = chat
         .batch_query(&one, &batch_user())
         .await
@@ -919,10 +936,11 @@ async fn full_batches_use_one_managed_token_and_one_request_each() {
         .unwrap();
     let im = client.im();
     let option = RequestOption::default();
-    let query = MgetMessageQuery::new((0..50).map(|i| format!("om_{i}")))
+    let query = MgetMessageQuery::new((0..50).map(|i| format!("om_{i}").parse().unwrap()))
         .unwrap()
         .with_sender_name(false);
-    let body = BatchQueryChatReqBody::new((0..50).map(|i| format!("oc_{i}"))).unwrap();
+    let body =
+        BatchQueryChatReqBody::new((0..50).map(|i| format!("oc_{i}").parse().unwrap())).unwrap();
     im.message.mget(&query, &option).await.unwrap();
     im.chat.batch_query(&body, &option).await.unwrap();
     let requests = requests.lock().unwrap();
@@ -951,7 +969,10 @@ fn batch_queries_validate_every_id_and_count_duplicates() {
         vec!["oc_wrong"],
     ] {
         assert!(matches!(
-            MgetMessageQuery::new(ids),
+            ids.iter()
+                .map(|id| id.parse())
+                .collect::<Result<Vec<_>, _>>()
+                .and_then(MgetMessageQuery::new),
             Err(LarkError::IllegalParam(_))
         ));
     }
@@ -963,7 +984,10 @@ fn batch_queries_validate_every_id_and_count_duplicates() {
         vec!["om_wrong"],
     ] {
         assert!(matches!(
-            BatchQueryChatReqBody::new(ids),
+            ids.iter()
+                .map(|id| id.parse())
+                .collect::<Result<Vec<_>, _>>()
+                .and_then(BatchQueryChatReqBody::new),
             Err(LarkError::IllegalParam(_))
         ));
     }
@@ -980,9 +1004,11 @@ async fn batch_reads_reject_invalid_credentials_and_download_mode_before_io() {
         .default_headers(headers.clone())
         .build()
         .unwrap();
-    let query = MgetMessageQuery::new(["om_one"]).unwrap();
-    let body = BatchQueryChatReqBody::new(["oc_one"]).unwrap();
-    let reactions = BatchMessageReactionsQuery::new([MessageReactionQuery::new("om_one")]).unwrap();
+    let query = MgetMessageQuery::new(["om_one"].map(|id| id.parse().unwrap())).unwrap();
+    let body = BatchQueryChatReqBody::new(["oc_one"].map(|id| id.parse().unwrap())).unwrap();
+    let message_id = "om_one".parse().unwrap();
+    let reactions =
+        BatchMessageReactionsQuery::new([MessageReactionQuery::new(&message_id)]).unwrap();
     for (sdk, option) in [
         (&client, RequestOption::default()),
         (
@@ -1048,7 +1074,8 @@ async fn message_list_options_are_opt_in() {
         mock_server_with_requests(vec![success(json!({})), success(json!({}))]).await;
     let client = client_for(addr);
     let messages = client.im().message;
-    let query = ListMessageQuery::new("chat", "oc_chat");
+    let chat_id = "oc_chat".parse().unwrap();
+    let query = ListMessageQuery::chat(&chat_id);
     messages.list_by_query(&query, &batch_user()).await.unwrap();
     messages
         .list_by_query(
@@ -1112,8 +1139,8 @@ async fn batch_diagnostics_hide_ids_and_bodies_for_typed_and_raw_reads() {
         .build()
         .unwrap();
     let im = client.im();
-    let query = MgetMessageQuery::new(["om_private-id"]).unwrap();
-    let body = BatchQueryChatReqBody::new(["oc_private-id"]).unwrap();
+    let query = MgetMessageQuery::new(["om_private-id"].map(|id| id.parse().unwrap())).unwrap();
+    let body = BatchQueryChatReqBody::new(["oc_private-id"].map(|id| id.parse().unwrap())).unwrap();
     let rejected = im.message.mget(&query, &batch_user()).await.unwrap_err();
     let limited = im.chat.batch_query(&body, &batch_user()).await.unwrap_err();
     let malformed = im.chat.batch_query(&body, &batch_user()).await.unwrap_err();
@@ -1154,7 +1181,7 @@ async fn batch_diagnostics_hide_ids_and_bodies_for_typed_and_raw_reads() {
     }
     im.message
         .list_by_query(
-            &ListMessageQuery::new("chat", "oc_private-list")
+            &ListMessageQuery::chat(&"oc_private-list".parse().unwrap())
                 .with_sender_name(true)
                 .raw_card_content(true),
             &batch_user(),
@@ -1162,13 +1189,14 @@ async fn batch_diagnostics_hide_ids_and_bodies_for_typed_and_raw_reads() {
         .await
         .unwrap();
     im.message
-        .get("private-get-id", None, &batch_user())
+        .get(&"private-get-id".parse().unwrap(), None, &batch_user())
         .await
         .unwrap();
     let search = SearchMessageQuery::new("private-query")
         .page(PageQuery::new().page_token("private-cursor"));
+    let message_id = "om_private-id".parse().unwrap();
     let reactions =
-        BatchMessageReactionsQuery::new([MessageReactionQuery::new("om_private-id")]).unwrap();
+        BatchMessageReactionsQuery::new([MessageReactionQuery::new(&message_id)]).unwrap();
     for (endpoint, path, value, typed) in [
         (
             GoCompatibilityEndpoint::PostImV2ChatsSearch,
@@ -1180,7 +1208,7 @@ async fn batch_diagnostics_hide_ids_and_bodies_for_typed_and_raw_reads() {
                 .search(
                     &SearchChatV2Query::new()
                         .query("private-query")
-                        .member_ids(&["ou_private-user"])
+                        .member_ids(UserIds::OpenId(&["ou_private-user".parse().unwrap()]))
                         .page_token("private-cursor"),
                     &batch_user(),
                 )
@@ -1273,18 +1301,21 @@ async fn search_preserves_filters_and_notices_across_empty_pages_and_resume() {
     ]).await;
     let client = client_for(addr);
     let option = batch_user();
+    let chats = ["oc_chat".parse().unwrap()];
+    let senders = ["ou_from".parse().unwrap()];
+    let mentions = ["ou_at".parse().unwrap()];
     let query = SearchMessageQuery::new("")
-        .chat_ids(&["oc_chat"])
-        .from_ids(&["ou_from"])
+        .chat_ids(&chats)
+        .from_ids(UserIds::OpenId(&senders))
         .include_attachment_types(&["image", "link"])
         .from_types(&["user"])
         .exclude_from_types(&["bot"])
-        .at_chatter_ids(&["ou_at"])
+        .at_chatter_ids(UserIds::OpenId(&mentions))
         .is_at_me(false)
         .chat_type("group")
         .start_time("2026-03-24T00:00:00+08:00")
         .end_time("2026-03-25T00:00:00+08:00")
-        .user_id_type("open_id");
+        .user_id_type(UserIdType::OpenId);
     let mut pages = client.im().message.search_pages(
         query.page(PageQuery::new().page_size(50).page_token("start")),
         &option,
@@ -1301,8 +1332,11 @@ async fn search_preserves_filters_and_notices_across_empty_pages_and_resume() {
     let items = second.items.unwrap();
     assert_eq!(items[0].display_info.as_deref(), Some("preview"));
     let meta = items[0].meta_data.as_ref().unwrap();
-    assert_eq!(meta.message_id.as_deref(), Some("om_hit"));
-    assert_eq!(meta.chat_id.as_deref(), Some("oc_chat"));
+    assert_eq!(
+        meta.message_id.valid().map(|id| id.as_str()),
+        Some("om_hit")
+    );
+    assert_eq!(meta.chat_id.valid().map(|id| id.as_str()), Some("oc_chat"));
     assert_eq!(meta.message_type.as_deref(), Some("text"));
     assert_eq!(meta.position, Some(0));
     assert_eq!(meta.thread_position, Some(2));
@@ -1404,9 +1438,9 @@ async fn reaction_batch_keeps_partial_failures_totals_and_independent_cursors() 
     ]).await;
     let client = client_for(addr);
     let resource = client.im().message_reaction;
+    let messages = ["om_a", "om_b", "om_c"].map(|id| id.parse().unwrap());
     let query =
-        BatchMessageReactionsQuery::new(["om_a", "om_b", "om_c"].map(MessageReactionQuery::new))
-            .unwrap();
+        BatchMessageReactionsQuery::new(messages.iter().map(MessageReactionQuery::new)).unwrap();
     let data = resource
         .batch_query(&query, &batch_user())
         .await
@@ -1419,7 +1453,12 @@ async fn reaction_batch_keeps_partial_failures_totals_and_independent_cursors() 
     let item = &details[0].message_reaction_items.as_ref().unwrap()[0];
     assert_eq!(item.emoji_type.as_deref(), Some("SMILE"));
     assert_eq!(
-        item.operator.as_ref().unwrap().operator_id.as_deref(),
+        item.operator
+            .as_ref()
+            .unwrap()
+            .operator_id
+            .as_ref()
+            .and_then(|value| value.as_str()),
         Some("ou_user")
     );
     let counts = data.success_msg_reaction_counts.unwrap();
@@ -1427,9 +1466,12 @@ async fn reaction_batch_keeps_partial_failures_totals_and_independent_cursors() 
     assert_eq!(totals[0].count, Some(3));
     assert_eq!(totals[1].count, Some(0));
     let failures = data.fail_msg_reaction_details.unwrap();
-    assert_eq!(failures[0].message_id.as_deref(), Some("om_c"));
+    assert_eq!(
+        failures[0].message_id.valid().map(|id| id.as_str()),
+        Some("om_c")
+    );
     assert_eq!(failures[0].fail_reason.as_deref(), Some("denied"));
-    let next = MessageReactionQuery::new(details[0].message_id.as_deref().unwrap())
+    let next = MessageReactionQuery::new(details[0].message_id.require().unwrap())
         .page_token(details[0].page_token.as_deref().unwrap());
     resource
         .batch_query(
@@ -1438,9 +1480,10 @@ async fn reaction_batch_keeps_partial_failures_totals_and_independent_cursors() 
         )
         .await
         .unwrap();
-    let full = BatchMessageReactionsQuery::new([MessageReactionQuery::new("om_id"); 20])
+    let message_id = "om_id".parse().unwrap();
+    let full = BatchMessageReactionsQuery::new([MessageReactionQuery::new(&message_id); 20])
         .unwrap()
-        .user_id_type("open_id")
+        .user_id_type(UserIdType::OpenId)
         .page_size_per_message(5)
         .reaction_type("SMILE");
     resource.batch_query(&full, &batch_tenant()).await.unwrap();
@@ -1479,8 +1522,11 @@ async fn invalid_search_and_reaction_queries_fail_before_io() {
     let long = "搜".repeat(51);
     for query in [
         SearchMessageQuery::new(&long),
-        SearchMessageQuery::new("").chat_ids(&["om_wrong"]),
-        SearchMessageQuery::new("").from_ids(&[]),
+        SearchMessageQuery::new("").chat_ids(&["om_wrong".parse().unwrap()]),
+        SearchMessageQuery::new("").from_ids(UserIds::OpenId(&[])),
+        SearchMessageQuery::new("")
+            .from_ids(UserIds::OpenId(&["ou_a".parse().unwrap()]))
+            .at_chatter_ids(UserIds::UnionId(&["on_a".parse().unwrap()])),
         SearchMessageQuery::new("")
             .from_types(&["bot", "user"])
             .exclude_from_types(&["user"]),
@@ -1492,11 +1538,15 @@ async fn invalid_search_and_reaction_queries_fail_before_io() {
             Err(LarkError::IllegalParam(_))
         ));
     }
-    let entry = MessageReactionQuery::new("om_id");
+    let message_id = "om_id".parse().unwrap();
+    let entry = MessageReactionQuery::new(&message_id);
     for queries in [
         vec![],
         vec![entry; 21],
-        vec![entry, MessageReactionQuery::new("oc_wrong")],
+        vec![
+            entry,
+            MessageReactionQuery::new(&"oc_wrong".parse().unwrap()),
+        ],
         vec![entry.page_token("")],
     ] {
         assert!(matches!(
@@ -1538,15 +1588,16 @@ async fn chat_search_keeps_filters_and_notices_across_empty_pages_and_resume() {
     .await;
     let client = client_for(addr);
     let option = batch_user();
+    let members = ["ou_one", "ou_two"].map(|id| id.parse().unwrap());
     let query = SearchChatV2Query::new()
         .query("研发-A")
         .search_types(&[ChatSearchType::Private, ChatSearchType::PublicNotJoined])
         .chat_modes(&[ChatSearchMode::Topic, ChatSearchMode::Group])
-        .member_ids(&["ou_one", "ou_two"])
+        .member_ids(UserIds::OpenId(&members))
         .is_manager(false)
         .disable_search_by_user(true)
         .sorter(ChatSearchSorter::MemberCountDesc)
-        .user_id_type("open_id")
+        .user_id_type(UserIdType::OpenId)
         .page_size(100);
     let mut pages = client
         .im_v2()
@@ -1566,7 +1617,7 @@ async fn chat_search_keeps_filters_and_notices_across_empty_pages_and_resume() {
     assert_eq!(items[0].id.as_deref(), Some("hit"));
     assert_eq!(items[0].display_info.as_deref(), Some("<h>研发</h>"));
     let meta = items[0].meta_data.as_ref().unwrap();
-    assert_eq!(meta.chat_id.as_deref(), Some("oc_chat"));
+    assert_eq!(meta.chat_id.valid().map(|id| id.as_str()), Some("oc_chat"));
     assert_eq!(meta.chat_mode.as_deref(), Some("topic"));
     assert_eq!(meta.external, Some(false));
     assert_eq!(meta.chat_status.as_deref(), Some("future"));
@@ -1616,12 +1667,15 @@ async fn chat_search_accepts_members_alone_and_rejects_invalid_queries_before_io
         base.page_size(0),
         base.page_size(101),
         base.page_token(""),
-        base.user_id_type(" "),
-        base.member_ids(&[]),
-        base.member_ids(&["ou_private"; 51]),
-        base.member_ids(&["private-user"]),
-        base.member_ids(&["ou_"]),
-        base.member_ids(&["ou_private id"]),
+        base.user_id_type(UserIdType::UnionId)
+            .member_ids(UserIds::OpenId(&["ou_private".parse().unwrap()])),
+        base.member_ids(UserIds::OpenId(&[])),
+        base.member_ids(UserIds::OpenId(
+            &["ou_private"; 51].map(|id| id.parse().unwrap()),
+        )),
+        base.member_ids(UserIds::OpenId(&["private-user".parse().unwrap()])),
+        base.member_ids(UserIds::OpenId(&["ou_".parse().unwrap()])),
+        base.member_ids(UserIds::OpenId(&["ou_private id".parse().unwrap()])),
         base.search_types(&[]),
         base.chat_modes(&[]),
         base.chat_modes(&[ChatSearchMode::Topic, ChatSearchMode::Topic]),
@@ -1632,10 +1686,9 @@ async fn chat_search_accepts_members_alone_and_rejects_invalid_queries_before_io
     }
     assert!(requests.lock().unwrap().is_empty());
     let ids: Vec<_> = (0..50).map(|i| format!("member_{i}")).collect();
-    let members: Vec<_> = ids.iter().map(String::as_str).collect();
+    let members: Vec<_> = ids.iter().map(|id| id.parse().unwrap()).collect();
     let query = SearchChatV2Query::new()
-        .member_ids(&members)
-        .user_id_type("user_id")
+        .member_ids(UserIds::UserId(&members))
         .page_size(1);
     let page = chat.search(&query, &option).await.unwrap().data.unwrap();
     assert_eq!(page.next_page_token(), Some("later"));
@@ -1734,7 +1787,9 @@ async fn attachment_diagnostics_redact_paths_validators_and_error_bodies() {
         .log_req_at_debug()
         .build()
         .unwrap();
-    let query = GetMessageResourceDownloadQuery::new("private-msg", "private-key", "file");
+    let message_id = "private-msg".parse().unwrap();
+    let key = "private-key".parse().unwrap();
+    let query = GetMessageResourceDownloadQuery::file(&message_id, &key);
     let mut stream = client
         .im()
         .message_resource
@@ -1789,19 +1844,19 @@ async fn im_downloads_and_message_changes_use_the_selected_identity() {
         content: Some(r#"{"text":"edited"}"#.into()),
     };
     let forward = MergeForwardMessageReqBody {
-        receive_id: Some("oc_chat".into()),
-        message_id_list: Some(vec!["first".into(), "second".into()]),
+        receive_id: chat_recipient("oc_chat"),
+        message_id_list: vec!["first".parse().unwrap(), "second".parse().unwrap()],
     };
     for option in [batch_user(), batch_tenant()] {
         for invalid in ["", ".", ".."] {
             assert!(matches!(
-                im.message.update(invalid, &edit, &option).await,
+                invalid.parse::<MessageId>(),
                 Err(LarkError::IllegalParam(_))
             ));
         }
         assert_eq!(
             im.file
-                .get("file/key", &option)
+                .get(&"file/key".parse().unwrap(), &option)
                 .await
                 .unwrap()
                 .data
@@ -1810,16 +1865,19 @@ async fn im_downloads_and_message_changes_use_the_selected_identity() {
         );
         assert_eq!(
             im.image
-                .get("image/key", &option)
+                .get(&"image/key".parse().unwrap(), &option)
                 .await
                 .unwrap()
                 .data
                 .as_slice(),
             b"image"
         );
-        im.message.update("om/id%", &edit, &option).await.unwrap();
         im.message
-            .merge_forward("chat_id", Some("id"), &forward, &option)
+            .update(&"om/id%".parse().unwrap(), &edit, &option)
+            .await
+            .unwrap();
+        im.message
+            .merge_forward(Some("id"), &forward, &option)
             .await
             .unwrap();
     }
@@ -1982,7 +2040,7 @@ async fn delivery_reuses_the_resolved_target_and_refuses_a_lost_forwarding_key()
     client
         .im()
         .message
-        .reply("om_private", &body, &batch_user())
+        .reply(&"om_private".parse().unwrap(), &body, &batch_user())
         .await
         .unwrap();
     assert_eq!(attempts.load(Ordering::Relaxed), 1);
@@ -2018,7 +2076,7 @@ async fn message_options_and_idempotency_keys_fail_before_fetching_a_token() {
         let body = ReplyMessageReqBody::default().uuid(key);
         assert!(
             im.message
-                .reply("id", &body, &RequestOption::default())
+                .reply(&"id".parse().unwrap(), &body, &RequestOption::default())
                 .await
                 .is_err()
         );
@@ -2053,7 +2111,12 @@ async fn message_options_and_idempotency_keys_fail_before_fetching_a_token() {
         },
     ] {
         let body = ReplyMessageReqBody::default().uuid("key");
-        assert!(im.message.reply("id", &body, &option).await.is_err());
+        assert!(
+            im.message
+                .reply(&"id".parse().unwrap(), &body, &option)
+                .await
+                .is_err()
+        );
         let req = ApiReq::new(http::Method::POST, "/open-apis/cardkit/v1/cards");
         assert!(
             client
@@ -2206,7 +2269,9 @@ async fn invalid_raw_message_paths_and_gateway_bases_fail_before_token_lookup() 
         file_upload: true,
         ..Default::default()
     };
-    let query = GetMessageResourceDownloadQuery::new("id", "key", "file");
+    let message = "id".parse().unwrap();
+    let key = "key".parse().unwrap();
+    let query = GetMessageResourceDownloadQuery::file(&message, &key);
     let result = client
         .im()
         .message_resource
@@ -2218,4 +2283,305 @@ async fn invalid_raw_message_paths_and_gateway_bases_fail_before_token_lookup() 
     ));
     server.abort();
     assert!(requests.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn event_ids_flow_directly_into_lookup_reply_attachment_and_reactions() {
+    let event: P2MessageReceiveV1 = serde_json::from_value(json!({
+        "message": {
+            "message_id":"om/中%20", "root_id":"", "parent_id":"", "chat_id":"oc_group",
+            "message_type":"image", "content":r#"{"image_key":"img/中%"}"#
+        }
+    }))
+    .unwrap();
+    let (addr, server, requests) = mock_server_with_requests(vec![
+        success(json!({"items":[{"message_id":"om/中%20"}]})),
+        success(json!({"message_id":"om_reply","parent_id":"om/中%20"})),
+        http_response(200, "image bytes"),
+        success(json!({"reaction_id":"reaction/中%"})),
+        success(json!({})),
+    ])
+    .await;
+    let client = client_for(addr);
+    let im = client.im();
+    let option = batch_user();
+    let ids = event.message.identifiers().unwrap();
+    let items = im
+        .message
+        .get(ids.message_id(), None, &option)
+        .await
+        .unwrap()
+        .data
+        .unwrap()
+        .items
+        .unwrap();
+    let original = items[0].identifiers().unwrap();
+    assert_eq!(ids.message_id(), original.message_id());
+    let body = ReplyMessageReqBody {
+        msg_type: Some("text".into()),
+        content: Some(r#"{"text":"received"}"#.into()),
+        ..Default::default()
+    };
+    let receipt = im
+        .message
+        .reply(original.message_id(), &body, &option)
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    let reply = receipt.identifiers().unwrap();
+    assert_eq!(reply.parent_id(), Some(ids.message_id()));
+    assert!(reply.thread_id().is_none());
+
+    #[derive(serde::Deserialize)]
+    struct ImageContent {
+        image_key: larksuite_oapi_sdk_rs::id::ImageKey,
+    }
+    let content: ImageContent = serde_json::from_str(&event.message.content).unwrap();
+    let image = Attachment::Image(content.image_key);
+    let query = image.download(ids.message_id()).unwrap();
+    let resource = im
+        .message_resource
+        .get_by_query(&query, &option)
+        .await
+        .unwrap();
+    assert_eq!(resource.data, b"image bytes");
+    let reaction = CreateMessageReactionReqBody::default();
+    let created = im
+        .message_reaction
+        .create(reply.message_id(), &reaction, &option)
+        .await
+        .unwrap()
+        .data
+        .unwrap();
+    im.message_reaction
+        .delete(
+            reply.message_id(),
+            created.reaction_id.require().unwrap(),
+            &option,
+        )
+        .await
+        .unwrap();
+
+    server.abort();
+    let sent = requests.lock().unwrap();
+    assert_eq!(sent.len(), 5);
+    let prefix = "/open-apis/im/v1/messages/om%2F%E4%B8%AD%2520";
+    check(&sent[0], &format!("GET {prefix}"), "batch-user", None);
+    check(
+        &sent[1],
+        &format!("POST {prefix}/reply"),
+        "batch-user",
+        Some(json!(body)),
+    );
+    check(
+        &sent[2],
+        &format!("GET {prefix}/resources/img%2F%E4%B8%AD%25?type=image"),
+        "batch-user",
+        None,
+    );
+    check(
+        &sent[3],
+        "POST /open-apis/im/v1/messages/om_reply/reactions",
+        "batch-user",
+        Some(json!(reaction)),
+    );
+    check(
+        &sent[4],
+        "DELETE /open-apis/im/v1/messages/om_reply/reactions/reaction%2F%E4%B8%AD%25",
+        "batch-user",
+        None,
+    );
+}
+
+#[tokio::test]
+async fn malformed_identifiers_and_unknown_actors_remain_local_to_one_message() {
+    let entries = json!([
+        {"message_id":"om_bad", "thread_id": {"unexpected":"private-thread"}},
+        {"message_id":"om_unknown", "sender":{"id_type":"future","id":{"future":"private-id"}}},
+        {"message_id":"om_bad_sender","sender":{"id_type":"open_id","id":13}},
+        {"message_id":"om_good", "body":{"content":"private-content"}, "sender":{"id_type":"app_id","id":"private-app","open_bot_id":"private-bot"},
+            "mentions":[{"id_type":"union_id","id":"ou_ambiguous"}]},
+        {"message_id":"om_new_shape", "sender":{"id_type":7,"id":"private-sender"},
+            "mentions":[{"id_type":{"kind":"private-field"},"id":"private-mention"}]}
+    ]);
+    let (addr, server, requests) =
+        mock_server_with_requests(vec![success(json!({"items":entries}))]).await;
+    let client = client_for(addr);
+    let chat = "oc_group".parse().unwrap();
+    let response = client
+        .im()
+        .message
+        .list_by_query(&ListMessageQuery::chat(&chat), &batch_tenant())
+        .await
+        .unwrap();
+    assert!(!format!("{response:?}").contains("private-"));
+    let items = response.data.unwrap().items.unwrap();
+    assert_eq!(items.len(), 5);
+    let error = items[0].identifiers().unwrap_err();
+    assert!(!format!("{error} {error:?}").contains("private-"));
+    let unknown = items[1].sender.as_ref().unwrap();
+    assert_eq!(unknown.identity().unwrap(), Some(ActorId::Unknown));
+    assert_eq!(serde_json::to_value(unknown).unwrap(), entries[1]["sender"]);
+    let invalid = items[2].sender.as_ref().unwrap();
+    assert!(invalid.identity().is_err());
+    assert_eq!(
+        items[3].identifiers().unwrap().message_id().as_str(),
+        "om_good"
+    );
+    let sender = items[3].sender.as_ref().unwrap();
+    assert!(
+        matches!(sender.identity().unwrap(), Some(ActorId::AppId(app)) if app.as_str() == "private-app")
+    );
+    assert_eq!(
+        sender.open_bot_id.require().unwrap().as_str(),
+        "private-bot"
+    );
+    let mention = &items[3].mentions.as_ref().unwrap()[0];
+    assert!(
+        matches!(mention.identity().unwrap(), Some(ActorId::UnionId(id)) if id.as_str() == "ou_ambiguous")
+    );
+    let sender = items[4].sender.as_ref().unwrap();
+    let mention = &items[4].mentions.as_ref().unwrap()[0];
+    assert_eq!(sender.identity().unwrap(), Some(ActorId::Unknown));
+    assert_eq!(mention.identity().unwrap(), Some(ActorId::Unknown));
+    assert_eq!(serde_json::to_value(sender).unwrap(), entries[4]["sender"]);
+    assert_eq!(
+        serde_json::to_value(mention).unwrap(),
+        entries[4]["mentions"][0]
+    );
+    assert!(!format!("{items:?}").contains("private-"));
+    server.abort();
+    assert_eq!(requests.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn explicit_recipient_variants_choose_the_wire_namespace_without_guessing() {
+    let (addr, server, requests) =
+        mock_server_with_requests(vec![success(json!({"message_id":"ok"}))]).await;
+    let client = client_for(addr);
+    let im = client.im();
+    for (recipient, kind) in [
+        (Recipient::OpenId("shared".parse().unwrap()), "open_id"),
+        (Recipient::UnionId("shared".parse().unwrap()), "union_id"),
+        (Recipient::UserId("shared".parse().unwrap()), "user_id"),
+        (Recipient::Chat("shared".parse().unwrap()), "chat_id"),
+        (Recipient::Email("user@example.org".into()), "email"),
+    ] {
+        let address = recipient.as_str().to_owned();
+        let body = CreateMessageReqBody::new(recipient);
+        im.message.create(&body, &batch_user()).await.unwrap();
+        let sent = requests.lock().unwrap();
+        check(
+            sent.last().unwrap(),
+            &format!("POST /open-apis/im/v1/messages?receive_id_type={kind}"),
+            "batch-user",
+            Some(json!({"receive_id":address})),
+        );
+    }
+    server.abort();
+    assert_eq!(requests.lock().unwrap().len(), 5);
+}
+
+#[test]
+fn chat_members_and_reaction_operators_follow_the_selected_namespace() {
+    let hits: larksuite_oapi_sdk_rs::service::im::SearchMessageRespData = serde_json::from_value(json!({
+        "items":[{"meta_data":{"from_id":{"future":"private-shared"}}}, {"meta_data":{"message_id":"om_ok"}}]
+    })).unwrap();
+    assert!(!format!("{hits:?}").contains("private-"));
+    let hits = hits.items.unwrap();
+    assert_eq!(
+        hits[0]
+            .meta_data
+            .as_ref()
+            .unwrap()
+            .from_id
+            .as_ref()
+            .unwrap()["future"]
+            .as_str(),
+        Some("private-shared")
+    );
+    assert_eq!(
+        hits[1]
+            .meta_data
+            .as_ref()
+            .unwrap()
+            .message_id
+            .require()
+            .unwrap()
+            .as_str(),
+        "om_ok"
+    );
+
+    let member: ListMember = serde_json::from_value(json!({
+        "member_id_type":"union_id", "member_id":"private-shared"
+    }))
+    .unwrap();
+    assert!(
+        matches!(member.identity().unwrap(), Some(ActorId::UnionId(id)) if id.as_str()=="private-shared")
+    );
+
+    let reader: ReadUser = serde_json::from_value(json!({
+        "user_id_type":"future", "user_id":{"opaque":"private-shared"}
+    }))
+    .unwrap();
+    assert_eq!(reader.identity().unwrap(), Some(ActorId::Unknown));
+    assert_eq!(
+        serde_json::to_value(&reader).unwrap()["user_id"]["opaque"],
+        "private-shared"
+    );
+
+    let operator: Operator = serde_json::from_value(json!({
+        "operator_type":"user", "operator_id":"private-shared"
+    }))
+    .unwrap();
+    assert!(
+        matches!(operator.identity(UserIdType::OpenId).unwrap(), Some(ActorId::OpenId(id)) if id.as_str()=="private-shared")
+    );
+    let bot: Operator = serde_json::from_value(json!({
+        "operator_type":"app", "operator_id":"private-bot"
+    }))
+    .unwrap();
+    assert_eq!(
+        bot.identity(UserIdType::OpenId).unwrap(),
+        Some(ActorId::Unknown)
+    );
+    assert!(!format!("{member:?} {reader:?} {operator:?} {bot:?}").contains("private-"));
+}
+
+#[tokio::test]
+async fn urgent_notifications_derive_their_namespace_from_a_nonempty_user_list() {
+    let (addr, server, requests) = mock_server_with_requests(vec![success(json!({}))]).await;
+    let client = client_for(addr);
+    let message = client.im().message;
+    let id = "om_urgent".parse().unwrap();
+    assert!(UrgentMessageReqBody::new(UserIds::OpenId(&[])).is_err());
+    assert!(requests.lock().unwrap().is_empty());
+    let users = ["shared".parse().unwrap()];
+    let body = UrgentMessageReqBody::new(UserIds::UnionId(&users)).unwrap();
+    message
+        .urgent_app(&id, &body, &batch_tenant())
+        .await
+        .unwrap();
+    message
+        .urgent_phone(&id, &body, &batch_tenant())
+        .await
+        .unwrap();
+    message
+        .urgent_sms(&id, &body, &batch_tenant())
+        .await
+        .unwrap();
+    server.abort();
+    let sent = requests.lock().unwrap();
+    assert_eq!(sent.len(), 3);
+    for (request, kind) in sent.iter().zip(["app", "phone", "sms"]) {
+        check(
+            request,
+            &format!(
+                "PATCH /open-apis/im/v1/messages/om_urgent/urgent_{kind}?user_id_type=union_id"
+            ),
+            "batch-tenant",
+            Some(json!({"user_id_list":["shared"]})),
+        );
+    }
 }

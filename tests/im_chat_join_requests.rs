@@ -47,7 +47,8 @@ async fn list_decodes_applicants_and_stops_on_a_terminal_page_with_a_token() {
     .await;
     let client = client_for(addr);
     let resource = client.im().chat.join_requests();
-    let query = ListChatJoinRequestsQuery::new("oc_ /1?").member_id_type("open_id");
+    let chat_id = "oc_ /1?".parse().unwrap();
+    let query = ListChatJoinRequestsQuery::new(&chat_id).member_id_type("open_id");
     let query = query.page(PageQuery::new().page_size(5));
     let option = user_options();
 
@@ -61,7 +62,7 @@ async fn list_decodes_applicants_and_stops_on_a_terminal_page_with_a_token() {
     assert_eq!(applicant.name.as_deref(), Some("Ada"));
     let inviter = items[0].inviter.as_ref().unwrap();
     assert_eq!(inviter.member_type.as_deref(), Some("bot"));
-    assert_eq!(inviter.app_id.as_deref(), Some("cli_1"));
+    assert_eq!(inviter.app_id.valid().map(|id| id.as_str()), Some("cli_1"));
     assert!(inviter.member_id.is_none());
     assert_eq!(items[0].reason.as_deref(), Some("Project chat"));
     assert_eq!(items[0].apply_source.as_deref(), Some("invitation"));
@@ -121,7 +122,12 @@ async fn handle_preserves_decision_order_and_partial_results() {
         .im()
         .chat
         .join_requests()
-        .handle("oc_ /1?", Some("open_id"), &items, &user_options())
+        .handle(
+            &"oc_ /1?".parse().unwrap(),
+            Some("open_id"),
+            &items,
+            &user_options(),
+        )
         .await
         .unwrap();
     assert!(response.success());
@@ -170,7 +176,8 @@ async fn join_requests_require_a_nonblank_user_token() {
         mock_server_with_requests(vec![http_response(200, r#"{"code":0}"#)]).await;
     let client = client_for(addr);
     let resource = client.im().chat.join_requests();
-    let query = ListChatJoinRequestsQuery::new("oc_1");
+    let chat_id = "oc_1".parse().unwrap();
+    let query = ListChatJoinRequestsQuery::new(&chat_id);
     let items = [ChatJoinRequestDecision::new(
         "ou_1",
         ChatJoinRequestAction::Approve,
@@ -191,7 +198,9 @@ async fn join_requests_require_a_nonblank_user_token() {
             Err(LarkError::IllegalParam(_))
         ));
         assert!(matches!(
-            resource.handle("oc_1", None, &items, &option).await,
+            resource
+                .handle(&"oc_1".parse().unwrap(), None, &items, &option)
+                .await,
             Err(LarkError::IllegalParam(_))
         ));
     }
@@ -215,7 +224,7 @@ async fn handle_does_not_follow_redirects_or_retry_a_gateway_timeout() {
             .im()
             .chat
             .join_requests()
-            .handle("oc_1", None, &items, &user_options())
+            .handle(&"oc_1".parse().unwrap(), None, &items, &user_options())
             .await
             .unwrap_err();
         if status == 307 {
@@ -271,7 +280,7 @@ async fn handle_sends_once_when_the_client_times_out() {
         .im()
         .chat
         .join_requests()
-        .handle("oc_1", None, &items, &user_options())
+        .handle(&"oc_1".parse().unwrap(), None, &items, &user_options())
         .await
         .unwrap_err();
     assert!(

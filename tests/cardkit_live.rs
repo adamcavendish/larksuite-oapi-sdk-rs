@@ -31,11 +31,10 @@ async fn feishu_cardkit_full_update_accepts_empty_object_data() {
         .create(&document, &option)
         .await
         .unwrap();
-    let card_id = created.data.unwrap().card_id.unwrap();
+    let card_id = created.card_id().unwrap().clone();
     let mut updates = client
         .cardkit_cards()
-        .resume_update_session(card_id, UpdateSequence::FIRST)
-        .unwrap();
+        .resume_update_session(card_id, UpdateSequence::FIRST);
     let idempotency_key = IdempotencyKey::new(format!(
         "sdk-empty-data-{}",
         std::time::SystemTime::now()

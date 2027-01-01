@@ -4,7 +4,8 @@ use serde::{Deserialize, Serialize};
 
 // ── Event payload types ──
 
-pub use crate::events::common::UserId;
+pub use crate::events::common::UserIdentity;
+use crate::id::{OpenId, UnionId, UserId};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -12,29 +13,29 @@ pub struct AclScopeEvent {
     #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
     pub type_: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub user_id: Option<UserId>,
+    pub user_id: Option<UserIdentity>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct OpenEventRsvpInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub from_user_id: Option<UserId>,
+    pub from_user_id: Option<UserIdentity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rsvp_status: Option<String>,
 }
 
 impl OpenEventRsvpInfo {
-    pub fn open_id(&self) -> Option<&str> {
-        self.from_user_id.as_ref().and_then(UserId::open_id)
+    pub fn open_id(&self) -> Option<&OpenId> {
+        self.from_user_id.as_ref().and_then(UserIdentity::open_id)
     }
 
-    pub fn user_id(&self) -> Option<&str> {
-        self.from_user_id.as_ref().and_then(UserId::user_id)
+    pub fn user_id(&self) -> Option<&UserId> {
+        self.from_user_id.as_ref().and_then(UserIdentity::user_id)
     }
 
-    pub fn union_id(&self) -> Option<&str> {
-        self.from_user_id.as_ref().and_then(UserId::union_id)
+    pub fn union_id(&self) -> Option<&UnionId> {
+        self.from_user_id.as_ref().and_then(UserIdentity::union_id)
     }
 }
 
@@ -42,7 +43,7 @@ impl OpenEventRsvpInfo {
 #[non_exhaustive]
 pub struct P2CalendarChangedV4 {
     #[serde(default)]
-    pub user_id_list: Vec<UserId>,
+    pub user_id_list: Vec<UserIdentity>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -55,7 +56,7 @@ pub struct P2CalendarAclCreatedV4 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<AclScopeEvent>,
     #[serde(default)]
-    pub user_id_list: Vec<UserId>,
+    pub user_id_list: Vec<UserIdentity>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -68,7 +69,7 @@ pub struct P2CalendarAclDeletedV4 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<AclScopeEvent>,
     #[serde(default)]
-    pub user_id_list: Vec<UserId>,
+    pub user_id_list: Vec<UserIdentity>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -77,7 +78,7 @@ pub struct P2CalendarEventChangedV4 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub calendar_id: Option<String>,
     #[serde(default)]
-    pub user_id_list: Vec<UserId>,
+    pub user_id_list: Vec<UserIdentity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub calendar_event_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

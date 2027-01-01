@@ -1,19 +1,20 @@
 use std::time::{Duration, Instant};
 
 use crate::LarkError;
+use crate::id::MessageId;
 
 #[derive(Debug, Clone)]
 pub struct StreamUpdate {
-    pub message_id: String,
+    pub message_id: MessageId,
     pub content: String,
     throttle: Duration,
     last_flush: Option<Instant>,
 }
 
 impl StreamUpdate {
-    pub fn new(message_id: impl Into<String>, throttle: Duration) -> Self {
+    pub fn new(message_id: MessageId, throttle: Duration) -> Self {
         Self {
-            message_id: message_id.into(),
+            message_id,
             content: String::new(),
             throttle,
             last_flush: None,

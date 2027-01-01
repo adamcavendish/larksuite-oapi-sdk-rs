@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 // ── Event payload types ──
 
-pub use crate::events::common::UserId;
+pub use crate::events::common::UserIdentity;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -21,7 +21,7 @@ pub struct StageChange {
 #[non_exhaustive]
 pub struct ReviewDataChange {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub user_id: Option<UserId>,
+    pub user_id: Option<UserIdentity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub semester_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -34,7 +34,7 @@ pub struct ReviewDataChange {
 #[non_exhaustive]
 pub struct OpenResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub user_id: Option<UserId>,
+    pub user_id: Option<UserIdentity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub semester_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

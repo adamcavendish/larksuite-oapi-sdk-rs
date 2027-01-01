@@ -6,7 +6,7 @@ use larksuite_oapi_sdk_rs::card::cardkit::{
 use larksuite_oapi_sdk_rs::card::{TemplateColor, v1, v2};
 use larksuite_oapi_sdk_rs::event::CallbackCard;
 use larksuite_oapi_sdk_rs::service::im::v1::{
-    CreateMessageReqBody, PatchMessageReqBody, ReplyMessageReqBody,
+    CreateMessageReqBody, PatchMessageReqBody, Recipient, ReplyMessageReqBody,
 };
 use larksuite_oapi_sdk_rs::{JsonValue, LarkError};
 use serde_json::{Value, json};
@@ -28,7 +28,11 @@ fn one_document_has_distinct_im_callback_and_cardkit_envelopes() {
     ))
     .unwrap();
     let document = v2::CardDocument::from_json(expected.clone().into()).unwrap();
-    let create = CreateMessageReqBody::interactive_card("oc_test", &document).unwrap();
+    let create = CreateMessageReqBody::interactive_card(
+        Recipient::Chat("oc_test".parse().unwrap()),
+        &document,
+    )
+    .unwrap();
     let reply = ReplyMessageReqBody::interactive_card(&document).unwrap();
     let patch = PatchMessageReqBody::interactive_card(&document).unwrap();
     let content = create.content.as_deref().unwrap();
@@ -82,7 +86,11 @@ fn im_patch_requires_a_shared_v1_replacement() {
         let mut draft = v1::Card::new().element(v1::Element::Markdown(v1::Markdown::new("Ready")));
         draft.config = update.map(|enabled| v1::Config::new().update_multi(enabled));
         let document = v1::CardDocument::new(draft).unwrap();
-        let create = CreateMessageReqBody::interactive_card("oc_test", &document).unwrap();
+        let create = CreateMessageReqBody::interactive_card(
+            Recipient::Chat("oc_test".parse().unwrap()),
+            &document,
+        )
+        .unwrap();
         let patch = PatchMessageReqBody::interactive_card(&document);
         if update == Some(true) {
             assert_eq!(patch.unwrap().content, create.content);
@@ -421,7 +429,13 @@ fn im_content_limit_is_measured_after_encoding_in_bytes() {
     let overhead = serde_json::to_string(&document("")).unwrap().len();
     let exact = "x".repeat(30 * 1024 - overhead);
     let content = document(&exact);
-    assert!(CreateMessageReqBody::interactive_card("oc_test", &content).is_ok());
+    assert!(
+        CreateMessageReqBody::interactive_card(
+            Recipient::Chat("oc_test".parse().unwrap()),
+            &content
+        )
+        .is_ok()
+    );
     let too_large = document(&format!("{exact}é"));
     assert!(matches!(
         ReplyMessageReqBody::interactive_card(&too_large),

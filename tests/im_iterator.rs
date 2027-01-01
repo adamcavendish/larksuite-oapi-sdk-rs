@@ -5,6 +5,7 @@ use common::{http_response, mock_server, mock_server_with_requests};
 use larksuite_oapi_sdk_rs::LarkClient;
 use larksuite_oapi_sdk_rs::error::LarkError;
 use larksuite_oapi_sdk_rs::req::RequestOption;
+use larksuite_oapi_sdk_rs::service::im::ListMessageQuery;
 
 fn client_for(addr: std::net::SocketAddr) -> LarkClient {
     LarkClient::builder("test_app_id", "test_secret")
@@ -21,10 +22,11 @@ async fn im_message_list_by_iterator_pages_and_limits() {
     let (addr, _h) = mock_server(vec![http_response(200, page1), http_response(200, page2)]).await;
 
     let client = client_for(addr);
+    let chat_id = "chat".parse().unwrap();
     let mut iter = client
         .im()
         .message
-        .list_by_iterator("chat", "chat", None, None, None, Some(2))
+        .list_by_iterator(ListMessageQuery::chat(&chat_id).page_size(2))
         .limit(2);
     let option = RequestOption {
         tenant_access_token: Some("tenant-token".to_string()),
@@ -35,8 +37,8 @@ async fn im_message_list_by_iterator_pages_and_limits() {
     let second = Box::pin(iter.next(&option)).await.unwrap().unwrap();
     let third = Box::pin(iter.next(&option)).await.unwrap();
 
-    assert_eq!(first.message_id.as_deref(), Some("m1"));
-    assert_eq!(second.message_id.as_deref(), Some("m2"));
+    assert_eq!(first.message_id.valid().map(|id| id.as_str()), Some("m1"));
+    assert_eq!(second.message_id.valid().map(|id| id.as_str()), Some("m2"));
     assert!(third.is_none());
     assert_eq!(iter.next_page_token(), Some("next-1"));
 }
@@ -49,10 +51,11 @@ async fn im_message_iterator_sends_page_token_on_resume() {
         mock_server_with_requests(vec![http_response(200, page1), http_response(200, page2)]).await;
 
     let client = client_for(addr);
+    let chat_id = "chat".parse().unwrap();
     let mut iter = client
         .im()
         .message
-        .list_by_iterator("chat", "chat", None, None, None, Some(1))
+        .list_by_iterator(ListMessageQuery::chat(&chat_id).page_size(1))
         .page_token("seed-token");
     let option = RequestOption {
         tenant_access_token: Some("tenant-token".to_string()),
@@ -76,10 +79,11 @@ async fn im_message_iterator_next_page_token_uses_server_cursor_after_resume() {
     let (addr, _h) = mock_server(vec![http_response(200, page1)]).await;
 
     let client = client_for(addr);
+    let chat_id = "chat".parse().unwrap();
     let mut iter = client
         .im()
         .message
-        .list_by_iterator("chat", "chat", None, None, None, Some(1))
+        .list_by_iterator(ListMessageQuery::chat(&chat_id).page_size(1))
         .page_token("seed-token");
     let option = RequestOption {
         tenant_access_token: Some("tenant-token".to_string()),
@@ -97,10 +101,11 @@ async fn im_chat_members_iterator_requests_follow_up_page() {
     let (addr, _h) = mock_server(vec![http_response(200, page1), http_response(200, page2)]).await;
 
     let client = client_for(addr);
-    let mut iter = client
-        .im()
-        .chat_members
-        .get_by_iterator("chat", None, Some(1));
+    let mut iter =
+        client
+            .im()
+            .chat_members
+            .get_by_iterator(&"chat".parse().unwrap(), None, Some(1));
     let option = RequestOption {
         user_access_token: Some("user-token".to_string()),
         ..Default::default()
@@ -110,8 +115,14 @@ async fn im_chat_members_iterator_requests_follow_up_page() {
     let second = Box::pin(iter.next(&option)).await.unwrap().unwrap();
     let third = Box::pin(iter.next(&option)).await.unwrap();
 
-    assert_eq!(first.member_id.as_deref(), Some("u1"));
-    assert_eq!(second.member_id.as_deref(), Some("u2"));
+    assert_eq!(
+        first.member_id.as_ref().and_then(|value| value.as_str()),
+        Some("u1")
+    );
+    assert_eq!(
+        second.member_id.as_ref().and_then(|value| value.as_str()),
+        Some("u2")
+    );
     assert!(third.is_none());
     assert_eq!(iter.next_page_token(), Some("token-2"));
 }
@@ -124,10 +135,11 @@ async fn im_message_iterator_preserves_token_on_empty_page() {
     let (addr, _h) = mock_server(vec![http_response(200, page1), http_response(200, page2)]).await;
 
     let client = client_for(addr);
+    let chat_id = "chat".parse().unwrap();
     let mut iter = client
         .im()
         .message
-        .list_by_iterator("chat", "chat", None, None, None, Some(1));
+        .list_by_iterator(ListMessageQuery::chat(&chat_id).page_size(1));
     let option = RequestOption {
         tenant_access_token: Some("tenant-token".to_string()),
         ..Default::default()
@@ -136,7 +148,7 @@ async fn im_message_iterator_preserves_token_on_empty_page() {
     let first = Box::pin(iter.next(&option)).await.unwrap().unwrap();
     let second = Box::pin(iter.next(&option)).await.unwrap();
 
-    assert_eq!(first.message_id.as_deref(), Some("m1"));
+    assert_eq!(first.message_id.valid().map(|id| id.as_str()), Some("m1"));
     assert!(second.is_none());
     assert_eq!(iter.next_page_token(), Some("next-1"));
 }
@@ -169,17 +181,18 @@ async fn im_message_iterator_rejects_a_stalled_cursor_once_without_emitting_the_
     let (addr, _server, requests) =
         mock_server_with_requests(vec![page.clone(), page.clone(), page]).await;
     let client = client_for(addr);
+    let chat_id = "chat".parse().unwrap();
     let mut iter = client
         .im()
         .message
-        .list_by_iterator("chat", "chat", None, None, None, Some(1));
+        .list_by_iterator(ListMessageQuery::chat(&chat_id).page_size(1));
     let option = RequestOption {
         tenant_access_token: Some("tenant-token".into()),
         ..Default::default()
     };
 
     let first = Box::pin(iter.next(&option)).await.unwrap().unwrap();
-    assert_eq!(first.message_id.as_deref(), Some("m1"));
+    assert_eq!(first.message_id.valid().map(|id| id.as_str()), Some("m1"));
     let error = Box::pin(iter.next(&option)).await.unwrap_err();
     assert!(matches!(error, LarkError::RepeatedPageToken));
     assert!(!error.to_string().contains("private-cursor"));

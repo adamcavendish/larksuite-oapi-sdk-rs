@@ -7,11 +7,16 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::card::v1::{Card, CardDocument, Config, Header};
 #[cfg(feature = "channel")]
 use crate::event::{CardActionTriggerResponse, EventDispatcher, EventReq};
-use crate::events::common::UserId;
 #[cfg(feature = "channel")]
 use crate::events::im::{Mention, Message, MessageSender, P2MessageReceiveV1};
 #[cfg(feature = "channel")]
+use crate::id::{ChatId, MessageId, OpenId, PersonId};
+use crate::id::{ReceivedId, UserId, UserIdentity};
+use crate::service::im::Recipient;
+#[cfg(feature = "channel")]
 use crate::service::im::v1::MessageType;
+#[cfg(feature = "channel")]
+use crate::service::im::{Attachment, MessageResourceKey};
 use crate::{LarkClient, RequestOption};
 
 #[cfg(feature = "channel")]
@@ -50,25 +55,31 @@ async fn deprecated_channel_messaging_methods_compile(
     channel: &Channel<'_>,
     option: &RequestOption,
 ) {
-    let target = SendTarget::new("chat_id", "oc_chat");
+    let target = Recipient::Chat("oc_chat".parse().unwrap());
     let input = SendInput {
         text: Some("hello".into()),
         ..Default::default()
     };
     let _ = channel.send_text(&target, "hello", option).await;
     let _ = channel.send(&input, option).await;
-    let _ = channel.reply("om_parent", &input, option).await;
-    let _ = channel.reply_in_thread("om_parent", &input, option).await;
+    let _ = channel
+        .reply(&"om_parent".parse().unwrap(), &input, option)
+        .await;
+    let _ = channel
+        .reply_in_thread(&"om_parent".parse().unwrap(), &input, option)
+        .await;
     let _ = channel
         .send_text_with_fallback(std::slice::from_ref(&target), "hello", option)
         .await;
     let _ = channel
-        .reply_text("om_parent", "hello", false, option)
+        .reply_text(&"om_parent".parse().unwrap(), "hello", false, option)
         .await;
-    let _ = channel.edit_text("om_message", "hello", option).await;
+    let _ = channel
+        .edit_text(&"om_message".parse().unwrap(), "hello", option)
+        .await;
     let _ = channel
         .edit_card(
-            "om_message",
+            &"om_message".parse().unwrap(),
             &CardDocument::new(Card::new().config(Config::new().update_multi(true)))
                 .expect("shared card"),
             option,
@@ -82,12 +93,20 @@ async fn deprecated_channel_messaging_methods_compile(
         .upload_file("stream", "file.bin", None, Vec::new(), option)
         .await;
     let _ = channel
-        .download_message_resource("om_message", "file_key", "file", option)
+        .download_message_resource(
+            &"om_message".parse().unwrap(),
+            MessageResourceKey::File(&"file_key".parse().unwrap()),
+            option,
+        )
         .await;
     let _ = channel
-        .download_file("om_message", "file_key", "file", option)
+        .download_file(
+            &"om_message".parse().unwrap(),
+            &"file_key".parse().unwrap(),
+            option,
+        )
         .await;
-    let mut stream = StreamUpdate::new("om_message", Duration::ZERO);
+    let mut stream = StreamUpdate::new("om_message".parse().unwrap(), Duration::ZERO);
     let _ = channel.flush_stream_text(&mut stream, option).await;
 }
 
@@ -188,9 +207,9 @@ async fn mock_json_server_with_requests(
 fn message_event(message_id: &str, message_type: &str, content: &str) -> P2MessageReceiveV1 {
     P2MessageReceiveV1 {
         sender: MessageSender {
-            sender_id: Some(UserId {
-                open_id: Some("ou_user".into()),
-                user_id: Some("user_1".into()),
+            sender_id: Some(UserIdentity {
+                open_id: ReceivedId::from("ou_user".parse::<OpenId>().unwrap()),
+                user_id: ReceivedId::from("user_1".parse::<UserId>().unwrap()),
                 ..Default::default()
             }),
             sender_type: "user".into(),
@@ -198,8 +217,8 @@ fn message_event(message_id: &str, message_type: &str, content: &str) -> P2Messa
             ..Default::default()
         },
         message: Message {
-            message_id: message_id.into(),
-            chat_id: "oc_group".into(),
+            message_id: ReceivedId::from(message_id.parse::<MessageId>().unwrap()),
+            chat_id: ReceivedId::from("oc_group".parse::<ChatId>().unwrap()),
             chat_type: "group".into(),
             message_type: message_type.into(),
             content: content.into(),
@@ -221,9 +240,9 @@ fn mentioned_group_event(message_id: &str) -> P2MessageReceiveV1 {
     let mut event = message_event(message_id, MessageType::TEXT, r#"{"text":"hello"}"#);
     event.message.mentions.push(Mention {
         key: "@_user_1".into(),
-        id: Some(UserId {
-            open_id: Some("ou_bot".into()),
-            user_id: Some("bot_user".into()),
+        id: Some(UserIdentity {
+            open_id: ReceivedId::from("ou_bot".parse::<OpenId>().unwrap()),
+            user_id: ReceivedId::from("bot_user".parse::<UserId>().unwrap()),
             ..Default::default()
         }),
         mentioned_type: "user".into(),
@@ -238,7 +257,7 @@ fn mentioned_group_event(message_id: &str) -> P2MessageReceiveV1 {
 #[test]
 fn normalizes_text_message_content() {
     let event = message_event("om_1", MessageType::TEXT, r#"{"text":"hello"}"#);
-    let message = NormalizedMessage::from_event(event);
+    let message = NormalizedMessage::from_event(event).unwrap();
     assert_eq!(message.text.as_deref(), Some("hello"));
 }
 
@@ -250,24 +269,21 @@ fn normalizes_go_channel_content_cases() {
             MessageType::TEXT,
             r#"{"text":"hello"}"#,
             "hello",
-            Vec::<ChannelResource>::new(),
+            Vec::<Attachment>::new(),
         ),
         (
             MessageType::IMAGE,
             r#"{"image_key":"img_123"}"#,
             "![image](img_123)",
-            vec![ChannelResource::new("image", "img_123")],
+            vec![Attachment::Image("img_123".parse().unwrap())],
         ),
         (
             MessageType::FILE,
             r#"{"file_key":"file_123", "file_name":"test.txt"}"#,
             r#"<file key="file_123" name="test.txt"/>"#,
-            vec![ChannelResource {
-                resource_type: "file".into(),
-                file_key: "file_123".into(),
-                file_name: "test.txt".into(),
-                duration_ms: None,
-                cover_image_key: String::new(),
+            vec![Attachment::File {
+                file_key: "file_123".parse().unwrap(),
+                file_name: Some("test.txt".into()),
             }],
         ),
         (
@@ -280,30 +296,27 @@ fn normalizes_go_channel_content_cases() {
             MessageType::AUDIO,
             r#"{"file_key":"audio_123", "duration": 120000}"#,
             r#"<audio key="audio_123" duration="2:00"/>"#,
-            vec![ChannelResource {
-                resource_type: "audio".into(),
-                file_key: "audio_123".into(),
+            vec![Attachment::Audio {
+                file_key: "audio_123".parse().unwrap(),
                 duration_ms: Some(120000),
-                ..Default::default()
             }],
         ),
         (
             MessageType::MEDIA,
             r#"{"file_key":"video_123", "file_name":"vid.mp4", "duration": 65000, "image_key":"cover_1"}"#,
             r#"<video key="video_123" name="vid.mp4" duration="1:05"/>"#,
-            vec![ChannelResource {
-                resource_type: "video".into(),
-                file_key: "video_123".into(),
-                file_name: "vid.mp4".into(),
+            vec![Attachment::Video {
+                file_key: "video_123".parse().unwrap(),
+                file_name: Some("vid.mp4".into()),
                 duration_ms: Some(65000),
-                cover_image_key: "cover_1".into(),
+                cover_image_key: Some("cover_1".parse().unwrap()),
             }],
         ),
         (
             MessageType::STICKER,
             r#"{"file_key":"sticker_123"}"#,
             r#"<sticker key="sticker_123"/>"#,
-            vec![ChannelResource::new("sticker", "sticker_123")],
+            vec![Attachment::Sticker("sticker_123".parse().unwrap())],
         ),
         (
             "hongbao",
@@ -369,7 +382,7 @@ fn normalizes_go_channel_content_cases() {
 
     for (message_type, content, expected_text, expected_resources) in cases {
         let message =
-            NormalizedMessage::from_event(message_event("om_norm", message_type, content));
+            NormalizedMessage::from_event(message_event("om_norm", message_type, content)).unwrap();
         assert_eq!(
             message.text.as_deref(),
             Some(expected_text),
@@ -387,35 +400,35 @@ fn normalizes_post_content_v2_and_rich_text_fallback() {
         "om_post",
         MessageType::POST,
         r#"{"zh_cn": {"title":"Post Title", "content":[[{"tag":"text","text":"Hello "}, {"tag":"a", "text":"Link", "href":"https://example.com"}], [{"tag":"at", "user_id":"all"}], [{"tag":"img", "image_key":"img_abc"}]]}}"#,
-    ));
+    )).unwrap();
     assert_eq!(
         post.text.as_deref(),
         Some("**Post Title**\n\nHello [Link](https://example.com)\n@all\n![image](img_abc)")
     );
     assert_eq!(
         post.resources,
-        vec![ChannelResource::new("image", "img_abc")]
+        vec![Attachment::Image("img_abc".parse().unwrap())]
     );
 
     let content_v2 = NormalizedMessage::from_event(message_event(
         "om_v2",
         MessageType::POST,
         r#"{"zh_cn":{"content_v2":[[{"tag":"md","text":"<at user_id=\"ou_123\">小明</at> hello ![image](img_key_123)"}]]}}"#,
-    ));
+    )).unwrap();
     assert_eq!(
         content_v2.text.as_deref(),
         Some("@小明 hello ![image](img_key_123)")
     );
     assert_eq!(
         content_v2.resources,
-        vec![ChannelResource::new("image", "img_key_123")]
+        vec![Attachment::Image("img_key_123".parse().unwrap())]
     );
 
     let protected = NormalizedMessage::from_event(message_event(
         "om_code",
         MessageType::POST,
         "{\"zh_cn\":{\"content_v2\":[[{\"tag\":\"md\",\"text\":\"Before\\n```go\\n<at user_id=\\\"ou_1\\\">name</at>\\n![image](k)\\n```\\nAfter\"}]]}}",
-    ));
+    )).unwrap();
     assert_eq!(
         protected.text.as_deref(),
         Some("Before\n```go\n<at user_id=\"ou_1\">name</at>\n![image](k)\n```\nAfter")
@@ -445,7 +458,7 @@ fn normalizes_root_post_content_with_one_image_resource() {
         }
     }))
     .unwrap();
-    let message = NormalizedMessage::from_event(event);
+    let message = NormalizedMessage::from_event(event).unwrap();
 
     assert_eq!(
         message.text.as_deref(),
@@ -453,7 +466,7 @@ fn normalizes_root_post_content_with_one_image_resource() {
     );
     assert_eq!(
         message.resources,
-        vec![ChannelResource::new("image", "img_v2_test")]
+        vec![Attachment::Image("img_v2_test".parse().unwrap())]
     );
 }
 
@@ -484,7 +497,7 @@ fn rejects_cached_bot_sender() {
         BotIdentityCacheConfig::default(),
     );
     state.remember_bot_identity(BotIdentity {
-        open_id: Some("ou_user".into()),
+        open_id: Some("ou_user".parse().unwrap()),
         ..Default::default()
     });
     let result = state.accept_message(message_event("om_bot", MessageType::TEXT, "{}"));
@@ -502,7 +515,7 @@ fn rejects_cached_bot_sender() {
 fn group_policy_requires_bot_mention_by_default() {
     let state = ChannelState::new(ChannelPolicy::default(), BotIdentityCacheConfig::default());
     state.remember_bot_identity(BotIdentity {
-        open_id: Some("ou_bot".into()),
+        open_id: Some("ou_bot".parse().unwrap()),
         ..Default::default()
     });
     let result = state.accept_message(message_event("om_no_mention", MessageType::TEXT, "{}"));
@@ -551,7 +564,7 @@ fn group_and_dm_policy_rejections_are_typed() {
     let state = ChannelState::new(
         ChannelPolicy::default()
             .require_mention(false)
-            .allow_group("oc_allowed"),
+            .allow_group("oc_allowed".parse().unwrap()),
         BotIdentityCacheConfig::default(),
     );
     assert!(matches!(
@@ -621,7 +634,7 @@ fn bot_identity_cache_normalizes_and_tracks_freshness() {
         min_refresh_interval: Duration::from_secs(30),
     });
     let identity = BotIdentity {
-        open_id: Some("ou_bot".into()),
+        open_id: Some("ou_bot".parse().unwrap()),
         ..Default::default()
     };
     cache.remember(identity.clone());
@@ -638,7 +651,7 @@ fn split_markdown_keeps_char_boundaries() {
 
 #[test]
 fn stream_throttle_blocks_immediate_flush() {
-    let mut stream = StreamUpdate::new("om_1", Duration::from_secs(60));
+    let mut stream = StreamUpdate::new("om_1".parse().unwrap(), Duration::from_secs(60));
     stream.push("hello");
     assert!(stream.should_flush());
     let _ = stream.pending_content();
@@ -666,15 +679,19 @@ async fn deprecated_channel_methods_delegate_across_wire_families() {
     let option = tenant_option();
 
     channel
-        .send_text(&SendTarget::new("chat_id", "oc_chat"), "send", &option)
+        .send_text(
+            &Recipient::Chat("oc_chat".parse().unwrap()),
+            "send",
+            &option,
+        )
         .await
         .unwrap();
     channel
-        .reply_text("om_parent", "reply", false, &option)
+        .reply_text(&"om_parent".parse().unwrap(), "reply", false, &option)
         .await
         .unwrap();
     channel
-        .edit_text("om_edit", "updated", &option)
+        .edit_text(&"om_edit".parse().unwrap(), "updated", &option)
         .await
         .unwrap();
     channel
@@ -682,7 +699,11 @@ async fn deprecated_channel_methods_delegate_across_wire_families() {
         .await
         .unwrap();
     let resource = channel
-        .download_file("om_message", "file_key", "file", &option)
+        .download_file(
+            &"om_message".parse().unwrap(),
+            &"file_key".parse().unwrap(),
+            &option,
+        )
         .await
         .unwrap();
     assert_eq!(resource.data, b"resource-bytes");
@@ -699,7 +720,7 @@ async fn deprecated_channel_methods_delegate_across_wire_families() {
 }
 
 #[tokio::test]
-async fn channel_send_text_detects_receive_id_and_mentions() {
+async fn channel_send_text_uses_explicit_recipient_and_mentions() {
     let (addr, _handle, requests) = mock_json_server_with_requests(vec![
         r#"{"code":0,"msg":"ok","data":{"message_id":"om_sent","chat_id":"oc_group"}}"#,
     ])
@@ -710,11 +731,11 @@ async fn channel_send_text_detects_receive_id_and_mentions() {
     let result = messaging
         .send(
             &SendInput {
-                receive_id: Some("ou_user".into()),
+                recipient: Some(Recipient::OpenId("ou_user".parse().unwrap())),
                 text: Some("hello".into()),
                 mentions: vec![ChannelMention {
-                    id: Some(UserId {
-                        user_id: Some("user_1".into()),
+                    id: Some(UserIdentity {
+                        user_id: ReceivedId::from("user_1".parse::<UserId>().unwrap()),
                         ..Default::default()
                     }),
                     name: "Alice".into(),
@@ -727,7 +748,7 @@ async fn channel_send_text_detects_receive_id_and_mentions() {
         .await
         .unwrap();
 
-    assert_eq!(result.message_id, "om_sent");
+    assert_eq!(result.message_id.as_str(), "om_sent");
     let request_dump = requests.lock().unwrap().join("\n---\n");
     assert!(request_dump.contains("POST /open-apis/im/v1/messages?receive_id_type=open_id"));
     assert!(request_dump.contains(r#""receive_id":"ou_user""#));
@@ -749,7 +770,7 @@ async fn channel_send_user_id_uses_user_id_receive_type() {
     let result = messaging
         .send(
             &SendInput {
-                user_id: Some("user_123".into()),
+                recipient: Some(Recipient::UserId("user_123".parse().unwrap())),
                 text: Some("hello".into()),
                 ..Default::default()
             },
@@ -758,7 +779,7 @@ async fn channel_send_user_id_uses_user_id_receive_type() {
         .await
         .unwrap();
 
-    assert_eq!(result.message_id, "om_user");
+    assert_eq!(result.message_id.as_str(), "om_user");
     let request_dump = requests.lock().unwrap().join("\n---\n");
     assert!(request_dump.contains("POST /open-apis/im/v1/messages?receive_id_type=user_id"));
     assert!(request_dump.contains(r#""receive_id":"user_123""#));
@@ -776,7 +797,7 @@ async fn channel_send_markdown_uses_post_content() {
     let result = messaging
         .send(
             &SendInput {
-                chat_id: Some("oc_group".into()),
+                recipient: Some(Recipient::Chat("oc_group".parse().unwrap())),
                 markdown: Some("**hello**".into()),
                 title: Some("Title".into()),
                 ..Default::default()
@@ -786,7 +807,7 @@ async fn channel_send_markdown_uses_post_content() {
         .await
         .unwrap();
 
-    assert_eq!(result.message_id, "om_post");
+    assert_eq!(result.message_id.as_str(), "om_post");
     let request_dump = requests.lock().unwrap().join("\n---\n");
     assert!(request_dump.contains("receive_id_type=chat_id"));
     assert!(request_dump.contains(r#""msg_type":"post""#));
@@ -807,8 +828,8 @@ async fn channel_send_direct_image_and_file_keys() {
     let image = messaging
         .send(
             &SendInput {
-                chat_id: Some("oc_group".into()),
-                image_key: Some("img_direct".into()),
+                recipient: Some(Recipient::Chat("oc_group".parse().unwrap())),
+                image_key: Some("img_direct".parse().unwrap()),
                 ..Default::default()
             },
             &tenant_option(),
@@ -818,8 +839,8 @@ async fn channel_send_direct_image_and_file_keys() {
     let file = messaging
         .send(
             &SendInput {
-                chat_id: Some("oc_group".into()),
-                file_key: Some("file_direct".into()),
+                recipient: Some(Recipient::Chat("oc_group".parse().unwrap())),
+                file_key: Some("file_direct".parse().unwrap()),
                 ..Default::default()
             },
             &tenant_option(),
@@ -827,8 +848,8 @@ async fn channel_send_direct_image_and_file_keys() {
         .await
         .unwrap();
 
-    assert_eq!(image.message_id, "om_image");
-    assert_eq!(file.message_id, "om_file");
+    assert_eq!(image.message_id.as_str(), "om_image");
+    assert_eq!(file.message_id.as_str(), "om_file");
     let request_dump = requests.lock().unwrap().join("\n---\n");
     assert!(request_dump.contains(r#""msg_type":"image""#));
     assert!(request_dump.contains(r#"\"image_key\":\"img_direct\""#));
@@ -851,7 +872,7 @@ async fn channel_send_image_path_uploads_then_sends_image_key() {
     let result = messaging
         .send(
             &SendInput {
-                chat_id: Some("oc_group".into()),
+                recipient: Some(Recipient::Chat("oc_group".parse().unwrap())),
                 image_path: Some(path.to_string_lossy().to_string()),
                 ..Default::default()
             },
@@ -861,7 +882,7 @@ async fn channel_send_image_path_uploads_then_sends_image_key() {
         .unwrap();
     std::fs::remove_file(&path).unwrap();
 
-    assert_eq!(result.message_id, "om_image");
+    assert_eq!(result.message_id.as_str(), "om_image");
     let request_dump = requests.lock().unwrap().join("\n---\n");
     assert!(request_dump.contains("POST /open-apis/im/v1/images"));
     assert!(request_dump.contains("POST /open-apis/im/v1/messages?receive_id_type=chat_id"));
@@ -884,7 +905,7 @@ async fn channel_send_file_path_uploads_then_sends_file_key() {
     let result = messaging
         .send(
             &SendInput {
-                chat_id: Some("oc_group".into()),
+                recipient: Some(Recipient::Chat("oc_group".parse().unwrap())),
                 file_path: Some(path.to_string_lossy().to_string()),
                 ..Default::default()
             },
@@ -894,7 +915,7 @@ async fn channel_send_file_path_uploads_then_sends_file_key() {
         .unwrap();
     std::fs::remove_file(&path).unwrap();
 
-    assert_eq!(result.message_id, "om_file");
+    assert_eq!(result.message_id.as_str(), "om_file");
     let request_dump = requests.lock().unwrap().join("\n---\n");
     assert!(request_dump.contains("POST /open-apis/im/v1/files"));
     assert!(request_dump.contains("POST /open-apis/im/v1/messages?receive_id_type=chat_id"));
@@ -915,7 +936,7 @@ async fn channel_send_audio_source_bytes_infers_duration() {
     let result = messaging
         .send(
             &SendInput {
-                chat_id: Some("oc_group".into()),
+                recipient: Some(Recipient::Chat("oc_group".parse().unwrap())),
                 media: Some(UploadInput {
                     kind: Some(MediaKind::Audio),
                     source_bytes: Some(ogg_duration_bytes(48_000)),
@@ -929,7 +950,7 @@ async fn channel_send_audio_source_bytes_infers_duration() {
         .await
         .unwrap();
 
-    assert_eq!(result.message_id, "om_audio");
+    assert_eq!(result.message_id.as_str(), "om_audio");
     let request_dump = requests.lock().unwrap().join("\n---\n");
     assert!(request_dump.contains("POST /open-apis/im/v1/files"));
     assert!(request_dump.contains(r#"name="duration""#));
@@ -951,7 +972,7 @@ async fn channel_send_audio_zero_duration_infers_duration() {
     let result = messaging
         .send(
             &SendInput {
-                chat_id: Some("oc_group".into()),
+                recipient: Some(Recipient::Chat("oc_group".parse().unwrap())),
                 media: Some(UploadInput {
                     kind: Some(MediaKind::Audio),
                     source_bytes: Some(ogg_duration_bytes(48_000)),
@@ -966,7 +987,7 @@ async fn channel_send_audio_zero_duration_infers_duration() {
         .await
         .unwrap();
 
-    assert_eq!(result.message_id, "om_audio");
+    assert_eq!(result.message_id.as_str(), "om_audio");
     let request_dump = requests.lock().unwrap().join("\n---\n");
     assert!(request_dump.contains(r#"name="duration""#));
     assert!(request_dump.contains("\r\n\r\n1000\r\n"));
@@ -984,7 +1005,7 @@ async fn channel_send_source_url_to_private_host_is_rejected() {
     let err = messaging
         .send(
             &SendInput {
-                chat_id: Some("oc_group".into()),
+                recipient: Some(Recipient::Chat("oc_group".parse().unwrap())),
                 media: Some(UploadInput {
                     kind: Some(MediaKind::File),
                     source_url: Some(format!("http://{addr}/file.bin")),
@@ -1013,7 +1034,7 @@ async fn channel_send_empty_input_is_rejected_without_request() {
     let err = messaging
         .send(
             &SendInput {
-                chat_id: Some("oc_group".into()),
+                recipient: Some(Recipient::Chat("oc_group".parse().unwrap())),
                 ..Default::default()
             },
             &tenant_option(),
@@ -1039,7 +1060,7 @@ async fn channel_send_text_chunks_long_messages() {
     let result = messaging
         .send(
             &SendInput {
-                chat_id: Some("oc_group".into()),
+                recipient: Some(Recipient::Chat("oc_group".parse().unwrap())),
                 text: Some(text),
                 ..Default::default()
             },
@@ -1048,8 +1069,11 @@ async fn channel_send_text_chunks_long_messages() {
         .await
         .unwrap();
 
-    assert_eq!(result.message_id, "om_chunk_1");
-    assert_eq!(result.chunk_ids, vec!["om_chunk_1", "om_chunk_2"]);
+    assert_eq!(result.message_id.as_str(), "om_chunk_1");
+    assert_eq!(
+        result.chunk_ids,
+        vec!["om_chunk_1".parse().unwrap(), "om_chunk_2".parse().unwrap()]
+    );
     let requests = requests.lock().unwrap();
     assert_eq!(requests.len(), 2);
     assert!(requests[0].contains(r#""msg_type":"text""#));
@@ -1070,7 +1094,7 @@ async fn channel_send_passes_uuid_and_derives_keys_for_chunks() {
     messaging
         .send(
             &SendInput {
-                chat_id: Some("oc_group".into()),
+                recipient: Some(Recipient::Chat("oc_group".parse().unwrap())),
                 text: Some(text),
                 uuid: Some("delivery-42".into()),
                 ..Default::default()
@@ -1097,7 +1121,7 @@ async fn channel_reply_in_thread_stays_on_reply_endpoint() {
 
     let result = messaging
         .reply_in_thread(
-            "om_parent",
+            &"om_parent".parse().unwrap(),
             &SendInput {
                 text: Some("topic reply".into()),
                 uuid: Some("delivery-43".into()),
@@ -1108,7 +1132,7 @@ async fn channel_reply_in_thread_stays_on_reply_endpoint() {
         .await
         .unwrap();
 
-    assert_eq!(result.message_id, "om_reply");
+    assert_eq!(result.message_id.as_str(), "om_reply");
     let requests = requests.lock().unwrap();
     assert_eq!(requests.len(), 1);
     assert!(requests[0].contains("POST /open-apis/im/v1/messages/om_parent/reply"));
@@ -1127,7 +1151,11 @@ async fn channel_edit_text_uses_message_update_contract() {
     let messaging = client.channel_messaging();
 
     let response = messaging
-        .edit_text("om_text", "updated text", &tenant_option())
+        .edit_text(
+            &"om_text".parse().unwrap(),
+            "updated text",
+            &tenant_option(),
+        )
         .await
         .unwrap();
 
@@ -1149,7 +1177,7 @@ async fn channel_edit_card_uses_message_patch_contract() {
 
     let response = messaging
         .edit_card(
-            "om_card",
+            &"om_card".parse().unwrap(),
             &CardDocument::new(
                 Card::new()
                     .config(Config::new().update_multi(true))
@@ -1179,7 +1207,7 @@ async fn channel_strict_reply_never_falls_back_to_top_level_send() {
 
     let err = messaging
         .reply(
-            "om_missing",
+            &"om_missing".parse().unwrap(),
             &SendInput {
                 text: Some("must remain a reply".into()),
                 ..Default::default()
@@ -1209,8 +1237,8 @@ async fn channel_send_falls_back_when_its_reply_target_is_gone() {
     let result = messaging
         .send(
             &SendInput {
-                chat_id: Some("oc_group".into()),
-                reply_message_id: Some("om_missing".into()),
+                recipient: Some(Recipient::Chat("oc_group".parse().unwrap())),
+                reply_message_id: Some("om_missing".parse().unwrap()),
                 text: Some("fall back to the chat".into()),
                 uuid: Some("delivery-44".into()),
                 ..Default::default()
@@ -1220,7 +1248,7 @@ async fn channel_send_falls_back_when_its_reply_target_is_gone() {
         .await
         .unwrap();
 
-    assert_eq!(result.message_id, "om_sent");
+    assert_eq!(result.message_id.as_str(), "om_sent");
     let requests = requests.lock().unwrap();
     assert_eq!(requests.len(), 2);
     assert!(requests[0].contains("POST /open-apis/im/v1/messages/om_missing/reply"));
@@ -1242,7 +1270,7 @@ async fn channel_strict_reply_chunks_keep_reply_routing_and_derived_uuids() {
 
     let result = messaging
         .reply(
-            "om_parent",
+            &"om_parent".parse().unwrap(),
             &SendInput {
                 text: Some(format!("{}b", "a".repeat(20_000))),
                 uuid: Some("delivery-45".into()),
@@ -1253,8 +1281,11 @@ async fn channel_strict_reply_chunks_keep_reply_routing_and_derived_uuids() {
         .await
         .unwrap();
 
-    assert_eq!(result.message_id, "om_chunk_1");
-    assert_eq!(result.chunk_ids, vec!["om_chunk_1", "om_chunk_2"]);
+    assert_eq!(result.message_id.as_str(), "om_chunk_1");
+    assert_eq!(
+        result.chunk_ids,
+        vec!["om_chunk_1".parse().unwrap(), "om_chunk_2".parse().unwrap()]
+    );
     let requests = requests.lock().unwrap();
     assert_eq!(requests.len(), 2);
     assert!(requests[0].contains("POST /open-apis/im/v1/messages/om_parent/reply"));
@@ -1279,9 +1310,9 @@ async fn channel_strict_reply_rejects_ambiguous_target_without_request() {
 
     let err = messaging
         .reply(
-            "om_parent",
+            &"om_parent".parse().unwrap(),
             &SendInput {
-                chat_id: Some("oc_group".into()),
+                recipient: Some(Recipient::Chat("oc_group".parse().unwrap())),
                 text: Some("ambiguous".into()),
                 ..Default::default()
             },
@@ -1290,7 +1321,11 @@ async fn channel_strict_reply_rejects_ambiguous_target_without_request() {
         .await
         .unwrap_err();
 
-    assert!(err.to_string().contains("must not set receive_id"));
+    assert!(matches!(
+        err,
+        crate::LarkError::IllegalParam(ref field)
+            if field.field == "recipient" && field.kind == crate::ParameterKind::Conflict
+    ));
     assert!(requests.lock().unwrap().is_empty());
 }
 
@@ -1306,7 +1341,7 @@ async fn channel_send_rejects_invalid_or_ambiguous_uuids_without_request() {
     let empty = messaging
         .send(
             &SendInput {
-                chat_id: Some("oc_group".into()),
+                recipient: Some(Recipient::Chat("oc_group".parse().unwrap())),
                 text: Some("hello".into()),
                 uuid: Some(String::new()),
                 ..Default::default()
@@ -1320,7 +1355,7 @@ async fn channel_send_rejects_invalid_or_ambiguous_uuids_without_request() {
     let too_long = messaging
         .send(
             &SendInput {
-                chat_id: Some("oc_group".into()),
+                recipient: Some(Recipient::Chat("oc_group".parse().unwrap())),
                 text: Some("hello".into()),
                 uuid: Some("a".repeat(51)),
                 ..Default::default()
@@ -1334,7 +1369,7 @@ async fn channel_send_rejects_invalid_or_ambiguous_uuids_without_request() {
     let split = messaging
         .send(
             &SendInput {
-                chat_id: Some("oc_group".into()),
+                recipient: Some(Recipient::Chat("oc_group".parse().unwrap())),
                 text: Some(format!("{}b", "a".repeat(20_000))),
                 uuid: Some("a".repeat(49)),
                 ..Default::default()
@@ -1360,7 +1395,7 @@ async fn channel_send_does_not_retry_based_on_server_text() {
         .channel_messaging()
         .send(
             &SendInput {
-                chat_id: Some("oc_group".into()),
+                recipient: Some(Recipient::Chat("oc_group".parse().unwrap())),
                 markdown: Some("do not send twice".into()),
                 ..Default::default()
             },
@@ -1388,7 +1423,7 @@ async fn channel_send_retries_format_error_as_text() {
     let result = messaging
         .send(
             &SendInput {
-                chat_id: Some("oc_group".into()),
+                recipient: Some(Recipient::Chat("oc_group".parse().unwrap())),
                 markdown: Some("fallback **text**".into()),
                 uuid: Some("format-1".into()),
                 ..Default::default()
@@ -1398,7 +1433,7 @@ async fn channel_send_retries_format_error_as_text() {
         .await
         .unwrap();
 
-    assert_eq!(result.message_id, "om_text");
+    assert_eq!(result.message_id.as_str(), "om_text");
     let request_dump = requests.lock().unwrap().join("\n---\n");
     assert!(request_dump.contains(r#""msg_type":"post""#));
     assert!(request_dump.contains(r#""msg_type":"text""#));
@@ -1547,7 +1582,10 @@ async fn bot_identity_refresh_is_single_flight() {
 
     for handle in handles {
         let identity = handle.await.unwrap();
-        assert_eq!(identity.open_id.as_deref(), Some("ou_bot"));
+        assert_eq!(
+            identity.open_id.as_ref().map(OpenId::as_str),
+            Some("ou_bot")
+        );
     }
     handle.abort();
 
@@ -1648,7 +1686,7 @@ async fn failed_message_handler_allows_redelivery_and_success_suppresses_duplica
         BotIdentityCacheConfig::default(),
     ));
     state.remember_bot_identity(BotIdentity {
-        open_id: Some("ou_bot".into()),
+        open_id: Some("ou_bot".parse().unwrap()),
         ..Default::default()
     });
     let dispatcher = register_channel_handlers(
@@ -1694,7 +1732,7 @@ async fn pending_message_survives_eviction_and_is_released_on_cancellation_or_ob
         BotIdentityCacheConfig::default(),
     ));
     state.remember_bot_identity(BotIdentity {
-        open_id: Some("ou_bot".into()),
+        open_id: Some("ou_bot".parse().unwrap()),
         ..Default::default()
     });
     let client = LarkClient::builder("app", "secret").build().unwrap();
@@ -1758,4 +1796,73 @@ async fn pending_message_survives_eviction_and_is_released_on_cancellation_or_ob
     deliver().await.unwrap();
     deliver().await.unwrap();
     assert_eq!(calls.load(Ordering::SeqCst), 3);
+}
+
+#[cfg(feature = "channel")]
+#[test]
+fn sender_allowlists_keep_identical_strings_in_distinct_namespaces() {
+    let user = PersonId::UserId("ou_user".parse().unwrap());
+    let open = PersonId::OpenId("ou_user".parse().unwrap());
+    let policy = ChannelPolicy::default().dm_mode(DmMode::Allowlist);
+    let state = ChannelState::new(
+        policy.clone().allow_dm_sender(user),
+        BotIdentityCacheConfig::default(),
+    );
+    assert!(matches!(
+        state.accept_message(dm_message_event("om_different")),
+        ChannelDecision::Rejected(RejectEvent {
+            reason: RejectReason::SenderNotAllowed,
+            ..
+        })
+    ));
+    state.update_policy(policy.allow_dm_sender(open));
+    assert!(matches!(
+        state.accept_message(dm_message_event("om_same")),
+        ChannelDecision::Accepted(_)
+    ));
+}
+
+#[cfg(feature = "channel")]
+#[tokio::test]
+async fn invalid_message_relationships_are_rejected_before_bot_lookup() {
+    let (addr, calls, handle) = counting_json_server(r#"{"code":0}"#).await;
+    let state = Arc::new(ChannelState::new(
+        ChannelPolicy::default(),
+        BotIdentityCacheConfig::default(),
+    ));
+    let mut event = dm_message_event("om_parent");
+    event.message.thread_id = serde_json::from_str(r#""  ""#).unwrap();
+    assert!(matches!(
+        state.accept_message(event.clone()),
+        ChannelDecision::Rejected(RejectEvent {
+            reason: RejectReason::InvalidIdentifier,
+            ..
+        })
+    ));
+    let error = emit_message_event(
+        client_for(addr),
+        Arc::clone(&state),
+        Arc::new(ChannelHandlers::default()),
+        event,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error, crate::LarkError::invalid_parameter("thread_id"));
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert!(matches!(
+        state.accept_message(dm_message_event("om_parent")),
+        ChannelDecision::Accepted(_)
+    ));
+    handle.abort();
+}
+
+#[cfg(feature = "channel")]
+#[test]
+fn unusable_resource_keys_do_not_hide_the_raw_content() {
+    for content in [r#"{"image_key":"   "}"#, r#"{"image_key":17}"#] {
+        let message =
+            NormalizedMessage::from_event(message_event("om_image", "image", content)).unwrap();
+        assert!(message.resources.is_empty());
+        assert_eq!(message.content, content);
+    }
 }

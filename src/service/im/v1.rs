@@ -1,32 +1,40 @@
 mod chat_details;
 pub use chat_details::{
     GetRestrictedModeWhiteListBot, GetRestrictedModeWhiteListUser, RestrictedModeWhiteListSetting,
-    SyncToChatInfo,
 };
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::JsonValue;
 use crate::card::{PatchableCard, SendReadyCard};
 use crate::config::Config;
 use crate::constants::AccessTokenType;
 use crate::error::LarkError;
+use crate::id::{
+    AppId, BatchMessageId, ChatId, FileKey, ImageKey, MessageId, MessageIds, OpenBotId, ReactionId,
+    ReceivedId, ThreadId,
+};
+pub use crate::id::{SyncToChatInfo, UserIdentity};
 use crate::req::{FormDataField, FormDataValue, RequestOption};
 use crate::service::common::{
     DownloadResp, DownloadStreamResp, EmptyResp, PageIteratorState, RestRequest,
     impl_page_iterator_controls, validate_path_id, validate_user_json,
 };
 
+mod attachment;
 mod batch;
 mod chat_preferences;
 mod complete_download;
 mod discovery;
 mod feed_groups;
 mod flags;
+mod identities;
 mod join_requests;
 mod message_search;
 mod reaction_batch;
+pub use attachment::Attachment;
 pub use batch::*;
 pub use chat_preferences::*;
 pub use complete_download::{
@@ -35,36 +43,13 @@ pub use complete_download::{
 pub use discovery::*;
 pub use feed_groups::*;
 pub use flags::*;
+pub(crate) use identities::user_id_type;
+pub use identities::{ActorId, Recipient, UserIdType, UserIds};
 pub use join_requests::*;
 pub use message_search::*;
 pub use reaction_batch::*;
 
 // ── Domain types ──
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[non_exhaustive]
-pub struct UserId {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub user_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub open_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub union_id: Option<String>,
-}
-
-impl UserId {
-    pub fn user_id(&self) -> Option<&str> {
-        self.user_id.as_deref()
-    }
-
-    pub fn open_id(&self) -> Option<&str> {
-        self.open_id.as_deref()
-    }
-
-    pub fn union_id(&self) -> Option<&str> {
-        self.union_id.as_deref()
-    }
-}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -128,22 +113,35 @@ pub struct Emoji {
     pub emoji_type: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct Operator {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub operator_id: Option<String>,
+    pub operator_id: Option<JsonValue>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub operator_type: Option<String>,
+    pub operator_type: Option<JsonValue>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+redacted_debug!(Operator);
+
+impl Operator {
+    /// Interpret a reaction operator in the user namespace selected for the
+    /// request. The service reports an actor category, not an ID namespace.
+    /// Non-user categories retain their raw fields.
+    pub fn identity(&self, users: UserIdType) -> Result<Option<ActorId>, LarkError> {
+        let kind = (self.operator_type.as_ref().and_then(|value| value.as_str()) == Some("user"))
+            .then(|| users.as_str());
+        ActorId::with_kind(kind, self.operator_id.as_ref())
+    }
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct Sender {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub id: Option<String>,
+    pub id: Option<JsonValue>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub id_type: Option<String>,
+    pub id_type: Option<JsonValue>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sender_type: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -155,86 +153,68 @@ pub struct Sender {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sender_i18n_names: Option<BTreeMap<String, String>>,
     /// Open ID of a bot sender, distinct from its app ID.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub open_bot_id: Option<String>,
+    #[serde(default, skip_serializing_if = "ReceivedId::is_missing")]
+    pub open_bot_id: ReceivedId<OpenBotId>,
     /// Whether the platform identifies this member as an agent employee.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub is_agent: Option<bool>,
 }
 
+redacted_debug!(Sender);
+
 impl Sender {
-    pub fn open_id(&self) -> Option<&str> {
-        (self.id_type.as_deref() == Some("open_id"))
-            .then_some(self.id.as_deref())
-            .flatten()
-    }
-
-    pub fn user_id(&self) -> Option<&str> {
-        (self.id_type.as_deref() == Some("user_id"))
-            .then_some(self.id.as_deref())
-            .flatten()
-    }
-
-    pub fn union_id(&self) -> Option<&str> {
-        (self.id_type.as_deref() == Some("union_id"))
-            .then_some(self.id.as_deref())
-            .flatten()
+    /// Interpret the supplied ID according to its discriminator. Unknown
+    /// kinds remain inspectable through the original fields.
+    pub fn identity(&self) -> Result<Option<ActorId>, LarkError> {
+        ActorId::from_wire(self.id_type.as_ref(), self.id.as_ref())
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MessageBody {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+redacted_debug!(MessageBody);
+
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct Mention {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub id: Option<String>,
+    pub id: Option<JsonValue>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub id_type: Option<String>,
+    pub id_type: Option<JsonValue>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tenant_key: Option<String>,
 }
 
+redacted_debug!(Mention);
+
 impl Mention {
-    pub fn open_id(&self) -> Option<&str> {
-        (self.id_type.as_deref() == Some("open_id"))
-            .then_some(self.id.as_deref())
-            .flatten()
-    }
-
-    pub fn user_id(&self) -> Option<&str> {
-        (self.id_type.as_deref() == Some("user_id"))
-            .then_some(self.id.as_deref())
-            .flatten()
-    }
-
-    pub fn union_id(&self) -> Option<&str> {
-        (self.id_type.as_deref() == Some("union_id"))
-            .then_some(self.id.as_deref())
-            .flatten()
+    /// Interpret the supplied ID according to its discriminator. Unknown
+    /// kinds remain inspectable through the original fields.
+    pub fn identity(&self) -> Result<Option<ActorId>, LarkError> {
+        ActorId::from_wire(self.id_type.as_ref(), self.id.as_ref())
     }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct Message {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub message_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub root_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub parent_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub thread_id: Option<String>,
+    #[serde(default, skip_serializing_if = "ReceivedId::is_missing")]
+    pub message_id: ReceivedId<MessageId>,
+    #[serde(default, skip_serializing_if = "ReceivedId::is_missing")]
+    pub root_id: ReceivedId<MessageId>,
+    #[serde(default, skip_serializing_if = "ReceivedId::is_missing")]
+    pub parent_id: ReceivedId<MessageId>,
+    #[serde(default, skip_serializing_if = "ReceivedId::is_missing")]
+    pub thread_id: ReceivedId<ThreadId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub msg_type: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -245,16 +225,16 @@ pub struct Message {
     pub deleted: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub chat_id: Option<String>,
+    #[serde(default, skip_serializing_if = "ReceivedId::is_missing")]
+    pub chat_id: ReceivedId<ChatId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sender: Option<Sender>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<MessageBody>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mentions: Option<Vec<Mention>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub upper_message_id: Option<String>,
+    #[serde(default, skip_serializing_if = "ReceivedId::is_missing")]
+    pub upper_message_id: ReceivedId<MessageId>,
     /// Chat default name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat_default_name: Option<String>,
@@ -266,11 +246,26 @@ pub struct Message {
     pub sync_to_chat_info: Option<SyncToChatInfo>,
 }
 
+impl Message {
+    /// Check the selected message and its relationships without re-parsing any IDs.
+    pub fn identifiers(&self) -> Result<MessageIds<'_>, LarkError> {
+        MessageIds::from_fields(
+            &self.message_id,
+            &self.chat_id,
+            &self.parent_id,
+            &self.root_id,
+            &self.thread_id,
+            &self.upper_message_id,
+            self.sync_to_chat_info.as_ref(),
+        )
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MessageReaction {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reaction_id: Option<String>,
+    #[serde(default, skip_serializing_if = "ReceivedId::is_missing")]
+    pub reaction_id: ReceivedId<ReactionId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operator: Option<Operator>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -279,32 +274,50 @@ pub struct MessageReaction {
     pub reaction_type: Option<Emoji>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct Pin {
+    #[serde(default, skip_serializing_if = "ReceivedId::is_missing")]
+    pub message_id: ReceivedId<MessageId>,
+    #[serde(default, skip_serializing_if = "ReceivedId::is_missing")]
+    pub chat_id: ReceivedId<ChatId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub message_id: Option<String>,
+    pub operator_id: Option<JsonValue>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub chat_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub operator_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub operator_id_type: Option<String>,
+    pub operator_id_type: Option<JsonValue>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub create_time: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+redacted_debug!(Pin);
+
+impl Pin {
+    /// Interpret `operator_id` using the kind supplied by the platform.
+    pub fn operator(&self) -> Result<Option<ActorId>, LarkError> {
+        ActorId::from_wire(self.operator_id_type.as_ref(), self.operator_id.as_ref())
+    }
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ReadUser {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub user_id_type: Option<String>,
+    pub user_id_type: Option<JsonValue>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub user_id: Option<String>,
+    pub user_id: Option<JsonValue>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timestamp: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tenant_key: Option<String>,
+}
+
+redacted_debug!(ReadUser);
+
+impl ReadUser {
+    /// Interpret `user_id` using the kind supplied by the platform.
+    pub fn identity(&self) -> Result<Option<ActorId>, LarkError> {
+        ActorId::from_wire(self.user_id_type.as_ref(), self.user_id.as_ref())
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -336,11 +349,11 @@ pub struct BatchMessageReadUser {
     pub total_count: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ListChat {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub chat_id: Option<String>,
+    #[serde(default, skip_serializing_if = "ReceivedId::is_missing")]
+    pub chat_id: ReceivedId<ChatId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avatar: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -348,9 +361,9 @@ pub struct ListChat {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub owner_id: Option<String>,
+    pub owner_id: Option<JsonValue>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub owner_id_type: Option<String>,
+    pub owner_id_type: Option<JsonValue>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -361,13 +374,22 @@ pub struct ListChat {
     pub chat_status: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+redacted_debug!(ListChat);
+
+impl ListChat {
+    /// Interpret `owner_id` using the kind supplied by the platform.
+    pub fn owner(&self) -> Result<Option<ActorId>, LarkError> {
+        ActorId::from_wire(self.owner_id_type.as_ref(), self.owner_id.as_ref())
+    }
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ListMember {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub member_id_type: Option<String>,
+    pub member_id_type: Option<JsonValue>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub member_id: Option<String>,
+    pub member_id: Option<JsonValue>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -377,23 +399,43 @@ pub struct ListMember {
     pub is_agent: Option<bool>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+redacted_debug!(ListMember);
+
+impl ListMember {
+    /// Interpret `member_id` using the kind supplied by the platform.
+    pub fn identity(&self) -> Result<Option<ActorId>, LarkError> {
+        ActorId::from_wire(self.member_id_type.as_ref(), self.member_id.as_ref())
+    }
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ListModerator {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub user_id_type: Option<String>,
+    pub user_id_type: Option<JsonValue>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub user_id: Option<String>,
+    pub user_id: Option<JsonValue>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tenant_key: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+redacted_debug!(ListModerator);
+
+impl ListModerator {
+    /// Interpret `user_id` using the kind supplied by the platform.
+    pub fn identity(&self) -> Result<Option<ActorId>, LarkError> {
+        ActorId::from_wire(self.user_id_type.as_ref(), self.user_id.as_ref())
+    }
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ChatManagers {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manager_id: Option<String>,
 }
+
+redacted_debug!(ChatManagers);
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -454,7 +496,7 @@ pub struct ChatTopNotice {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action_type: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub message_id: Option<String>,
+    pub message_id: Option<MessageId>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -480,7 +522,7 @@ pub struct ChatMenuItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub redirect_link: Option<ChatMenuItemRedirectLink>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub image_key: Option<String>,
+    pub image_key: Option<ImageKey>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -566,10 +608,11 @@ fn send_body<'a, T>(
     Ok(SendBody { body, send_mode })
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Clone, Serialize)]
 pub struct CreateMessageReqBody {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub receive_id: Option<String>,
+    /// Address serialized with its matching query discriminator.
+    #[serde(serialize_with = "Recipient::serialize_id")]
+    pub receive_id: Recipient,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub msg_type: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -578,7 +621,19 @@ pub struct CreateMessageReqBody {
     pub uuid: Option<String>,
 }
 
+redacted_debug!(CreateMessageReqBody);
+
 impl CreateMessageReqBody {
+    /// Start a message with one explicitly selected recipient.
+    pub fn new(receive_id: Recipient) -> Self {
+        Self {
+            receive_id,
+            msg_type: None,
+            content: None,
+            uuid: None,
+        }
+    }
+
     pub fn msg_type(mut self, msg_type: impl Into<MessageType>) -> Self {
         self.msg_type = Some(msg_type.into().into());
         self
@@ -590,11 +645,11 @@ impl CreateMessageReqBody {
     }
 
     pub fn interactive_card(
-        receive_id: impl Into<String>,
+        receive_id: Recipient,
         card: &impl SendReadyCard,
     ) -> Result<Self, LarkError> {
         Ok(Self {
-            receive_id: Some(receive_id.into()),
+            receive_id,
             msg_type: Some(MessageType::INTERACTIVE.to_string()),
             content: Some(card.encoded_content()?),
             uuid: None,
@@ -602,7 +657,7 @@ impl CreateMessageReqBody {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Clone, Default, Serialize)]
 pub struct ReplyMessageReqBody {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub content: Option<String>,
@@ -613,6 +668,8 @@ pub struct ReplyMessageReqBody {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub uuid: Option<String>,
 }
+
+redacted_debug!(ReplyMessageReqBody);
 
 impl ReplyMessageReqBody {
     pub fn msg_type(mut self, msg_type: impl Into<MessageType>) -> Self {
@@ -640,11 +697,13 @@ impl ReplyMessageReqBody {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Clone, Default, Serialize)]
 pub struct PatchMessageReqBody {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub content: Option<String>,
 }
+
+redacted_debug!(PatchMessageReqBody);
 
 impl PatchMessageReqBody {
     /// Replace a shared card using IM PATCH. CardKit entities are updated
@@ -656,13 +715,15 @@ impl PatchMessageReqBody {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Clone, Default, Serialize)]
 pub struct UpdateMessageReqBody {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub msg_type: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub content: Option<String>,
 }
+
+redacted_debug!(UpdateMessageReqBody);
 
 impl UpdateMessageReqBody {
     pub fn msg_type(mut self, msg_type: impl Into<MessageType>) -> Self {
@@ -671,24 +732,35 @@ impl UpdateMessageReqBody {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct ForwardMessageReqBody {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub receive_id: Option<String>,
+    /// Address serialized with its matching query discriminator.
+    #[serde(serialize_with = "Recipient::serialize_id")]
+    pub receive_id: Recipient,
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct MergeForwardMessageReqBody {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub receive_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub message_id_list: Option<Vec<String>>,
+    /// Address serialized with its matching query discriminator.
+    #[serde(serialize_with = "Recipient::serialize_id")]
+    pub receive_id: Recipient,
+    pub message_id_list: Vec<MessageId>,
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
-pub struct UrgentMessageReqBody {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub user_id_list: Option<Vec<String>>,
+/// Users to notify for an urgent message, all in the same namespace.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct UrgentMessageReqBody<'a> {
+    user_id_list: UserIds<'a>,
+}
+
+impl<'a> UrgentMessageReqBody<'a> {
+    /// Select a nonempty recipient list. Its kind sets `user_id_type`.
+    pub fn new(user_id_list: UserIds<'a>) -> Result<Self, LarkError> {
+        if user_id_list.len() == 0 {
+            return Err(LarkError::missing_parameter("user_id_list"));
+        }
+        Ok(Self { user_id_list })
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -706,7 +778,7 @@ pub struct CreateMessageReactionReqBody {
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct CreatePinReqBody {
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub message_id: Option<String>,
+    pub message_id: Option<MessageId>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -724,7 +796,7 @@ pub struct CreateChatReqBody {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub user_id_list: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub bot_id_list: Option<Vec<String>>,
+    pub bot_id_list: Option<Vec<AppId>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub group_message_type: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -897,10 +969,11 @@ pub struct SortChatMenuTreeReqBody {
     pub chat_menu_top_level_ids: Option<Vec<String>>,
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct ForwardThreadReqBody {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub receive_id: Option<String>,
+    /// Address serialized with its matching query discriminator.
+    #[serde(serialize_with = "Recipient::serialize_id")]
+    pub receive_id: Recipient,
 }
 
 /// The maximum number of message IDs accepted by the batch read-status endpoint.
@@ -910,23 +983,17 @@ pub const MAX_READ_STATUS_MESSAGE_IDS: usize = 50;
 #[derive(Debug, Clone, Serialize)]
 #[non_exhaustive]
 pub struct ReadStatusMessageReqBody {
-    message_ids: Vec<String>,
+    message_ids: Vec<MessageId>,
 }
 
 impl ReadStatusMessageReqBody {
-    /// Builds a request body containing between one and 50 non-empty message IDs.
-    pub fn new<I, S>(message_ids: I) -> Result<Self, LarkError>
-    where
-        I: IntoIterator<Item = S>,
-        S: Into<String>,
-    {
+    /// Collect between one and 50 message IDs, counting duplicates.
+    pub fn new(message_ids: impl IntoIterator<Item = MessageId>) -> Result<Self, LarkError> {
         let message_ids: Vec<_> = message_ids
             .into_iter()
-            .map(Into::into)
-            .map(|message_id: String| message_id.trim().to_owned())
+            .take(MAX_READ_STATUS_MESSAGE_IDS + 1)
             .collect();
-
-        if message_ids.is_empty() || message_ids.len() > MAX_READ_STATUS_MESSAGE_IDS {
+        if !(1..=MAX_READ_STATUS_MESSAGE_IDS).contains(&message_ids.len()) {
             return Err(LarkError::out_of_range(
                 "message_ids",
                 format!(
@@ -934,17 +1001,11 @@ impl ReadStatusMessageReqBody {
                 ),
             ));
         }
-        if message_ids.iter().any(String::is_empty) {
-            return Err(LarkError::missing(
-                "message_ids",
-                "message_ids must not contain empty values",
-            ));
-        }
-
         Ok(Self { message_ids })
     }
 
-    pub fn message_ids(&self) -> &[String] {
+    /// The identifiers in their original order.
+    pub fn message_ids(&self) -> &[MessageId] {
         &self.message_ids
     }
 }
@@ -954,20 +1015,43 @@ impl ReadStatusMessageReqBody {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[non_exhaustive]
 pub struct MessageRespData {
-    pub message_id: Option<String>,
-    pub root_id: Option<String>,
-    pub parent_id: Option<String>,
-    pub thread_id: Option<String>,
+    #[serde(default)]
+    pub message_id: ReceivedId<MessageId>,
+    #[serde(default)]
+    pub root_id: ReceivedId<MessageId>,
+    #[serde(default)]
+    pub parent_id: ReceivedId<MessageId>,
+    #[serde(default)]
+    pub thread_id: ReceivedId<ThreadId>,
     pub msg_type: Option<String>,
     pub create_time: Option<String>,
     pub update_time: Option<String>,
     pub deleted: Option<bool>,
     pub updated: Option<bool>,
-    pub chat_id: Option<String>,
+    #[serde(default)]
+    pub chat_id: ReceivedId<ChatId>,
     pub sender: Option<Sender>,
     pub body: Option<MessageBody>,
     pub mentions: Option<Vec<Mention>>,
-    pub upper_message_id: Option<String>,
+    #[serde(default)]
+    pub upper_message_id: ReceivedId<MessageId>,
+    /// Synchronization details, if the platform supplies them.
+    pub sync_to_chat_info: Option<SyncToChatInfo>,
+}
+
+impl MessageRespData {
+    /// Check the selected message and its relationships without re-parsing any IDs.
+    pub fn identifiers(&self) -> Result<MessageIds<'_>, LarkError> {
+        MessageIds::from_fields(
+            &self.message_id,
+            &self.chat_id,
+            &self.parent_id,
+            &self.root_id,
+            &self.thread_id,
+            &self.upper_message_id,
+            self.sync_to_chat_info.as_ref(),
+        )
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -988,7 +1072,7 @@ pub struct ListMessageRespData {
 #[non_exhaustive]
 pub struct MergeForwardMessageRespData {
     pub message: Option<Message>,
-    pub invalid_message_id_list: Option<Vec<String>>,
+    pub invalid_message_id_list: Option<Vec<ReceivedId<MessageId>>>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -1004,7 +1088,8 @@ pub struct ReadUsersMessageRespData {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[non_exhaustive]
 pub struct MessageReadStatus {
-    pub message_id: Option<String>,
+    #[serde(default)]
+    pub message_id: ReceivedId<MessageId>,
     pub read_status: Option<String>,
     pub unexpected_reason: Option<String>,
 }
@@ -1016,16 +1101,19 @@ pub struct ReadStatusMessageRespData {
     pub items: Option<Vec<MessageReadStatus>>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 #[non_exhaustive]
 pub struct UrgentMessageRespData {
     pub invalid_user_id_list: Option<Vec<String>>,
 }
 
+redacted_debug!(UrgentMessageRespData);
+
 #[derive(Debug, Clone, Default, Deserialize)]
 #[non_exhaustive]
 pub struct CreateMessageReactionRespData {
-    pub reaction_id: Option<String>,
+    #[serde(default)]
+    pub reaction_id: ReceivedId<ReactionId>,
     pub operator: Option<Operator>,
     pub action_time: Option<String>,
     pub reaction_type: Option<Emoji>,
@@ -1034,7 +1122,8 @@ pub struct CreateMessageReactionRespData {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[non_exhaustive]
 pub struct DeleteMessageReactionRespData {
-    pub reaction_id: Option<String>,
+    #[serde(default)]
+    pub reaction_id: ReceivedId<ReactionId>,
     pub operator: Option<Operator>,
     pub action_time: Option<String>,
     pub reaction_type: Option<Emoji>,
@@ -1075,16 +1164,17 @@ pub struct ListPinRespData {
     pub page_token: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 #[non_exhaustive]
 pub struct CreateChatRespData {
-    pub chat_id: Option<String>,
+    #[serde(default)]
+    pub chat_id: ReceivedId<ChatId>,
     pub avatar: Option<String>,
     pub name: Option<String>,
     pub description: Option<String>,
     pub i18n_names: Option<I18nNames>,
-    pub owner_id: Option<String>,
-    pub owner_id_type: Option<String>,
+    pub owner_id: Option<JsonValue>,
+    pub owner_id_type: Option<JsonValue>,
     pub urgent_setting: Option<String>,
     pub video_conference_setting: Option<String>,
     pub pin_manage_setting: Option<String>,
@@ -1108,16 +1198,26 @@ pub struct CreateChatRespData {
     pub hide_member_count_setting: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+redacted_debug!(CreateChatRespData);
+
+impl CreateChatRespData {
+    /// Interpret `owner_id` using the kind supplied by the platform.
+    pub fn owner(&self) -> Result<Option<ActorId>, LarkError> {
+        ActorId::from_wire(self.owner_id_type.as_ref(), self.owner_id.as_ref())
+    }
+}
+
+#[derive(Clone, Default, Deserialize)]
 #[non_exhaustive]
 pub struct GetChatRespData {
-    pub chat_id: Option<String>,
+    #[serde(default)]
+    pub chat_id: ReceivedId<ChatId>,
     pub avatar: Option<String>,
     pub name: Option<String>,
     pub description: Option<String>,
     pub i18n_names: Option<I18nNames>,
-    pub owner_id: Option<String>,
-    pub owner_id_type: Option<String>,
+    pub owner_id: Option<JsonValue>,
+    pub owner_id_type: Option<JsonValue>,
     pub urgent_setting: Option<String>,
     pub video_conference_setting: Option<String>,
     pub pin_manage_setting: Option<String>,
@@ -1147,6 +1247,15 @@ pub struct GetChatRespData {
     /// Agent employees included in the user count. The platform can hide this as "-1".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_count: Option<String>,
+}
+
+redacted_debug!(GetChatRespData);
+
+impl GetChatRespData {
+    /// Interpret `owner_id` using the kind supplied by the platform.
+    pub fn owner(&self) -> Result<Option<ActorId>, LarkError> {
+        ActorId::from_wire(self.owner_id_type.as_ref(), self.owner_id.as_ref())
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -1193,17 +1302,30 @@ pub struct UpdateChatManagersRespData {
     pub chat_managers: Option<Vec<ChatManagers>>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 #[non_exhaustive]
 pub struct GetChatAnnouncementRespData {
     pub content: Option<String>,
     pub revision: Option<String>,
     pub create_time: Option<String>,
     pub update_time: Option<String>,
-    pub owner_id_type: Option<String>,
-    pub owner_id: Option<String>,
-    pub modifier_id_type: Option<String>,
-    pub modifier_id: Option<String>,
+    pub owner_id_type: Option<JsonValue>,
+    pub owner_id: Option<JsonValue>,
+    pub modifier_id_type: Option<JsonValue>,
+    pub modifier_id: Option<JsonValue>,
+}
+
+redacted_debug!(GetChatAnnouncementRespData);
+
+impl GetChatAnnouncementRespData {
+    /// Interpret `owner_id` using the kind supplied by the platform.
+    pub fn owner(&self) -> Result<Option<ActorId>, LarkError> {
+        ActorId::from_wire(self.owner_id_type.as_ref(), self.owner_id.as_ref())
+    }
+    /// Interpret `modifier_id` using the kind supplied by the platform.
+    pub fn modifier(&self) -> Result<Option<ActorId>, LarkError> {
+        ActorId::from_wire(self.modifier_id_type.as_ref(), self.modifier_id.as_ref())
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -1236,60 +1358,102 @@ pub struct ChatMenuTreeRespData {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[non_exhaustive]
 pub struct CreateFileRespData {
-    pub file_key: Option<String>,
+    #[serde(default)]
+    pub file_key: ReceivedId<FileKey>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[non_exhaustive]
 pub struct CreateImageRespData {
-    pub image_key: Option<String>,
+    #[serde(default)]
+    pub image_key: ReceivedId<ImageKey>,
 }
 
 // ── Response wrappers ──
 
-impl_resp!(CreateMessageResp, MessageRespData);
-impl_resp!(ReplyMessageResp, MessageRespData);
-impl_resp!(UpdateMessageResp, MessageRespData);
-impl_resp!(ForwardMessageResp, MessageRespData);
-impl_resp!(MergeForwardMessageResp, MergeForwardMessageRespData);
-impl_resp!(GetMessageResp, GetMessageRespData);
-impl_resp!(ListMessageResp, ListMessageRespData);
-impl_resp!(ReadUsersMessageResp, ReadUsersMessageRespData);
-impl_resp!(ReadStatusMessageResp, ReadStatusMessageRespData);
-impl_resp!(UrgentAppMessageResp, UrgentMessageRespData);
-impl_resp!(UrgentPhoneMessageResp, UrgentMessageRespData);
-impl_resp!(UrgentSmsMessageResp, UrgentMessageRespData);
-impl_resp!(CreateMessageReactionResp, CreateMessageReactionRespData);
-impl_resp!(DeleteMessageReactionResp, DeleteMessageReactionRespData);
-impl_resp!(ListMessageReactionResp, ListMessageReactionRespData);
-impl_resp!(GetProgressBatchMessageResp, GetProgressBatchMessageRespData);
-impl_resp!(ReadUserBatchMessageResp, ReadUserBatchMessageRespData);
-impl_resp!(CreatePinResp, CreatePinRespData);
-impl_resp!(ListPinResp, ListPinRespData);
-impl_resp!(CreateChatResp, CreateChatRespData);
-impl_resp!(GetChatResp, GetChatRespData);
-impl_resp!(LinkChatResp, LinkChatRespData);
-impl_resp!(ListChatResp, ListChatRespData);
-impl_resp!(CreateChatMembersResp, CreateChatMembersRespData);
-impl_resp!(GetChatMembersResp, GetChatMembersRespData);
-impl_resp!(IsInChatChatMembersResp, IsInChatChatMembersRespData);
-impl_resp!(AddManagersChatManagersResp, UpdateChatManagersRespData);
-impl_resp!(DeleteManagersChatManagersResp, UpdateChatManagersRespData);
-impl_resp!(GetChatAnnouncementResp, GetChatAnnouncementRespData);
-impl_resp!(GetChatModerationResp, GetChatModerationRespData);
-impl_resp!(CreateChatTabResp, ChatTabsRespData);
-impl_resp!(DeleteTabsChatTabResp, ChatTabsRespData);
-impl_resp!(ListTabsChatTabResp, ChatTabsRespData);
-impl_resp!(SortTabsChatTabResp, ChatTabsRespData);
-impl_resp!(UpdateTabsChatTabResp, ChatTabsRespData);
-impl_resp!(PatchChatMenuItemResp, PatchChatMenuItemRespData);
-impl_resp!(CreateChatMenuTreeResp, ChatMenuTreeRespData);
-impl_resp!(DeleteChatMenuTreeResp, ChatMenuTreeRespData);
-impl_resp!(GetChatMenuTreeResp, ChatMenuTreeRespData);
-impl_resp!(SortChatMenuTreeResp, ChatMenuTreeRespData);
-impl_resp!(CreateFileResp, CreateFileRespData);
-impl_resp!(CreateImageResp, CreateImageRespData);
-impl_resp!(ForwardThreadResp, MessageRespData);
+impl_resp!(CreateMessageResp, MessageRespData, redacted);
+impl_resp!(ReplyMessageResp, MessageRespData, redacted);
+impl_resp!(UpdateMessageResp, MessageRespData, redacted);
+impl_resp!(ForwardMessageResp, MessageRespData, redacted);
+impl_resp!(
+    MergeForwardMessageResp,
+    MergeForwardMessageRespData,
+    redacted
+);
+impl_resp!(GetMessageResp, GetMessageRespData, redacted);
+impl_resp!(ListMessageResp, ListMessageRespData, redacted);
+impl_resp!(ReadUsersMessageResp, ReadUsersMessageRespData, redacted);
+impl_resp!(ReadStatusMessageResp, ReadStatusMessageRespData, redacted);
+impl_resp!(UrgentAppMessageResp, UrgentMessageRespData, redacted);
+impl_resp!(UrgentPhoneMessageResp, UrgentMessageRespData, redacted);
+impl_resp!(UrgentSmsMessageResp, UrgentMessageRespData, redacted);
+impl_resp!(
+    CreateMessageReactionResp,
+    CreateMessageReactionRespData,
+    redacted
+);
+impl_resp!(
+    DeleteMessageReactionResp,
+    DeleteMessageReactionRespData,
+    redacted
+);
+impl_resp!(
+    ListMessageReactionResp,
+    ListMessageReactionRespData,
+    redacted
+);
+impl_resp!(
+    GetProgressBatchMessageResp,
+    GetProgressBatchMessageRespData,
+    redacted
+);
+impl_resp!(
+    ReadUserBatchMessageResp,
+    ReadUserBatchMessageRespData,
+    redacted
+);
+impl_resp!(CreatePinResp, CreatePinRespData, redacted);
+impl_resp!(ListPinResp, ListPinRespData, redacted);
+impl_resp!(CreateChatResp, CreateChatRespData, redacted);
+impl_resp!(GetChatResp, GetChatRespData, redacted);
+impl_resp!(LinkChatResp, LinkChatRespData, redacted);
+impl_resp!(ListChatResp, ListChatRespData, redacted);
+impl_resp!(CreateChatMembersResp, CreateChatMembersRespData, redacted);
+impl_resp!(GetChatMembersResp, GetChatMembersRespData, redacted);
+impl_resp!(
+    IsInChatChatMembersResp,
+    IsInChatChatMembersRespData,
+    redacted
+);
+impl_resp!(
+    AddManagersChatManagersResp,
+    UpdateChatManagersRespData,
+    redacted
+);
+impl_resp!(
+    DeleteManagersChatManagersResp,
+    UpdateChatManagersRespData,
+    redacted
+);
+impl_resp!(
+    GetChatAnnouncementResp,
+    GetChatAnnouncementRespData,
+    redacted
+);
+impl_resp!(GetChatModerationResp, GetChatModerationRespData, redacted);
+impl_resp!(CreateChatTabResp, ChatTabsRespData, redacted);
+impl_resp!(DeleteTabsChatTabResp, ChatTabsRespData, redacted);
+impl_resp!(ListTabsChatTabResp, ChatTabsRespData, redacted);
+impl_resp!(SortTabsChatTabResp, ChatTabsRespData, redacted);
+impl_resp!(UpdateTabsChatTabResp, ChatTabsRespData, redacted);
+impl_resp!(PatchChatMenuItemResp, PatchChatMenuItemRespData, redacted);
+impl_resp!(CreateChatMenuTreeResp, ChatMenuTreeRespData, redacted);
+impl_resp!(DeleteChatMenuTreeResp, ChatMenuTreeRespData, redacted);
+impl_resp!(GetChatMenuTreeResp, ChatMenuTreeRespData, redacted);
+impl_resp!(SortChatMenuTreeResp, ChatMenuTreeRespData, redacted);
+impl_resp!(CreateFileResp, CreateFileRespData, redacted);
+impl_resp!(CreateImageResp, CreateImageRespData, redacted);
+impl_resp!(ForwardThreadResp, MessageRespData, redacted);
 
 // ── Iterators ──
 
@@ -1297,12 +1461,7 @@ impl_resp!(ForwardThreadResp, MessageRespData);
 pub struct ListMessageIterator<'a> {
     config: &'a Config,
     state: PageIteratorState<Message>,
-    container_id_type: String,
-    container_id: String,
-    start_time: Option<String>,
-    end_time: Option<String>,
-    sort_type: Option<String>,
-    page_size: Option<i64>,
+    query: ListMessageQuery<'a>,
 }
 
 impl_page_iterator_controls!(ListMessageIterator);
@@ -1314,18 +1473,8 @@ impl<'a> ListMessageIterator<'a> {
                 config: self.config,
                 send_mode: None,
             };
-            let resp = resource
-                .list(
-                    &self.container_id_type,
-                    &self.container_id,
-                    self.start_time.as_deref(),
-                    self.end_time.as_deref(),
-                    self.sort_type.as_deref(),
-                    self.page_size,
-                    page_token,
-                    option,
-                )
-                .await?;
+            let query = self.query.page_token(page_token);
+            let resp = resource.list_by_query(&query, option).await?;
             let data = resp.data.unwrap_or_default();
             Ok((data.items, data.page_token, data.has_more))
         })
@@ -1336,10 +1485,10 @@ impl<'a> ListMessageIterator<'a> {
 pub struct ListMessageReactionIterator<'a> {
     config: &'a Config,
     state: PageIteratorState<MessageReaction>,
-    message_id: String,
+    message_id: MessageId,
     reaction_type: Option<String>,
     page_size: Option<i64>,
-    user_id_type: Option<String>,
+    user_id_type: Option<UserIdType>,
 }
 
 impl_page_iterator_controls!(ListMessageReactionIterator);
@@ -1359,7 +1508,7 @@ impl<'a> ListMessageReactionIterator<'a> {
                     self.reaction_type.as_deref(),
                     page_token,
                     self.page_size,
-                    self.user_id_type.as_deref(),
+                    self.user_id_type,
                     option,
                 )
                 .await?;
@@ -1373,7 +1522,7 @@ impl<'a> ListMessageReactionIterator<'a> {
 pub struct ListPinIterator<'a> {
     config: &'a Config,
     state: PageIteratorState<Pin>,
-    chat_id: String,
+    chat_id: ChatId,
     start_time: Option<String>,
     end_time: Option<String>,
     page_size: Option<i64>,
@@ -1407,7 +1556,7 @@ impl<'a> ListPinIterator<'a> {
 pub struct ListChatIterator<'a> {
     config: &'a Config,
     state: PageIteratorState<ListChat>,
-    user_id_type: Option<String>,
+    user_id_type: Option<UserIdType>,
     sort_type: Option<String>,
     page_size: Option<i64>,
 }
@@ -1422,7 +1571,7 @@ impl<'a> ListChatIterator<'a> {
             };
             let resp = resource
                 .list(
-                    self.user_id_type.as_deref(),
+                    self.user_id_type,
                     self.sort_type.as_deref(),
                     page_token,
                     self.page_size,
@@ -1439,7 +1588,7 @@ impl<'a> ListChatIterator<'a> {
 pub struct SearchChatIterator<'a> {
     config: &'a Config,
     state: PageIteratorState<ListChat>,
-    user_id_type: Option<String>,
+    user_id_type: Option<UserIdType>,
     query: Option<String>,
     page_size: Option<i64>,
 }
@@ -1454,7 +1603,7 @@ impl<'a> SearchChatIterator<'a> {
             };
             let resp = resource
                 .search(
-                    self.user_id_type.as_deref(),
+                    self.user_id_type,
                     self.query.as_deref(),
                     page_token,
                     self.page_size,
@@ -1471,7 +1620,7 @@ impl<'a> SearchChatIterator<'a> {
 pub struct GetChatMembersIterator<'a> {
     config: &'a Config,
     state: PageIteratorState<ListMember>,
-    chat_id: String,
+    chat_id: ChatId,
     member_id_type: Option<String>,
     page_size: Option<i64>,
 }
@@ -1503,8 +1652,8 @@ impl<'a> GetChatMembersIterator<'a> {
 pub struct GetChatModerationIterator<'a> {
     config: &'a Config,
     state: PageIteratorState<ListModerator>,
-    chat_id: String,
-    user_id_type: Option<String>,
+    chat_id: ChatId,
+    user_id_type: Option<UserIdType>,
     page_size: Option<i64>,
 }
 
@@ -1522,7 +1671,7 @@ impl<'a> GetChatModerationIterator<'a> {
             let resp = resource
                 .get(
                     &self.chat_id,
-                    self.user_id_type.as_deref(),
+                    self.user_id_type,
                     page_token,
                     self.page_size,
                     option,
@@ -1545,29 +1694,39 @@ pub struct MessageResource<'a> {
 #[derive(Debug, Clone, Copy)]
 #[non_exhaustive]
 pub struct GetMessageQuery<'a> {
-    pub message_id: &'a str,
-    pub user_id_type: Option<&'a str>,
+    pub message_id: &'a MessageId,
+    pub user_id_type: Option<UserIdType>,
 }
 
 impl<'a> GetMessageQuery<'a> {
-    pub fn new(message_id: &'a str) -> Self {
+    pub fn new(message_id: &'a MessageId) -> Self {
         Self {
             message_id,
             user_id_type: None,
         }
     }
 
-    pub fn user_id_type(mut self, value: impl Into<Option<&'a str>>) -> Self {
+    pub fn user_id_type(mut self, value: impl Into<Option<UserIdType>>) -> Self {
         self.user_id_type = value.into();
         self
     }
 }
 
+/// A conversation or a topic. The choice determines both query parameters.
+#[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
+pub enum MessageContainer<'a> {
+    /// List a conversation's messages.
+    Chat(&'a ChatId),
+    /// List a topic's messages.
+    Thread(&'a ThreadId),
+}
+
 #[derive(Debug, Clone, Copy)]
 #[non_exhaustive]
 pub struct ListMessageQuery<'a> {
-    pub container_id_type: &'a str,
-    pub container_id: &'a str,
+    /// The conversation or topic to read.
+    pub container: MessageContainer<'a>,
     pub start_time: Option<&'a str>,
     pub end_time: Option<&'a str>,
     pub sort_type: Option<&'a str>,
@@ -1580,10 +1739,19 @@ pub struct ListMessageQuery<'a> {
 }
 
 impl<'a> ListMessageQuery<'a> {
-    pub fn new(container_id_type: &'a str, container_id: &'a str) -> Self {
+    /// Read a conversation.
+    pub fn chat(chat_id: &'a ChatId) -> Self {
+        Self::new(MessageContainer::Chat(chat_id))
+    }
+
+    /// Read a topic.
+    pub fn thread(thread_id: &'a ThreadId) -> Self {
+        Self::new(MessageContainer::Thread(thread_id))
+    }
+
+    pub fn new(container: MessageContainer<'a>) -> Self {
         Self {
-            container_id_type,
-            container_id,
+            container,
             start_time: None,
             end_time: None,
             sort_type: None,
@@ -1635,14 +1803,14 @@ impl<'a> ListMessageQuery<'a> {
 #[derive(Debug, Clone, Copy)]
 #[non_exhaustive]
 pub struct ReadUsersMessageQuery<'a> {
-    pub message_id: &'a str,
-    pub user_id_type: &'a str,
+    pub message_id: &'a MessageId,
+    pub user_id_type: UserIdType,
     pub page_size: Option<i64>,
     pub page_token: Option<&'a str>,
 }
 
 impl<'a> ReadUsersMessageQuery<'a> {
-    pub fn new(message_id: &'a str, user_id_type: &'a str) -> Self {
+    pub fn new(message_id: &'a MessageId, user_id_type: UserIdType) -> Self {
         Self {
             message_id,
             user_id_type,
@@ -1709,13 +1877,13 @@ impl<'a> MessageResource<'a> {
     /// Send a message. Automatic retries require a nonblank idempotency UUID.
     pub async fn create(
         &self,
-        receive_id_type: &str,
         body: &CreateMessageReqBody,
         option: &RequestOption,
     ) -> Result<CreateMessageResp, LarkError> {
+        body.receive_id.validate()?;
         let payload = send_body(self.config, option, self.send_mode, body)?;
         self.message_write("/open-apis/im/v1/messages", body.uuid.as_deref(), option)?
-            .query("receive_id_type", receive_id_type)
+            .query("receive_id_type", body.receive_id.receive_id_type())
             .json_body(&payload)?
             .send_response::<MessageRespData, CreateMessageResp>()
             .await
@@ -1724,18 +1892,17 @@ impl<'a> MessageResource<'a> {
     /// Reply to a message. Automatic retries require a nonblank idempotency UUID.
     pub async fn reply(
         &self,
-        message_id: &str,
+        message_id: &MessageId,
         body: &ReplyMessageReqBody,
         option: &RequestOption,
     ) -> Result<ReplyMessageResp, LarkError> {
-        validate_path_id("message_id", message_id)?;
         let payload = send_body(self.config, option, self.send_mode, body)?;
         self.message_write(
             "/open-apis/im/v1/messages/:message_id/reply",
             body.uuid.as_deref(),
             option,
         )?
-        .path_param("message_id", message_id)
+        .path_param("message_id", message_id.as_str())
         .json_body(&payload)?
         .send_response::<MessageRespData, ReplyMessageResp>()
         .await
@@ -1743,18 +1910,18 @@ impl<'a> MessageResource<'a> {
 
     pub async fn patch(
         &self,
-        message_id: &str,
+        message_id: &MessageId,
         body: &PatchMessageReqBody,
         option: &RequestOption,
     ) -> Result<EmptyResp, LarkError> {
-        let path = format!("/open-apis/im/v1/messages/{message_id}");
         RestRequest::new(
             self.config,
             http::Method::PATCH,
-            path,
+            "/open-apis/im/v1/messages/:message_id",
             vec![AccessTokenType::Tenant, AccessTokenType::User],
             option,
         )
+        .path_param("message_id", message_id.as_str())
         .json_body(body)?
         .send_empty()
         .await
@@ -1762,11 +1929,10 @@ impl<'a> MessageResource<'a> {
 
     pub async fn update(
         &self,
-        message_id: &str,
+        message_id: &MessageId,
         body: &UpdateMessageReqBody,
         option: &RequestOption,
     ) -> Result<UpdateMessageResp, LarkError> {
-        validate_path_id("message_id", message_id)?;
         RestRequest::new(
             self.config,
             http::Method::PUT,
@@ -1774,7 +1940,7 @@ impl<'a> MessageResource<'a> {
             vec![AccessTokenType::Tenant, AccessTokenType::User],
             option,
         )
-        .path_param("message_id", message_id)
+        .path_param("message_id", message_id.as_str())
         .json_body(body)?
         .send_response::<MessageRespData, UpdateMessageResp>()
         .await
@@ -1782,25 +1948,25 @@ impl<'a> MessageResource<'a> {
 
     pub async fn delete(
         &self,
-        message_id: &str,
+        message_id: &MessageId,
         option: &RequestOption,
     ) -> Result<EmptyResp, LarkError> {
-        let path = format!("/open-apis/im/v1/messages/{message_id}");
         RestRequest::new(
             self.config,
             http::Method::DELETE,
-            path,
+            "/open-apis/im/v1/messages/:message_id",
             vec![AccessTokenType::Tenant, AccessTokenType::User],
             option,
         )
+        .path_param("message_id", message_id.as_str())
         .send_empty()
         .await
     }
 
     pub async fn get(
         &self,
-        message_id: &str,
-        user_id_type: Option<&str>,
+        message_id: &MessageId,
+        user_id_type: Option<UserIdType>,
         option: &RequestOption,
     ) -> Result<GetMessageResp, LarkError> {
         let query = GetMessageQuery::new(message_id).user_id_type(user_id_type);
@@ -1812,15 +1978,15 @@ impl<'a> MessageResource<'a> {
         query: &GetMessageQuery<'_>,
         option: &RequestOption,
     ) -> Result<GetMessageResp, LarkError> {
-        let path = format!("/open-apis/im/v1/messages/{}", query.message_id);
         RestRequest::new(
             self.config,
             http::Method::GET,
-            path,
+            "/open-apis/im/v1/messages/:message_id",
             vec![AccessTokenType::Tenant, AccessTokenType::User],
             option,
         )
-        .query("user_id_type", query.user_id_type)
+        .path_param("message_id", query.message_id.as_str())
+        .query("user_id_type", query.user_id_type.map(UserIdType::as_str))
         .send_response::<GetMessageRespData, GetMessageResp>()
         .await
     }
@@ -1828,8 +1994,7 @@ impl<'a> MessageResource<'a> {
     #[allow(clippy::too_many_arguments)]
     pub async fn list(
         &self,
-        container_id_type: &str,
-        container_id: &str,
+        container: MessageContainer<'_>,
         start_time: Option<&str>,
         end_time: Option<&str>,
         sort_type: Option<&str>,
@@ -1837,7 +2002,7 @@ impl<'a> MessageResource<'a> {
         page_token: Option<&str>,
         option: &RequestOption,
     ) -> Result<ListMessageResp, LarkError> {
-        let query = ListMessageQuery::new(container_id_type, container_id)
+        let query = ListMessageQuery::new(container)
             .start_time(start_time)
             .end_time(end_time)
             .sort_type(sort_type)
@@ -1851,6 +2016,18 @@ impl<'a> MessageResource<'a> {
         query: &ListMessageQuery<'_>,
         option: &RequestOption,
     ) -> Result<ListMessageResp, LarkError> {
+        let (kind, id) = match query.container {
+            MessageContainer::Chat(id) => ("chat", id.as_str()),
+            MessageContainer::Thread(id) => {
+                if query.start_time.is_some() || query.end_time.is_some() {
+                    return Err(LarkError::conflict(
+                        "container_id_type",
+                        "time filters require a chat",
+                    ));
+                }
+                ("thread", id.as_str())
+            }
+        };
         RestRequest::new(
             self.config,
             http::Method::GET,
@@ -1858,8 +2035,8 @@ impl<'a> MessageResource<'a> {
             vec![AccessTokenType::Tenant, AccessTokenType::User],
             option,
         )
-        .query("container_id_type", query.container_id_type)
-        .query("container_id", query.container_id)
+        .query("container_id_type", kind)
+        .query("container_id", id)
         .query("start_time", query.start_time)
         .query("end_time", query.end_time)
         .query("sort_type", query.sort_type)
@@ -1874,24 +2051,16 @@ impl<'a> MessageResource<'a> {
         .await
     }
 
-    pub fn list_by_iterator(
-        &self,
-        container_id_type: &str,
-        container_id: &str,
-        start_time: Option<&str>,
-        end_time: Option<&str>,
-        sort_type: Option<&str>,
-        page_size: Option<i64>,
-    ) -> ListMessageIterator<'a> {
+    /// Iterate with the same filters as a single page, including sender and card options.
+    pub fn list_by_iterator<'b>(&self, query: ListMessageQuery<'b>) -> ListMessageIterator<'b>
+    where
+        'a: 'b,
+    {
         ListMessageIterator {
             config: self.config,
-            state: PageIteratorState::default(),
-            container_id_type: container_id_type.to_owned(),
-            container_id: container_id.to_owned(),
-            start_time: start_time.map(|v| v.to_owned()),
-            end_time: end_time.map(|v| v.to_owned()),
-            sort_type: sort_type.map(|v| v.to_owned()),
-            page_size,
+            state: PageIteratorState::default()
+                .with_page_token(query.page_token.map(str::to_owned)),
+            query,
         }
     }
 
@@ -1899,13 +2068,12 @@ impl<'a> MessageResource<'a> {
     /// A nonblank UUID enables retries for the same target (one-hour deduplication).
     pub async fn forward(
         &self,
-        message_id: &str,
-        receive_id_type: &str,
+        message_id: &MessageId,
         uuid: Option<&str>,
         body: &ForwardMessageReqBody,
         option: &RequestOption,
     ) -> Result<ForwardMessageResp, LarkError> {
-        validate_path_id("message_id", message_id)?;
+        body.receive_id.validate()?;
         let payload = send_body(self.config, option, self.send_mode, body)?;
         let request = RestRequest::new(
             self.config,
@@ -1914,8 +2082,8 @@ impl<'a> MessageResource<'a> {
             vec![AccessTokenType::User, AccessTokenType::Tenant],
             option,
         )
-        .path_param("message_id", message_id);
-        forward_request(request, receive_id_type, uuid)?
+        .path_param("message_id", message_id.as_str());
+        forward_request(request, body.receive_id.receive_id_type(), uuid)?
             .json_body(&payload)?
             .send_response::<MessageRespData, ForwardMessageResp>()
             .await
@@ -1925,11 +2093,11 @@ impl<'a> MessageResource<'a> {
     /// A nonblank UUID enables retries for the same target (one-hour deduplication).
     pub async fn merge_forward(
         &self,
-        receive_id_type: &str,
         uuid: Option<&str>,
         body: &MergeForwardMessageReqBody,
         option: &RequestOption,
     ) -> Result<MergeForwardMessageResp, LarkError> {
+        body.receive_id.validate()?;
         let payload = send_body(self.config, option, self.send_mode, body)?;
         let request = RestRequest::new(
             self.config,
@@ -1938,7 +2106,7 @@ impl<'a> MessageResource<'a> {
             vec![AccessTokenType::Tenant, AccessTokenType::User],
             option,
         );
-        forward_request(request, receive_id_type, uuid)?
+        forward_request(request, body.receive_id.receive_id_type(), uuid)?
             .json_body(&payload)?
             .send_response::<MergeForwardMessageRespData, MergeForwardMessageResp>()
             .await
@@ -1946,8 +2114,8 @@ impl<'a> MessageResource<'a> {
 
     pub async fn read_users(
         &self,
-        message_id: &str,
-        user_id_type: &str,
+        message_id: &MessageId,
+        user_id_type: UserIdType,
         page_size: Option<i64>,
         page_token: Option<&str>,
         option: &RequestOption,
@@ -1966,15 +2134,15 @@ impl<'a> MessageResource<'a> {
         query: &ReadUsersMessageQuery<'_>,
         option: &RequestOption,
     ) -> Result<ReadUsersMessageResp, LarkError> {
-        let path = format!("/open-apis/im/v1/messages/{}/read_users", query.message_id);
         RestRequest::new(
             self.config,
             http::Method::GET,
-            path,
+            "/open-apis/im/v1/messages/:message_id/read_users",
             vec![AccessTokenType::User, AccessTokenType::Tenant],
             option,
         )
-        .query("user_id_type", query.user_id_type)
+        .path_param("message_id", query.message_id.as_str())
+        .query("user_id_type", query.user_id_type.as_str())
         .query("page_size", query.page_size)
         .query("page_token", query.page_token)
         .send_response::<ReadUsersMessageRespData, ReadUsersMessageResp>()
@@ -2001,18 +2169,18 @@ impl<'a> MessageResource<'a> {
 
     pub async fn push_follow_up(
         &self,
-        message_id: &str,
+        message_id: &MessageId,
         body: &PushFollowUpReqBody,
         option: &RequestOption,
     ) -> Result<EmptyResp, LarkError> {
-        let path = format!("/open-apis/im/v1/messages/{message_id}/push_follow_up");
         RestRequest::new(
             self.config,
             http::Method::POST,
-            path,
+            "/open-apis/im/v1/messages/:message_id/push_follow_up",
             vec![AccessTokenType::Tenant],
             option,
         )
+        .path_param("message_id", message_id.as_str())
         .json_body(body)?
         .send_empty()
         .await
@@ -2020,20 +2188,19 @@ impl<'a> MessageResource<'a> {
 
     pub async fn urgent_app(
         &self,
-        message_id: &str,
-        user_id_type: &str,
-        body: &UrgentMessageReqBody,
+        message_id: &MessageId,
+        body: &UrgentMessageReqBody<'_>,
         option: &RequestOption,
     ) -> Result<UrgentAppMessageResp, LarkError> {
-        let path = format!("/open-apis/im/v1/messages/{message_id}/urgent_app");
         RestRequest::new(
             self.config,
             http::Method::PATCH,
-            path,
+            "/open-apis/im/v1/messages/:message_id/urgent_app",
             vec![AccessTokenType::Tenant],
             option,
         )
-        .query("user_id_type", user_id_type)
+        .path_param("message_id", message_id.as_str())
+        .query("user_id_type", body.user_id_list.kind().as_str())
         .json_body(body)?
         .send_response::<UrgentMessageRespData, UrgentAppMessageResp>()
         .await
@@ -2041,20 +2208,19 @@ impl<'a> MessageResource<'a> {
 
     pub async fn urgent_phone(
         &self,
-        message_id: &str,
-        user_id_type: &str,
-        body: &UrgentMessageReqBody,
+        message_id: &MessageId,
+        body: &UrgentMessageReqBody<'_>,
         option: &RequestOption,
     ) -> Result<UrgentPhoneMessageResp, LarkError> {
-        let path = format!("/open-apis/im/v1/messages/{message_id}/urgent_phone");
         RestRequest::new(
             self.config,
             http::Method::PATCH,
-            path,
+            "/open-apis/im/v1/messages/:message_id/urgent_phone",
             vec![AccessTokenType::Tenant],
             option,
         )
-        .query("user_id_type", user_id_type)
+        .path_param("message_id", message_id.as_str())
+        .query("user_id_type", body.user_id_list.kind().as_str())
         .json_body(body)?
         .send_response::<UrgentMessageRespData, UrgentPhoneMessageResp>()
         .await
@@ -2062,20 +2228,19 @@ impl<'a> MessageResource<'a> {
 
     pub async fn urgent_sms(
         &self,
-        message_id: &str,
-        user_id_type: &str,
-        body: &UrgentMessageReqBody,
+        message_id: &MessageId,
+        body: &UrgentMessageReqBody<'_>,
         option: &RequestOption,
     ) -> Result<UrgentSmsMessageResp, LarkError> {
-        let path = format!("/open-apis/im/v1/messages/{message_id}/urgent_sms");
         RestRequest::new(
             self.config,
             http::Method::PATCH,
-            path,
+            "/open-apis/im/v1/messages/:message_id/urgent_sms",
             vec![AccessTokenType::Tenant],
             option,
         )
-        .query("user_id_type", user_id_type)
+        .path_param("message_id", message_id.as_str())
+        .query("user_id_type", body.user_id_list.kind().as_str())
         .json_body(body)?
         .send_response::<UrgentMessageRespData, UrgentSmsMessageResp>()
         .await
@@ -2089,15 +2254,15 @@ pub struct MessageReactionResource<'a> {
 #[derive(Debug, Clone, Copy)]
 #[non_exhaustive]
 pub struct ListMessageReactionQuery<'a> {
-    pub message_id: &'a str,
+    pub message_id: &'a MessageId,
     pub reaction_type: Option<&'a str>,
     pub page_token: Option<&'a str>,
     pub page_size: Option<i64>,
-    pub user_id_type: Option<&'a str>,
+    pub user_id_type: Option<UserIdType>,
 }
 
 impl<'a> ListMessageReactionQuery<'a> {
-    pub fn new(message_id: &'a str) -> Self {
+    pub fn new(message_id: &'a MessageId) -> Self {
         Self {
             message_id,
             reaction_type: None,
@@ -2122,7 +2287,7 @@ impl<'a> ListMessageReactionQuery<'a> {
         self
     }
 
-    pub fn user_id_type(mut self, value: impl Into<Option<&'a str>>) -> Self {
+    pub fn user_id_type(mut self, value: impl Into<Option<UserIdType>>) -> Self {
         self.user_id_type = value.into();
         self
     }
@@ -2131,18 +2296,18 @@ impl<'a> ListMessageReactionQuery<'a> {
 impl<'a> MessageReactionResource<'a> {
     pub async fn create(
         &self,
-        message_id: &str,
+        message_id: &MessageId,
         body: &CreateMessageReactionReqBody,
         option: &RequestOption,
     ) -> Result<CreateMessageReactionResp, LarkError> {
-        let path = format!("/open-apis/im/v1/messages/{message_id}/reactions");
         RestRequest::new(
             self.config,
             http::Method::POST,
-            path,
+            "/open-apis/im/v1/messages/:message_id/reactions",
             vec![AccessTokenType::User, AccessTokenType::Tenant],
             option,
         )
+        .path_param("message_id", message_id.as_str())
         .json_body(body)?
         .send_response::<CreateMessageReactionRespData, CreateMessageReactionResp>()
         .await
@@ -2150,29 +2315,30 @@ impl<'a> MessageReactionResource<'a> {
 
     pub async fn delete(
         &self,
-        message_id: &str,
-        reaction_id: &str,
+        message_id: &MessageId,
+        reaction_id: &ReactionId,
         option: &RequestOption,
     ) -> Result<DeleteMessageReactionResp, LarkError> {
-        let path = format!("/open-apis/im/v1/messages/{message_id}/reactions/{reaction_id}");
         RestRequest::new(
             self.config,
             http::Method::DELETE,
-            path,
+            "/open-apis/im/v1/messages/:message_id/reactions/:reaction_id",
             vec![AccessTokenType::User, AccessTokenType::Tenant],
             option,
         )
+        .path_param("message_id", message_id.as_str())
+        .path_param("reaction_id", reaction_id.as_str())
         .send_response::<DeleteMessageReactionRespData, DeleteMessageReactionResp>()
         .await
     }
 
     pub async fn list(
         &self,
-        message_id: &str,
+        message_id: &MessageId,
         reaction_type: Option<&str>,
         page_token: Option<&str>,
         page_size: Option<i64>,
-        user_id_type: Option<&str>,
+        user_id_type: Option<UserIdType>,
         option: &RequestOption,
     ) -> Result<ListMessageReactionResp, LarkError> {
         let query = ListMessageReactionQuery {
@@ -2190,28 +2356,28 @@ impl<'a> MessageReactionResource<'a> {
         query: &ListMessageReactionQuery<'_>,
         option: &RequestOption,
     ) -> Result<ListMessageReactionResp, LarkError> {
-        let path = format!("/open-apis/im/v1/messages/{}/reactions", query.message_id);
         RestRequest::new(
             self.config,
             http::Method::GET,
-            path,
+            "/open-apis/im/v1/messages/:message_id/reactions",
             vec![AccessTokenType::User, AccessTokenType::Tenant],
             option,
         )
+        .path_param("message_id", query.message_id.as_str())
         .query("reaction_type", query.reaction_type)
         .query("page_token", query.page_token)
         .query("page_size", query.page_size)
-        .query("user_id_type", query.user_id_type)
+        .query("user_id_type", query.user_id_type.map(UserIdType::as_str))
         .send_response::<ListMessageReactionRespData, ListMessageReactionResp>()
         .await
     }
 
     pub fn list_by_iterator(
         &self,
-        message_id: &str,
+        message_id: &MessageId,
         reaction_type: Option<&str>,
         page_size: Option<i64>,
-        user_id_type: Option<&str>,
+        user_id_type: Option<UserIdType>,
     ) -> ListMessageReactionIterator<'a> {
         ListMessageReactionIterator {
             config: self.config,
@@ -2219,7 +2385,7 @@ impl<'a> MessageReactionResource<'a> {
             message_id: message_id.to_owned(),
             reaction_type: reaction_type.map(|v| v.to_owned()),
             page_size,
-            user_id_type: user_id_type.map(|v| v.to_owned()),
+            user_id_type,
         }
     }
 }
@@ -2231,34 +2397,70 @@ pub struct MessageResourceDownload<'a> {
     config: &'a Config,
 }
 
+/// A message attachment key paired with the only valid download type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum MessageResourceKey<'a> {
+    /// An image or a video cover.
+    Image(&'a ImageKey),
+    /// A file, including audio or video.
+    File(&'a FileKey),
+}
+
+impl<'a> MessageResourceKey<'a> {
+    /// Unescaped attachment key.
+    pub fn as_str(self) -> &'a str {
+        match self {
+            Self::Image(key) => key.as_str(),
+            Self::File(key) => key.as_str(),
+        }
+    }
+
+    /// The required `type` query value.
+    pub fn resource_type(self) -> &'static str {
+        match self {
+            Self::Image(_) => "image",
+            Self::File(_) => "file",
+        }
+    }
+}
+
+/// A message and the key of one of its attachments.
 #[derive(Debug, Clone, Copy)]
 #[non_exhaustive]
 pub struct GetMessageResourceDownloadQuery<'a> {
-    pub message_id: &'a str,
-    pub file_key: &'a str,
-    pub resource_type: &'a str,
+    /// Message containing this attachment.
+    pub message_id: &'a MessageId,
+    /// File or image to download.
+    pub key: MessageResourceKey<'a>,
 }
 
 impl<'a> GetMessageResourceDownloadQuery<'a> {
-    pub fn new(message_id: &'a str, file_key: &'a str, resource_type: &'a str) -> Self {
-        Self {
-            message_id,
-            file_key,
-            resource_type,
-        }
+    /// Prepare a download with a previously selected resource.
+    pub fn new(message_id: &'a MessageId, key: MessageResourceKey<'a>) -> Self {
+        Self { message_id, key }
+    }
+
+    /// Download a file, audio clip or video attached to this message.
+    pub fn file(message_id: &'a MessageId, key: &'a FileKey) -> Self {
+        Self::new(message_id, MessageResourceKey::File(key))
+    }
+
+    /// Download an image or cover attached to this message.
+    pub fn image(message_id: &'a MessageId, key: &'a ImageKey) -> Self {
+        Self::new(message_id, MessageResourceKey::Image(key))
     }
 }
 
 impl<'a> MessageResourceDownload<'a> {
     pub async fn get(
         &self,
-        message_id: &str,
-        file_key: &str,
-        resource_type: &str,
+        message_id: &MessageId,
+        key: MessageResourceKey<'_>,
         option: &RequestOption,
     ) -> Result<DownloadResp, LarkError> {
         self.get_by_query(
-            &GetMessageResourceDownloadQuery::new(message_id, file_key, resource_type),
+            &GetMessageResourceDownloadQuery::new(message_id, key),
             option,
         )
         .await
@@ -2294,9 +2496,9 @@ impl<'a> MessageResourceDownload<'a> {
             vec![AccessTokenType::Tenant, AccessTokenType::User],
             option,
         )
-        .path_param("message_id", query.message_id)
-        .path_param("file_key", query.file_key)
-        .query("type", query.resource_type)
+        .path_param("message_id", query.message_id.as_str())
+        .path_param("file_key", query.key.as_str())
+        .query("type", query.key.resource_type())
     }
 }
 
@@ -2307,51 +2509,51 @@ pub struct BatchMessageResource<'a> {
 impl<'a> BatchMessageResource<'a> {
     pub async fn delete(
         &self,
-        batch_message_id: &str,
+        batch_message_id: &BatchMessageId,
         option: &RequestOption,
     ) -> Result<EmptyResp, LarkError> {
-        let path = format!("/open-apis/im/v1/batch_messages/{batch_message_id}");
         RestRequest::new(
             self.config,
             http::Method::DELETE,
-            path,
+            "/open-apis/im/v1/batch_messages/:batch_message_id",
             vec![AccessTokenType::Tenant],
             option,
         )
+        .path_param("batch_message_id", batch_message_id.as_str())
         .send_empty()
         .await
     }
 
     pub async fn get_progress(
         &self,
-        batch_message_id: &str,
+        batch_message_id: &BatchMessageId,
         option: &RequestOption,
     ) -> Result<GetProgressBatchMessageResp, LarkError> {
-        let path = format!("/open-apis/im/v1/batch_messages/{batch_message_id}/get_progress");
         RestRequest::new(
             self.config,
             http::Method::GET,
-            path,
+            "/open-apis/im/v1/batch_messages/:batch_message_id/get_progress",
             vec![AccessTokenType::Tenant],
             option,
         )
+        .path_param("batch_message_id", batch_message_id.as_str())
         .send_response::<GetProgressBatchMessageRespData, GetProgressBatchMessageResp>()
         .await
     }
 
     pub async fn read_user(
         &self,
-        batch_message_id: &str,
+        batch_message_id: &BatchMessageId,
         option: &RequestOption,
     ) -> Result<ReadUserBatchMessageResp, LarkError> {
-        let path = format!("/open-apis/im/v1/batch_messages/{batch_message_id}/read_user");
         RestRequest::new(
             self.config,
             http::Method::GET,
-            path,
+            "/open-apis/im/v1/batch_messages/:batch_message_id/read_user",
             vec![AccessTokenType::Tenant],
             option,
         )
+        .path_param("batch_message_id", batch_message_id.as_str())
         .send_response::<ReadUserBatchMessageRespData, ReadUserBatchMessageResp>()
         .await
     }
@@ -2364,7 +2566,7 @@ pub struct PinResource<'a> {
 #[derive(Debug, Clone, Copy)]
 #[non_exhaustive]
 pub struct ListPinQuery<'a> {
-    pub chat_id: &'a str,
+    pub chat_id: &'a ChatId,
     pub start_time: Option<&'a str>,
     pub end_time: Option<&'a str>,
     pub page_token: Option<&'a str>,
@@ -2372,7 +2574,7 @@ pub struct ListPinQuery<'a> {
 }
 
 impl<'a> ListPinQuery<'a> {
-    pub fn new(chat_id: &'a str) -> Self {
+    pub fn new(chat_id: &'a ChatId) -> Self {
         Self {
             chat_id,
             start_time: None,
@@ -2423,24 +2625,24 @@ impl<'a> PinResource<'a> {
 
     pub async fn delete(
         &self,
-        message_id: &str,
+        message_id: &MessageId,
         option: &RequestOption,
     ) -> Result<EmptyResp, LarkError> {
-        let path = format!("/open-apis/im/v1/pins/{message_id}");
         RestRequest::new(
             self.config,
             http::Method::DELETE,
-            path,
+            "/open-apis/im/v1/pins/:message_id",
             vec![AccessTokenType::Tenant, AccessTokenType::User],
             option,
         )
+        .path_param("message_id", message_id.as_str())
         .send_empty()
         .await
     }
 
     pub async fn list(
         &self,
-        chat_id: &str,
+        chat_id: &ChatId,
         start_time: Option<&str>,
         end_time: Option<&str>,
         page_token: Option<&str>,
@@ -2469,7 +2671,7 @@ impl<'a> PinResource<'a> {
             vec![AccessTokenType::Tenant, AccessTokenType::User],
             option,
         )
-        .query("chat_id", query.chat_id)
+        .query("chat_id", query.chat_id.as_str())
         .query("start_time", query.start_time)
         .query("end_time", query.end_time)
         .query("page_token", query.page_token)
@@ -2480,7 +2682,7 @@ impl<'a> PinResource<'a> {
 
     pub fn list_by_iterator(
         &self,
-        chat_id: &str,
+        chat_id: &ChatId,
         start_time: Option<&str>,
         end_time: Option<&str>,
         page_size: Option<i64>,
@@ -2552,7 +2754,7 @@ impl<'a> FileResource<'a> {
     /// including any literal percent signs in pre-encoded input.
     pub async fn get(
         &self,
-        file_key: &str,
+        file_key: &FileKey,
         option: &RequestOption,
     ) -> Result<DownloadResp, LarkError> {
         RestRequest::new(
@@ -2562,7 +2764,7 @@ impl<'a> FileResource<'a> {
             vec![AccessTokenType::Tenant, AccessTokenType::User],
             option,
         )
-        .path_param("file_key", file_key)
+        .path_param("file_key", file_key.as_str())
         .download()
         .await
     }
@@ -2612,7 +2814,7 @@ impl<'a> ImageResource<'a> {
     /// including any literal percent signs in pre-encoded input.
     pub async fn get(
         &self,
-        image_key: &str,
+        image_key: &ImageKey,
         option: &RequestOption,
     ) -> Result<DownloadResp, LarkError> {
         RestRequest::new(
@@ -2622,7 +2824,7 @@ impl<'a> ImageResource<'a> {
             vec![AccessTokenType::Tenant, AccessTokenType::User],
             option,
         )
-        .path_param("image_key", image_key)
+        .path_param("image_key", image_key.as_str())
         .download()
         .await
     }
@@ -2635,19 +2837,19 @@ pub struct ChatResource<'a> {
 #[derive(Debug, Clone, Copy)]
 #[non_exhaustive]
 pub struct GetChatQuery<'a> {
-    pub chat_id: &'a str,
-    pub user_id_type: Option<&'a str>,
+    pub chat_id: &'a ChatId,
+    pub user_id_type: Option<UserIdType>,
 }
 
 impl<'a> GetChatQuery<'a> {
-    pub fn new(chat_id: &'a str) -> Self {
+    pub fn new(chat_id: &'a ChatId) -> Self {
         Self {
             chat_id,
             user_id_type: None,
         }
     }
 
-    pub fn user_id_type(mut self, value: impl Into<Option<&'a str>>) -> Self {
+    pub fn user_id_type(mut self, value: impl Into<Option<UserIdType>>) -> Self {
         self.user_id_type = value.into();
         self
     }
@@ -2656,7 +2858,7 @@ impl<'a> GetChatQuery<'a> {
 #[derive(Debug, Clone, Copy, Default)]
 #[non_exhaustive]
 pub struct ListChatQuery<'a> {
-    pub user_id_type: Option<&'a str>,
+    pub user_id_type: Option<UserIdType>,
     pub sort_type: Option<&'a str>,
     pub page_token: Option<&'a str>,
     pub page_size: Option<i64>,
@@ -2667,7 +2869,7 @@ impl<'a> ListChatQuery<'a> {
         Self::default()
     }
 
-    pub fn user_id_type(mut self, value: impl Into<Option<&'a str>>) -> Self {
+    pub fn user_id_type(mut self, value: impl Into<Option<UserIdType>>) -> Self {
         self.user_id_type = value.into();
         self
     }
@@ -2691,7 +2893,7 @@ impl<'a> ListChatQuery<'a> {
 #[derive(Debug, Clone, Copy, Default)]
 #[non_exhaustive]
 pub struct SearchChatQuery<'a> {
-    pub user_id_type: Option<&'a str>,
+    pub user_id_type: Option<UserIdType>,
     pub query: Option<&'a str>,
     pub page_token: Option<&'a str>,
     pub page_size: Option<i64>,
@@ -2702,7 +2904,7 @@ impl<'a> SearchChatQuery<'a> {
         Self::default()
     }
 
-    pub fn user_id_type(mut self, value: impl Into<Option<&'a str>>) -> Self {
+    pub fn user_id_type(mut self, value: impl Into<Option<UserIdType>>) -> Self {
         self.user_id_type = value.into();
         self
     }
@@ -2733,7 +2935,7 @@ impl<'a> ChatResource<'a> {
 
     pub async fn create(
         &self,
-        user_id_type: Option<&str>,
+        user_id_type: Option<UserIdType>,
         body: &CreateChatReqBody,
         option: &RequestOption,
     ) -> Result<CreateChatResp, LarkError> {
@@ -2744,7 +2946,7 @@ impl<'a> ChatResource<'a> {
             vec![AccessTokenType::User, AccessTokenType::Tenant],
             option,
         )
-        .query("user_id_type", user_id_type)
+        .query("user_id_type", user_id_type.map(UserIdType::as_str))
         .json_body(body)?
         .send_response::<CreateChatRespData, CreateChatResp>()
         .await
@@ -2752,25 +2954,25 @@ impl<'a> ChatResource<'a> {
 
     pub async fn delete(
         &self,
-        chat_id: &str,
+        chat_id: &ChatId,
         option: &RequestOption,
     ) -> Result<EmptyResp, LarkError> {
-        let path = format!("/open-apis/im/v1/chats/{chat_id}");
         RestRequest::new(
             self.config,
             http::Method::DELETE,
-            path,
+            "/open-apis/im/v1/chats/:chat_id",
             vec![AccessTokenType::User, AccessTokenType::Tenant],
             option,
         )
+        .path_param("chat_id", chat_id.as_str())
         .send_empty()
         .await
     }
 
     pub async fn get(
         &self,
-        chat_id: &str,
-        user_id_type: Option<&str>,
+        chat_id: &ChatId,
+        user_id_type: Option<UserIdType>,
         option: &RequestOption,
     ) -> Result<GetChatResp, LarkError> {
         let query = GetChatQuery::new(chat_id).user_id_type(user_id_type);
@@ -2782,35 +2984,35 @@ impl<'a> ChatResource<'a> {
         query: &GetChatQuery<'_>,
         option: &RequestOption,
     ) -> Result<GetChatResp, LarkError> {
-        let path = format!("/open-apis/im/v1/chats/{}", query.chat_id);
         RestRequest::new(
             self.config,
             http::Method::GET,
-            path,
+            "/open-apis/im/v1/chats/:chat_id",
             vec![AccessTokenType::User, AccessTokenType::Tenant],
             option,
         )
-        .query("user_id_type", query.user_id_type)
+        .path_param("chat_id", query.chat_id.as_str())
+        .query("user_id_type", query.user_id_type.map(UserIdType::as_str))
         .send_response::<GetChatRespData, GetChatResp>()
         .await
     }
 
     pub async fn update(
         &self,
-        chat_id: &str,
-        user_id_type: Option<&str>,
+        chat_id: &ChatId,
+        user_id_type: Option<UserIdType>,
         body: &UpdateChatReqBody,
         option: &RequestOption,
     ) -> Result<EmptyResp, LarkError> {
-        let path = format!("/open-apis/im/v1/chats/{chat_id}");
         RestRequest::new(
             self.config,
             http::Method::PUT,
-            path,
+            "/open-apis/im/v1/chats/:chat_id",
             vec![AccessTokenType::Tenant, AccessTokenType::User],
             option,
         )
-        .query("user_id_type", user_id_type)
+        .path_param("chat_id", chat_id.as_str())
+        .query("user_id_type", user_id_type.map(UserIdType::as_str))
         .json_body(body)?
         .send_empty()
         .await
@@ -2818,18 +3020,18 @@ impl<'a> ChatResource<'a> {
 
     pub async fn link(
         &self,
-        chat_id: &str,
+        chat_id: &ChatId,
         body: &LinkChatReqBody,
         option: &RequestOption,
     ) -> Result<LinkChatResp, LarkError> {
-        let path = format!("/open-apis/im/v1/chats/{chat_id}/link");
         RestRequest::new(
             self.config,
             http::Method::POST,
-            path,
+            "/open-apis/im/v1/chats/:chat_id/link",
             vec![AccessTokenType::Tenant, AccessTokenType::User],
             option,
         )
+        .path_param("chat_id", chat_id.as_str())
         .json_body(body)?
         .send_response::<LinkChatRespData, LinkChatResp>()
         .await
@@ -2837,7 +3039,7 @@ impl<'a> ChatResource<'a> {
 
     pub async fn list(
         &self,
-        user_id_type: Option<&str>,
+        user_id_type: Option<UserIdType>,
         sort_type: Option<&str>,
         page_token: Option<&str>,
         page_size: Option<i64>,
@@ -2864,7 +3066,7 @@ impl<'a> ChatResource<'a> {
             vec![AccessTokenType::User, AccessTokenType::Tenant],
             option,
         )
-        .query("user_id_type", query.user_id_type)
+        .query("user_id_type", query.user_id_type.map(UserIdType::as_str))
         .query("sort_type", query.sort_type)
         .query("page_token", query.page_token)
         .query("page_size", query.page_size)
@@ -2874,7 +3076,7 @@ impl<'a> ChatResource<'a> {
 
     pub async fn search(
         &self,
-        user_id_type: Option<&str>,
+        user_id_type: Option<UserIdType>,
         query: Option<&str>,
         page_token: Option<&str>,
         page_size: Option<i64>,
@@ -2901,7 +3103,7 @@ impl<'a> ChatResource<'a> {
             vec![AccessTokenType::User, AccessTokenType::Tenant],
             option,
         )
-        .query("user_id_type", query.user_id_type)
+        .query("user_id_type", query.user_id_type.map(UserIdType::as_str))
         .query("query", query.query)
         .query("page_token", query.page_token)
         .query("page_size", query.page_size)
@@ -2911,14 +3113,14 @@ impl<'a> ChatResource<'a> {
 
     pub fn list_by_iterator(
         &self,
-        user_id_type: Option<&str>,
+        user_id_type: Option<UserIdType>,
         sort_type: Option<&str>,
         page_size: Option<i64>,
     ) -> ListChatIterator<'a> {
         ListChatIterator {
             config: self.config,
             state: PageIteratorState::default(),
-            user_id_type: user_id_type.map(|v| v.to_owned()),
+            user_id_type,
             sort_type: sort_type.map(|v| v.to_owned()),
             page_size,
         }
@@ -2926,14 +3128,14 @@ impl<'a> ChatResource<'a> {
 
     pub fn search_by_iterator(
         &self,
-        user_id_type: Option<&str>,
+        user_id_type: Option<UserIdType>,
         query: Option<&str>,
         page_size: Option<i64>,
     ) -> SearchChatIterator<'a> {
         SearchChatIterator {
             config: self.config,
             state: PageIteratorState::default(),
-            user_id_type: user_id_type.map(|v| v.to_owned()),
+            user_id_type,
             query: query.map(|v| v.to_owned()),
             page_size,
         }
@@ -2947,14 +3149,14 @@ pub struct ChatMembersResource<'a> {
 #[derive(Debug, Clone, Copy)]
 #[non_exhaustive]
 pub struct GetChatMembersQuery<'a> {
-    pub chat_id: &'a str,
+    pub chat_id: &'a ChatId,
     pub member_id_type: Option<&'a str>,
     pub page_token: Option<&'a str>,
     pub page_size: Option<i64>,
 }
 
 impl<'a> GetChatMembersQuery<'a> {
-    pub fn new(chat_id: &'a str) -> Self {
+    pub fn new(chat_id: &'a ChatId) -> Self {
         Self {
             chat_id,
             member_id_type: None,
@@ -2982,11 +3184,11 @@ impl<'a> GetChatMembersQuery<'a> {
 #[derive(Debug, Clone, Copy)]
 #[non_exhaustive]
 pub struct IsInChatMembersQuery<'a> {
-    pub chat_id: &'a str,
+    pub chat_id: &'a ChatId,
 }
 
 impl<'a> IsInChatMembersQuery<'a> {
-    pub fn new(chat_id: &'a str) -> Self {
+    pub fn new(chat_id: &'a ChatId) -> Self {
         Self { chat_id }
     }
 }
@@ -2994,20 +3196,20 @@ impl<'a> IsInChatMembersQuery<'a> {
 impl<'a> ChatMembersResource<'a> {
     pub async fn create(
         &self,
-        chat_id: &str,
+        chat_id: &ChatId,
         member_id_type: Option<&str>,
         succeed_type: Option<&str>,
         body: &CreateChatMembersReqBody,
         option: &RequestOption,
     ) -> Result<CreateChatMembersResp, LarkError> {
-        let path = format!("/open-apis/im/v1/chats/{chat_id}/members");
         RestRequest::new(
             self.config,
             http::Method::POST,
-            path,
+            "/open-apis/im/v1/chats/:chat_id/members",
             vec![AccessTokenType::User, AccessTokenType::Tenant],
             option,
         )
+        .path_param("chat_id", chat_id.as_str())
         .query("member_id_type", member_id_type)
         .query("succeed_type", succeed_type)
         .json_body(body)?
@@ -3017,19 +3219,19 @@ impl<'a> ChatMembersResource<'a> {
 
     pub async fn delete(
         &self,
-        chat_id: &str,
+        chat_id: &ChatId,
         member_id_type: Option<&str>,
         body: &DeleteChatMembersReqBody,
         option: &RequestOption,
     ) -> Result<EmptyResp, LarkError> {
-        let path = format!("/open-apis/im/v1/chats/{chat_id}/members");
         RestRequest::new(
             self.config,
             http::Method::DELETE,
-            path,
+            "/open-apis/im/v1/chats/:chat_id/members",
             vec![AccessTokenType::User, AccessTokenType::Tenant],
             option,
         )
+        .path_param("chat_id", chat_id.as_str())
         .query("member_id_type", member_id_type)
         .json_body(body)?
         .send_empty()
@@ -3038,7 +3240,7 @@ impl<'a> ChatMembersResource<'a> {
 
     pub async fn get(
         &self,
-        chat_id: &str,
+        chat_id: &ChatId,
         member_id_type: Option<&str>,
         page_token: Option<&str>,
         page_size: Option<i64>,
@@ -3058,14 +3260,14 @@ impl<'a> ChatMembersResource<'a> {
         query: &GetChatMembersQuery<'_>,
         option: &RequestOption,
     ) -> Result<GetChatMembersResp, LarkError> {
-        let path = format!("/open-apis/im/v1/chats/{}/members", query.chat_id);
         RestRequest::new(
             self.config,
             http::Method::GET,
-            path,
+            "/open-apis/im/v1/chats/:chat_id/members",
             vec![AccessTokenType::User, AccessTokenType::Tenant],
             option,
         )
+        .path_param("chat_id", query.chat_id.as_str())
         .query("member_id_type", query.member_id_type)
         .query("page_token", query.page_token)
         .query("page_size", query.page_size)
@@ -3075,7 +3277,7 @@ impl<'a> ChatMembersResource<'a> {
 
     pub fn get_by_iterator(
         &self,
-        chat_id: &str,
+        chat_id: &ChatId,
         member_id_type: Option<&str>,
         page_size: Option<i64>,
     ) -> GetChatMembersIterator<'a> {
@@ -3090,7 +3292,7 @@ impl<'a> ChatMembersResource<'a> {
 
     pub async fn is_in_chat(
         &self,
-        chat_id: &str,
+        chat_id: &ChatId,
         option: &RequestOption,
     ) -> Result<IsInChatChatMembersResp, LarkError> {
         let query = IsInChatMembersQuery::new(chat_id);
@@ -3102,34 +3304,31 @@ impl<'a> ChatMembersResource<'a> {
         query: &IsInChatMembersQuery<'_>,
         option: &RequestOption,
     ) -> Result<IsInChatChatMembersResp, LarkError> {
-        let path = format!(
-            "/open-apis/im/v1/chats/{}/members/is_in_chat",
-            query.chat_id
-        );
         RestRequest::new(
             self.config,
             http::Method::GET,
-            path,
+            "/open-apis/im/v1/chats/:chat_id/members/is_in_chat",
             vec![AccessTokenType::User, AccessTokenType::Tenant],
             option,
         )
+        .path_param("chat_id", query.chat_id.as_str())
         .send_response::<IsInChatChatMembersRespData, IsInChatChatMembersResp>()
         .await
     }
 
     pub async fn me_join(
         &self,
-        chat_id: &str,
+        chat_id: &ChatId,
         option: &RequestOption,
     ) -> Result<EmptyResp, LarkError> {
-        let path = format!("/open-apis/im/v1/chats/{chat_id}/members/me_join");
         RestRequest::new(
             self.config,
             http::Method::PATCH,
-            path,
+            "/open-apis/im/v1/chats/:chat_id/members/me_join",
             vec![AccessTokenType::User, AccessTokenType::Tenant],
             option,
         )
+        .path_param("chat_id", chat_id.as_str())
         .send_empty()
         .await
     }
@@ -3142,19 +3341,19 @@ pub struct ChatManagersResource<'a> {
 impl<'a> ChatManagersResource<'a> {
     pub async fn add_managers(
         &self,
-        chat_id: &str,
+        chat_id: &ChatId,
         member_id_type: Option<&str>,
         body: &UpdateChatManagersReqBody,
         option: &RequestOption,
     ) -> Result<AddManagersChatManagersResp, LarkError> {
-        let path = format!("/open-apis/im/v1/chats/{chat_id}/managers/add_managers");
         RestRequest::new(
             self.config,
             http::Method::POST,
-            path,
+            "/open-apis/im/v1/chats/:chat_id/managers/add_managers",
             vec![AccessTokenType::User, AccessTokenType::Tenant],
             option,
         )
+        .path_param("chat_id", chat_id.as_str())
         .query("member_id_type", member_id_type)
         .json_body(body)?
         .send_response::<UpdateChatManagersRespData, AddManagersChatManagersResp>()
@@ -3163,19 +3362,19 @@ impl<'a> ChatManagersResource<'a> {
 
     pub async fn delete_managers(
         &self,
-        chat_id: &str,
+        chat_id: &ChatId,
         member_id_type: Option<&str>,
         body: &UpdateChatManagersReqBody,
         option: &RequestOption,
     ) -> Result<DeleteManagersChatManagersResp, LarkError> {
-        let path = format!("/open-apis/im/v1/chats/{chat_id}/managers/delete_managers");
         RestRequest::new(
             self.config,
             http::Method::POST,
-            path,
+            "/open-apis/im/v1/chats/:chat_id/managers/delete_managers",
             vec![AccessTokenType::User, AccessTokenType::Tenant],
             option,
         )
+        .path_param("chat_id", chat_id.as_str())
         .query("member_id_type", member_id_type)
         .json_body(body)?
         .send_response::<UpdateChatManagersRespData, DeleteManagersChatManagersResp>()
@@ -3190,19 +3389,19 @@ pub struct ChatAnnouncementResource<'a> {
 #[derive(Debug, Clone, Copy)]
 #[non_exhaustive]
 pub struct GetChatAnnouncementQuery<'a> {
-    pub chat_id: &'a str,
-    pub user_id_type: Option<&'a str>,
+    pub chat_id: &'a ChatId,
+    pub user_id_type: Option<UserIdType>,
 }
 
 impl<'a> GetChatAnnouncementQuery<'a> {
-    pub fn new(chat_id: &'a str) -> Self {
+    pub fn new(chat_id: &'a ChatId) -> Self {
         Self {
             chat_id,
             user_id_type: None,
         }
     }
 
-    pub fn user_id_type(mut self, value: impl Into<Option<&'a str>>) -> Self {
+    pub fn user_id_type(mut self, value: impl Into<Option<UserIdType>>) -> Self {
         self.user_id_type = value.into();
         self
     }
@@ -3211,8 +3410,8 @@ impl<'a> GetChatAnnouncementQuery<'a> {
 impl<'a> ChatAnnouncementResource<'a> {
     pub async fn get(
         &self,
-        chat_id: &str,
-        user_id_type: Option<&str>,
+        chat_id: &ChatId,
+        user_id_type: Option<UserIdType>,
         option: &RequestOption,
     ) -> Result<GetChatAnnouncementResp, LarkError> {
         let query = GetChatAnnouncementQuery::new(chat_id).user_id_type(user_id_type);
@@ -3224,33 +3423,33 @@ impl<'a> ChatAnnouncementResource<'a> {
         query: &GetChatAnnouncementQuery<'_>,
         option: &RequestOption,
     ) -> Result<GetChatAnnouncementResp, LarkError> {
-        let path = format!("/open-apis/im/v1/chats/{}/announcement", query.chat_id);
         RestRequest::new(
             self.config,
             http::Method::GET,
-            path,
+            "/open-apis/im/v1/chats/:chat_id/announcement",
             vec![AccessTokenType::User, AccessTokenType::Tenant],
             option,
         )
-        .query("user_id_type", query.user_id_type)
+        .path_param("chat_id", query.chat_id.as_str())
+        .query("user_id_type", query.user_id_type.map(UserIdType::as_str))
         .send_response::<GetChatAnnouncementRespData, GetChatAnnouncementResp>()
         .await
     }
 
     pub async fn patch(
         &self,
-        chat_id: &str,
+        chat_id: &ChatId,
         body: &PatchChatAnnouncementReqBody,
         option: &RequestOption,
     ) -> Result<EmptyResp, LarkError> {
-        let path = format!("/open-apis/im/v1/chats/{chat_id}/announcement");
         RestRequest::new(
             self.config,
             http::Method::PATCH,
-            path,
+            "/open-apis/im/v1/chats/:chat_id/announcement",
             vec![AccessTokenType::User, AccessTokenType::Tenant],
             option,
         )
+        .path_param("chat_id", chat_id.as_str())
         .json_body(body)?
         .send_empty()
         .await
@@ -3264,14 +3463,14 @@ pub struct ChatModerationResource<'a> {
 #[derive(Debug, Clone, Copy)]
 #[non_exhaustive]
 pub struct GetChatModerationQuery<'a> {
-    pub chat_id: &'a str,
-    pub user_id_type: Option<&'a str>,
+    pub chat_id: &'a ChatId,
+    pub user_id_type: Option<UserIdType>,
     pub page_token: Option<&'a str>,
     pub page_size: Option<i64>,
 }
 
 impl<'a> GetChatModerationQuery<'a> {
-    pub fn new(chat_id: &'a str) -> Self {
+    pub fn new(chat_id: &'a ChatId) -> Self {
         Self {
             chat_id,
             user_id_type: None,
@@ -3280,7 +3479,7 @@ impl<'a> GetChatModerationQuery<'a> {
         }
     }
 
-    pub fn user_id_type(mut self, value: impl Into<Option<&'a str>>) -> Self {
+    pub fn user_id_type(mut self, value: impl Into<Option<UserIdType>>) -> Self {
         self.user_id_type = value.into();
         self
     }
@@ -3299,8 +3498,8 @@ impl<'a> GetChatModerationQuery<'a> {
 impl<'a> ChatModerationResource<'a> {
     pub async fn get(
         &self,
-        chat_id: &str,
-        user_id_type: Option<&str>,
+        chat_id: &ChatId,
+        user_id_type: Option<UserIdType>,
         page_token: Option<&str>,
         page_size: Option<i64>,
         option: &RequestOption,
@@ -3319,15 +3518,15 @@ impl<'a> ChatModerationResource<'a> {
         query: &GetChatModerationQuery<'_>,
         option: &RequestOption,
     ) -> Result<GetChatModerationResp, LarkError> {
-        let path = format!("/open-apis/im/v1/chats/{}/moderation", query.chat_id);
         RestRequest::new(
             self.config,
             http::Method::GET,
-            path,
+            "/open-apis/im/v1/chats/:chat_id/moderation",
             vec![AccessTokenType::User, AccessTokenType::Tenant],
             option,
         )
-        .query("user_id_type", query.user_id_type)
+        .path_param("chat_id", query.chat_id.as_str())
+        .query("user_id_type", query.user_id_type.map(UserIdType::as_str))
         .query("page_token", query.page_token)
         .query("page_size", query.page_size)
         .send_response::<GetChatModerationRespData, GetChatModerationResp>()
@@ -3336,35 +3535,35 @@ impl<'a> ChatModerationResource<'a> {
 
     pub fn get_by_iterator(
         &self,
-        chat_id: &str,
-        user_id_type: Option<&str>,
+        chat_id: &ChatId,
+        user_id_type: Option<UserIdType>,
         page_size: Option<i64>,
     ) -> GetChatModerationIterator<'a> {
         GetChatModerationIterator {
             config: self.config,
             state: PageIteratorState::default(),
             chat_id: chat_id.to_owned(),
-            user_id_type: user_id_type.map(|v| v.to_owned()),
+            user_id_type,
             page_size,
         }
     }
 
     pub async fn update(
         &self,
-        chat_id: &str,
-        user_id_type: Option<&str>,
+        chat_id: &ChatId,
+        user_id_type: Option<UserIdType>,
         body: &UpdateChatModerationReqBody,
         option: &RequestOption,
     ) -> Result<EmptyResp, LarkError> {
-        let path = format!("/open-apis/im/v1/chats/{chat_id}/moderation");
         RestRequest::new(
             self.config,
             http::Method::PUT,
-            path,
+            "/open-apis/im/v1/chats/:chat_id/moderation",
             vec![AccessTokenType::User, AccessTokenType::Tenant],
             option,
         )
-        .query("user_id_type", user_id_type)
+        .path_param("chat_id", chat_id.as_str())
+        .query("user_id_type", user_id_type.map(UserIdType::as_str))
         .json_body(body)?
         .send_empty()
         .await
@@ -3378,18 +3577,18 @@ pub struct ChatTabResource<'a> {
 impl<'a> ChatTabResource<'a> {
     pub async fn create(
         &self,
-        chat_id: &str,
+        chat_id: &ChatId,
         body: &ChatTabsReqBody,
         option: &RequestOption,
     ) -> Result<CreateChatTabResp, LarkError> {
-        let path = format!("/open-apis/im/v1/chats/{chat_id}/chat_tabs");
         RestRequest::new(
             self.config,
             http::Method::POST,
-            path,
+            "/open-apis/im/v1/chats/:chat_id/chat_tabs",
             vec![AccessTokenType::Tenant, AccessTokenType::User],
             option,
         )
+        .path_param("chat_id", chat_id.as_str())
         .json_body(body)?
         .send_response::<ChatTabsRespData, CreateChatTabResp>()
         .await
@@ -3397,18 +3596,18 @@ impl<'a> ChatTabResource<'a> {
 
     pub async fn delete_tabs(
         &self,
-        chat_id: &str,
+        chat_id: &ChatId,
         body: &DeleteChatTabsReqBody,
         option: &RequestOption,
     ) -> Result<DeleteTabsChatTabResp, LarkError> {
-        let path = format!("/open-apis/im/v1/chats/{chat_id}/chat_tabs/delete_tabs");
         RestRequest::new(
             self.config,
             http::Method::DELETE,
-            path,
+            "/open-apis/im/v1/chats/:chat_id/chat_tabs/delete_tabs",
             vec![AccessTokenType::Tenant, AccessTokenType::User],
             option,
         )
+        .path_param("chat_id", chat_id.as_str())
         .json_body(body)?
         .send_response::<ChatTabsRespData, DeleteTabsChatTabResp>()
         .await
@@ -3416,35 +3615,35 @@ impl<'a> ChatTabResource<'a> {
 
     pub async fn list_tabs(
         &self,
-        chat_id: &str,
+        chat_id: &ChatId,
         option: &RequestOption,
     ) -> Result<ListTabsChatTabResp, LarkError> {
-        let path = format!("/open-apis/im/v1/chats/{chat_id}/chat_tabs/list_tabs");
         RestRequest::new(
             self.config,
             http::Method::GET,
-            path,
+            "/open-apis/im/v1/chats/:chat_id/chat_tabs/list_tabs",
             vec![AccessTokenType::Tenant, AccessTokenType::User],
             option,
         )
+        .path_param("chat_id", chat_id.as_str())
         .send_response::<ChatTabsRespData, ListTabsChatTabResp>()
         .await
     }
 
     pub async fn sort_tabs(
         &self,
-        chat_id: &str,
+        chat_id: &ChatId,
         body: &SortChatTabsReqBody,
         option: &RequestOption,
     ) -> Result<SortTabsChatTabResp, LarkError> {
-        let path = format!("/open-apis/im/v1/chats/{chat_id}/chat_tabs/sort_tabs");
         RestRequest::new(
             self.config,
             http::Method::POST,
-            path,
+            "/open-apis/im/v1/chats/:chat_id/chat_tabs/sort_tabs",
             vec![AccessTokenType::Tenant, AccessTokenType::User],
             option,
         )
+        .path_param("chat_id", chat_id.as_str())
         .json_body(body)?
         .send_response::<ChatTabsRespData, SortTabsChatTabResp>()
         .await
@@ -3452,18 +3651,18 @@ impl<'a> ChatTabResource<'a> {
 
     pub async fn update_tabs(
         &self,
-        chat_id: &str,
+        chat_id: &ChatId,
         body: &ChatTabsReqBody,
         option: &RequestOption,
     ) -> Result<UpdateTabsChatTabResp, LarkError> {
-        let path = format!("/open-apis/im/v1/chats/{chat_id}/chat_tabs/update_tabs");
         RestRequest::new(
             self.config,
             http::Method::POST,
-            path,
+            "/open-apis/im/v1/chats/:chat_id/chat_tabs/update_tabs",
             vec![AccessTokenType::Tenant, AccessTokenType::User],
             option,
         )
+        .path_param("chat_id", chat_id.as_str())
         .json_body(body)?
         .send_response::<ChatTabsRespData, UpdateTabsChatTabResp>()
         .await
@@ -3477,18 +3676,18 @@ pub struct ChatTopNoticeResource<'a> {
 impl<'a> ChatTopNoticeResource<'a> {
     pub async fn put_top_notice(
         &self,
-        chat_id: &str,
+        chat_id: &ChatId,
         body: &PutChatTopNoticeReqBody,
         option: &RequestOption,
     ) -> Result<EmptyResp, LarkError> {
-        let path = format!("/open-apis/im/v1/chats/{chat_id}/top_notice/put_top_notice");
         RestRequest::new(
             self.config,
             http::Method::POST,
-            path,
+            "/open-apis/im/v1/chats/:chat_id/top_notice/put_top_notice",
             vec![AccessTokenType::Tenant, AccessTokenType::User],
             option,
         )
+        .path_param("chat_id", chat_id.as_str())
         .json_body(body)?
         .send_empty()
         .await
@@ -3496,17 +3695,17 @@ impl<'a> ChatTopNoticeResource<'a> {
 
     pub async fn delete_top_notice(
         &self,
-        chat_id: &str,
+        chat_id: &ChatId,
         option: &RequestOption,
     ) -> Result<EmptyResp, LarkError> {
-        let path = format!("/open-apis/im/v1/chats/{chat_id}/top_notice/delete_top_notice");
         RestRequest::new(
             self.config,
             http::Method::POST,
-            path,
+            "/open-apis/im/v1/chats/:chat_id/top_notice/delete_top_notice",
             vec![AccessTokenType::Tenant, AccessTokenType::User],
             option,
         )
+        .path_param("chat_id", chat_id.as_str())
         .send_empty()
         .await
     }
@@ -3519,19 +3718,21 @@ pub struct ChatMenuItemResource<'a> {
 impl<'a> ChatMenuItemResource<'a> {
     pub async fn patch(
         &self,
-        chat_id: &str,
+        chat_id: &ChatId,
         menu_item_id: &str,
         body: &PatchChatMenuItemReqBody,
         option: &RequestOption,
     ) -> Result<PatchChatMenuItemResp, LarkError> {
-        let path = format!("/open-apis/im/v1/chats/{chat_id}/menu_items/{menu_item_id}");
+        validate_path_id("menu_item_id", menu_item_id)?;
         RestRequest::new(
             self.config,
             http::Method::PATCH,
-            path,
+            "/open-apis/im/v1/chats/:chat_id/menu_items/:menu_item_id",
             vec![AccessTokenType::Tenant],
             option,
         )
+        .path_param("chat_id", chat_id.as_str())
+        .path_param("menu_item_id", menu_item_id)
         .json_body(body)?
         .send_response::<PatchChatMenuItemRespData, PatchChatMenuItemResp>()
         .await
@@ -3545,18 +3746,18 @@ pub struct ChatMenuTreeResource<'a> {
 impl<'a> ChatMenuTreeResource<'a> {
     pub async fn create(
         &self,
-        chat_id: &str,
+        chat_id: &ChatId,
         body: &CreateChatMenuTreeReqBody,
         option: &RequestOption,
     ) -> Result<CreateChatMenuTreeResp, LarkError> {
-        let path = format!("/open-apis/im/v1/chats/{chat_id}/menu_tree");
         RestRequest::new(
             self.config,
             http::Method::POST,
-            path,
+            "/open-apis/im/v1/chats/:chat_id/menu_tree",
             vec![AccessTokenType::Tenant],
             option,
         )
+        .path_param("chat_id", chat_id.as_str())
         .json_body(body)?
         .send_response::<ChatMenuTreeRespData, CreateChatMenuTreeResp>()
         .await
@@ -3564,18 +3765,18 @@ impl<'a> ChatMenuTreeResource<'a> {
 
     pub async fn delete(
         &self,
-        chat_id: &str,
+        chat_id: &ChatId,
         body: &DeleteChatMenuTreeReqBody,
         option: &RequestOption,
     ) -> Result<DeleteChatMenuTreeResp, LarkError> {
-        let path = format!("/open-apis/im/v1/chats/{chat_id}/menu_tree");
         RestRequest::new(
             self.config,
             http::Method::DELETE,
-            path,
+            "/open-apis/im/v1/chats/:chat_id/menu_tree",
             vec![AccessTokenType::Tenant],
             option,
         )
+        .path_param("chat_id", chat_id.as_str())
         .json_body(body)?
         .send_response::<ChatMenuTreeRespData, DeleteChatMenuTreeResp>()
         .await
@@ -3583,35 +3784,35 @@ impl<'a> ChatMenuTreeResource<'a> {
 
     pub async fn get(
         &self,
-        chat_id: &str,
+        chat_id: &ChatId,
         option: &RequestOption,
     ) -> Result<GetChatMenuTreeResp, LarkError> {
-        let path = format!("/open-apis/im/v1/chats/{chat_id}/menu_tree");
         RestRequest::new(
             self.config,
             http::Method::GET,
-            path,
+            "/open-apis/im/v1/chats/:chat_id/menu_tree",
             vec![AccessTokenType::Tenant],
             option,
         )
+        .path_param("chat_id", chat_id.as_str())
         .send_response::<ChatMenuTreeRespData, GetChatMenuTreeResp>()
         .await
     }
 
     pub async fn sort(
         &self,
-        chat_id: &str,
+        chat_id: &ChatId,
         body: &SortChatMenuTreeReqBody,
         option: &RequestOption,
     ) -> Result<SortChatMenuTreeResp, LarkError> {
-        let path = format!("/open-apis/im/v1/chats/{chat_id}/menu_tree/sort");
         RestRequest::new(
             self.config,
             http::Method::POST,
-            path,
+            "/open-apis/im/v1/chats/:chat_id/menu_tree/sort",
             vec![AccessTokenType::Tenant],
             option,
         )
+        .path_param("chat_id", chat_id.as_str())
         .json_body(body)?
         .send_response::<ChatMenuTreeRespData, SortChatMenuTreeResp>()
         .await
@@ -3628,13 +3829,12 @@ impl<'a> ThreadResource<'a> {
     /// A nonblank UUID enables retries for the same target (one-hour deduplication).
     pub async fn forward(
         &self,
-        thread_id: &str,
-        receive_id_type: &str,
+        thread_id: &ThreadId,
         uuid: Option<&str>,
         body: &ForwardThreadReqBody,
         option: &RequestOption,
     ) -> Result<ForwardThreadResp, LarkError> {
-        validate_path_id("thread_id", thread_id)?;
+        body.receive_id.validate()?;
         let payload = send_body(self.config, option, self.send_mode, body)?;
         let request = RestRequest::new(
             self.config,
@@ -3643,8 +3843,8 @@ impl<'a> ThreadResource<'a> {
             vec![AccessTokenType::User, AccessTokenType::Tenant],
             option,
         )
-        .path_param("thread_id", thread_id);
-        forward_request(request, receive_id_type, uuid)?
+        .path_param("thread_id", thread_id.as_str());
+        forward_request(request, body.receive_id.receive_id_type(), uuid)?
             .json_body(&payload)?
             .send_response::<MessageRespData, ForwardThreadResp>()
             .await

@@ -4,8 +4,10 @@ use super::MessageResource;
 use super::batch::valid_id;
 use crate::constants::AccessTokenType;
 use crate::error::LarkError;
+use crate::id::{ChatId, MessageId, ReceivedId, ThreadId};
 use crate::req::RequestOption;
 use crate::service::common::{PageQuery, RestRequest, validate_user_or_tenant_json};
+use crate::service::im::v1::{UserIdType, UserIds, user_id_type};
 use crate::service::search_cursor::{SearchCursor, continuation};
 
 /// Keyword, filters and pagination for IM v1 message search.
@@ -18,15 +20,15 @@ pub struct SearchMessageQuery<'a> {
     #[serde(skip)]
     page: PageQuery<'a>,
     #[serde(skip)]
-    user_id_type: Option<&'a str>,
+    user_id_type: Option<UserIdType>,
 }
 
 #[derive(Clone, Copy, Default, Serialize)]
 struct MessageSearchFilter<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
-    from_ids: Option<&'a [&'a str]>,
+    from_ids: Option<UserIds<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    chat_ids: Option<&'a [&'a str]>,
+    chat_ids: Option<&'a [ChatId]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     include_attachment_types: Option<&'a [&'a str]>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -34,7 +36,7 @@ struct MessageSearchFilter<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     exclude_from_types: Option<&'a [&'a str]>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    at_chatter_ids: Option<&'a [&'a str]>,
+    at_chatter_ids: Option<UserIds<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     chat_type: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -69,19 +71,19 @@ impl<'a> SearchMessageQuery<'a> {
     }
 
     /// Select the user ID format for the search.
-    pub fn user_id_type(mut self, value: &'a str) -> Self {
+    pub fn user_id_type(mut self, value: UserIdType) -> Self {
         self.user_id_type = Some(value);
         self
     }
 
     /// Restrict results to the specified senders.
-    pub fn from_ids(mut self, ids: &'a [&'a str]) -> Self {
+    pub fn from_ids(mut self, ids: UserIds<'a>) -> Self {
         self.filter.get_or_insert_default().from_ids = Some(ids);
         self
     }
 
     /// Restrict results to the specified chats (`oc_` IDs).
-    pub fn chat_ids(mut self, ids: &'a [&'a str]) -> Self {
+    pub fn chat_ids(mut self, ids: &'a [ChatId]) -> Self {
         self.filter.get_or_insert_default().chat_ids = Some(ids);
         self
     }
@@ -105,7 +107,7 @@ impl<'a> SearchMessageQuery<'a> {
     }
 
     /// Match mentions of these users, including mentions of everyone.
-    pub fn at_chatter_ids(mut self, ids: &'a [&'a str]) -> Self {
+    pub fn at_chatter_ids(mut self, ids: UserIds<'a>) -> Self {
         self.filter.get_or_insert_default().at_chatter_ids = Some(ids);
         self
     }
@@ -142,7 +144,7 @@ impl<'a> SearchMessageQuery<'a> {
         self
     }
 
-    fn validate(&self) -> Result<(), LarkError> {
+    fn validate(&self) -> Result<Option<&'static str>, LarkError> {
         if self.query.chars().count() > 50 {
             return Err(LarkError::out_of_range(
                 "keyword",
@@ -163,25 +165,26 @@ impl<'a> SearchMessageQuery<'a> {
         }
         let filter = self.filter.unwrap_or_default();
         let range = filter.time_range.unwrap_or_default();
-        if [
+        let user_id_type = user_id_type(
             self.user_id_type,
-            filter.chat_type,
-            range.start_time,
-            range.end_time,
-        ]
-        .into_iter()
-        .flatten()
-        .any(|s| s.trim().is_empty())
+            [filter.from_ids, filter.at_chatter_ids]
+                .into_iter()
+                .flatten(),
+        )?;
+        if filter.chat_ids.is_some_and(<[ChatId]>::is_empty) {
+            return Err(LarkError::missing_parameter("chat_ids"));
+        }
+        if [filter.chat_type, range.start_time, range.end_time]
+            .into_iter()
+            .flatten()
+            .any(|s| s.trim().is_empty())
         {
             return Err(LarkError::missing("search", "blank search parameter"));
         }
         for values in [
-            filter.from_ids,
-            filter.chat_ids,
             filter.from_types,
             filter.exclude_from_types,
             filter.include_attachment_types,
-            filter.at_chatter_ids,
         ]
         .into_iter()
         .flatten()
@@ -197,7 +200,7 @@ impl<'a> SearchMessageQuery<'a> {
             .chat_ids
             .unwrap_or_default()
             .iter()
-            .any(|id| !valid_id(id, "oc_"))
+            .any(|id| !valid_id(id.as_str(), "oc_"))
         {
             return Err(LarkError::invalid(
                 "chat_id",
@@ -212,12 +215,12 @@ impl<'a> SearchMessageQuery<'a> {
                 "conflicting sender types",
             ));
         }
-        Ok(())
+        Ok(user_id_type)
     }
 }
 
 /// A match in the search index. Read full content separately with [MessageResource::mget].
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[non_exhaustive]
 pub struct MessageSearchItem {
     /// Search result ID.
@@ -228,12 +231,15 @@ pub struct MessageSearchItem {
     pub meta_data: Option<MessageSearchMeta>,
 }
 
+redacted_debug!(MessageSearchItem);
+
 /// Message metadata returned by IM search.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[non_exhaustive]
 pub struct MessageSearchMeta {
     /// Message ID for subsequent lookups.
-    pub message_id: Option<String>,
+    #[serde(default)]
+    pub message_id: ReceivedId<MessageId>,
     /// Message type as returned in the `type` field.
     #[serde(rename = "type")]
     pub message_type: Option<String>,
@@ -244,19 +250,24 @@ pub struct MessageSearchMeta {
     /// Position in the chat.
     pub position: Option<i64>,
     /// Chat containing the message.
-    pub chat_id: Option<String>,
-    /// Sender ID.
-    pub from_id: Option<String>,
+    #[serde(default)]
+    pub chat_id: ReceivedId<ChatId>,
+    /// Sender ID. The server omits the namespace and may supply an
+    /// unrecognized form, so retain the original value.
+    pub from_id: Option<crate::JsonValue>,
     /// Thread containing the message.
-    pub thread_id: Option<String>,
+    #[serde(default)]
+    pub thread_id: ReceivedId<ThreadId>,
     /// Position within the thread.
     pub thread_position: Option<i64>,
     /// Whether this is a one-to-one chat.
     pub is_p2p_chat: Option<bool>,
 }
 
+redacted_debug!(MessageSearchMeta);
+
 /// One page, including notices about truncated queries or incomplete results.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[non_exhaustive]
 pub struct SearchMessageRespData {
     /// Matches on this page. An empty page may have a continuation.
@@ -273,6 +284,8 @@ pub struct SearchMessageRespData {
     pub notice: Option<String>,
 }
 
+redacted_debug!(SearchMessageRespData);
+
 impl SearchMessageRespData {
     /// Prefer a nonempty `page_token` over `next_page_token` while more pages exist.
     pub fn next_page_token(&self) -> Option<&str> {
@@ -284,7 +297,7 @@ impl SearchMessageRespData {
     }
 }
 
-impl_resp!(SearchMessageResp, SearchMessageRespData);
+impl_resp!(SearchMessageResp, SearchMessageRespData, redacted);
 
 impl<'a> MessageResource<'a> {
     /// Search one page with a user or tenant token and `search:message`.
@@ -294,7 +307,7 @@ impl<'a> MessageResource<'a> {
         query: &SearchMessageQuery<'_>,
         option: &RequestOption,
     ) -> Result<SearchMessageResp, LarkError> {
-        query.validate()?;
+        let user_id_type = query.validate()?;
         validate_user_or_tenant_json(self.config, option)?;
         RestRequest::new(
             self.config,
@@ -304,7 +317,7 @@ impl<'a> MessageResource<'a> {
             option,
         )
         .page_query(query.page)
-        .query("user_id_type", query.user_id_type)
+        .query("user_id_type", user_id_type)
         .json_body(query)?
         .send_response::<SearchMessageRespData, SearchMessageResp>()
         .await

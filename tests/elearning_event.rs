@@ -31,7 +31,7 @@ fn elearning_course_registration_events_are_typed() {
             .learner
             .as_ref()
             .and_then(|learner| learner.user_id.as_ref())
-            .and_then(|user| user.open_id()),
+            .and_then(|user| user.open_id().map(|id| id.as_str())),
         Some("ou_1")
     );
     assert_eq!(event.compulsory_lesson_ids, ["lesson_1"]);
@@ -51,7 +51,7 @@ fn elearning_course_registration_events_are_typed() {
             .as_ref()
             .and_then(|event| event.learner.as_ref())
             .and_then(|learner| learner.user_id.as_ref())
-            .and_then(|user| user.user_id()),
+            .and_then(|user| user.user_id().map(|id| id.as_str())),
         Some("user_1")
     );
 

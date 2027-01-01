@@ -12,6 +12,7 @@ use super::{SendReadyCard, template::TemplateMessage, v2};
 use crate::JsonValue;
 use crate::LarkClient;
 use crate::error::LarkError;
+use crate::id::{CardId, ElementId, InstanceId, TemplateId};
 use crate::req::RequestOption;
 use crate::service::cardkit::v1::{
     BatchUpdateCardReqBody, BatchUpdateCardResp, ContentCardElementReqBody, ContentCardElementResp,
@@ -123,22 +124,20 @@ pub struct CardEntityMessage {
 
 #[derive(Debug, Clone, serde::Serialize)]
 struct CardEntityMessageData {
-    card_id: String,
+    card_id: CardId,
 }
 
 impl CardEntityMessage {
     /// Reference a non-empty CardKit card entity for an IM interactive message.
-    pub fn new(card_id: impl Into<String>) -> Result<Self, LarkError> {
-        let card_id = card_id.into();
-        validate_identifier("CardKit card_id", &card_id)?;
-        Ok(Self {
+    pub fn new(card_id: CardId) -> Self {
+        Self {
             message_type: "card",
             data: CardEntityMessageData { card_id },
-        })
+        }
     }
 
     /// Return the CardKit entity identifier that this message displays.
-    pub fn card_id(&self) -> &str {
+    pub fn card_id(&self) -> &CardId {
         &self.data.card_id
     }
 
@@ -398,7 +397,7 @@ impl ElementInsertionPosition {
 #[derive(Debug, Clone)]
 pub struct ElementInsertion {
     position: ElementInsertionPosition,
-    target_element_id: Option<String>,
+    target_element_id: Option<ElementId>,
     elements: Vec<CardElement>,
 }
 
@@ -423,11 +422,9 @@ impl ElementInsertion {
     }
 
     /// Target an element for before/after insertion or append to a container.
-    pub fn target_element_id(mut self, element_id: impl Into<String>) -> Result<Self, LarkError> {
-        let element_id = element_id.into();
-        validate_element_id("CardKit target_element_id", &element_id)?;
+    pub fn target_element_id(mut self, element_id: ElementId) -> Self {
         self.target_element_id = Some(element_id);
-        Ok(self)
+        self
     }
 
     /// Validate the placement requirements for this insertion.
@@ -468,18 +465,18 @@ enum CardBatchActionKind {
     /// Add one or more typed elements.
     AddElements(ElementInsertion),
     /// Delete elements by their identifiers.
-    DeleteElements(Vec<String>),
+    DeleteElements(Vec<ElementId>),
     /// Patch one element without changing its `tag`.
     PatchElement {
         /// The target element identifier.
-        element_id: String,
+        element_id: ElementId,
         /// The fields to replace.
         patch: PartialCardElement,
     },
     /// Replace one element with a typed full element.
     ReplaceElement {
         /// The target element identifier.
-        element_id: String,
+        element_id: ElementId,
         /// The replacement element.
         element: Box<CardElement>,
     },
@@ -504,7 +501,7 @@ impl CardBatchAction {
 
     /// Create a batch deletion for non-empty element identifiers.
     pub fn delete_elements(
-        element_ids: impl IntoIterator<Item = String>,
+        element_ids: impl IntoIterator<Item = ElementId>,
     ) -> Result<Self, LarkError> {
         let element_ids: Vec<_> = element_ids.into_iter().collect();
         if element_ids.is_empty() {
@@ -513,39 +510,26 @@ impl CardBatchAction {
                 "CardKit batch deletion requires an element_id",
             ));
         }
-        for element_id in &element_ids {
-            validate_element_id("CardKit element_id", element_id)?;
-        }
         Ok(Self {
             action: CardBatchActionKind::DeleteElements(element_ids),
         })
     }
 
     /// Create a batch partial-element update.
-    pub fn patch_element(
-        element_id: impl Into<String>,
-        patch: PartialCardElement,
-    ) -> Result<Self, LarkError> {
-        let element_id = element_id.into();
-        validate_element_id("CardKit element_id", &element_id)?;
-        Ok(Self {
+    pub fn patch_element(element_id: ElementId, patch: PartialCardElement) -> Self {
+        Self {
             action: CardBatchActionKind::PatchElement { element_id, patch },
-        })
+        }
     }
 
     /// Create a batch full-element replacement.
-    pub fn replace_element(
-        element_id: impl Into<String>,
-        element: CardElement,
-    ) -> Result<Self, LarkError> {
-        let element_id = element_id.into();
-        validate_element_id("CardKit element_id", &element_id)?;
-        Ok(Self {
+    pub fn replace_element(element_id: ElementId, element: CardElement) -> Self {
+        Self {
             action: CardBatchActionKind::ReplaceElement {
                 element_id,
                 element: Box::new(element),
             },
-        })
+        }
     }
 
     fn encoded_data(&self) -> Result<serde_json::Value, LarkError> {
@@ -595,19 +579,17 @@ impl CardBatchAction {
 /// A CardKit template and its open-ended template variables.
 #[derive(Debug, Clone)]
 pub struct CardTemplate {
-    template_id: String,
+    template_id: TemplateId,
     variables: Option<TemplateVariables>,
 }
 
 impl CardTemplate {
     /// Select a non-empty CardKit template.
-    pub fn new(template_id: impl Into<String>) -> Result<Self, LarkError> {
-        let template_id = template_id.into();
-        validate_identifier("CardKit template_id", &template_id)?;
-        Ok(Self {
+    pub fn new(template_id: TemplateId) -> Self {
+        Self {
             template_id,
             variables: None,
-        })
+        }
     }
 
     /// Supply the template's open-ended variables.
@@ -684,36 +666,31 @@ impl<'a> CardKitCards<'a> {
     /// [`Self::create_instance`].
     pub async fn update_instance(
         &self,
-        instance_id: impl Into<String>,
+        instance_id: &InstanceId,
         variables: TemplateVariables,
         option: &RequestOption,
     ) -> Result<EmptyResp, LarkError> {
-        let instance_id = instance_id.into();
-        validate_identifier("CardKit instance_id", &instance_id)?;
         let request = UpdateCardInstanceReqBody {
             template_variable: Some(variables.into_json()),
         };
         self.client
             .cardkit()
             .card_instance
-            .update(&instance_id, &request, option)
+            .update(instance_id, &request, option)
             .await
     }
 
     /// Start ordered CardKit mutations for one card entity.
-    pub fn update_session(
-        &self,
-        card_id: impl Into<String>,
-    ) -> Result<CardKitUpdateSession<'a>, LarkError> {
+    pub fn update_session(&self, card_id: CardId) -> CardKitUpdateSession<'a> {
         CardKitUpdateSession::new(self.client, card_id, UpdateSequence::FIRST)
     }
 
     /// Resume ordered CardKit mutations at a caller-supplied next sequence number.
     pub fn resume_update_session(
         &self,
-        card_id: impl Into<String>,
+        card_id: CardId,
         next_sequence: UpdateSequence,
-    ) -> Result<CardKitUpdateSession<'a>, LarkError> {
+    ) -> CardKitUpdateSession<'a> {
         CardKitUpdateSession::new(self.client, card_id, next_sequence)
     }
 }
@@ -725,23 +702,17 @@ impl<'a> CardKitCards<'a> {
 /// it with the next known sequence after a process restart or external update.
 pub struct CardKitUpdateSession<'a> {
     client: &'a LarkClient,
-    card_id: String,
+    card_id: CardId,
     next_sequence: Option<UpdateSequence>,
 }
 
 impl<'a> CardKitUpdateSession<'a> {
-    fn new(
-        client: &'a LarkClient,
-        card_id: impl Into<String>,
-        next_sequence: UpdateSequence,
-    ) -> Result<Self, LarkError> {
-        let card_id = card_id.into();
-        validate_identifier("CardKit card_id", &card_id)?;
-        Ok(Self {
+    fn new(client: &'a LarkClient, card_id: CardId, next_sequence: UpdateSequence) -> Self {
+        Self {
             client,
             card_id,
             next_sequence: Some(next_sequence),
-        })
+        }
     }
 
     /// Return the sequence that the next successful update will use.
@@ -820,13 +791,11 @@ impl<'a> CardKitUpdateSession<'a> {
     /// Replace one element with a typed Card JSON 2.0 element.
     pub async fn replace_element(
         &mut self,
-        element_id: impl Into<String>,
+        element_id: &ElementId,
         element: &CardElement,
         idempotency_key: &IdempotencyKey,
         option: &RequestOption,
     ) -> Result<UpdateCardElementResp, LarkError> {
-        let element_id = element_id.into();
-        validate_element_id("CardKit element_id", &element_id)?;
         let sequence = self.current_sequence()?;
         let request = UpdateCardElementReqBody {
             uuid: Some(idempotency_key.as_str().to_string()),
@@ -837,7 +806,7 @@ impl<'a> CardKitUpdateSession<'a> {
             .client
             .cardkit()
             .card_element
-            .update(&self.card_id, &element_id, &request, option)
+            .update(&self.card_id, element_id, &request, option)
             .await?;
         self.advance_sequence(sequence);
         Ok(response)
@@ -846,13 +815,11 @@ impl<'a> CardKitUpdateSession<'a> {
     /// Patch one element without changing its Card JSON tag.
     pub async fn patch_element(
         &mut self,
-        element_id: impl Into<String>,
+        element_id: &ElementId,
         patch: &PartialCardElement,
         idempotency_key: &IdempotencyKey,
         option: &RequestOption,
     ) -> Result<PatchCardElementResp, LarkError> {
-        let element_id = element_id.into();
-        validate_element_id("CardKit element_id", &element_id)?;
         let sequence = self.current_sequence()?;
         let request = PatchCardElementReqBody {
             partial_element: Some(patch.encoded_data()?),
@@ -863,7 +830,7 @@ impl<'a> CardKitUpdateSession<'a> {
             .client
             .cardkit()
             .card_element
-            .patch(&self.card_id, &element_id, &request, option)
+            .patch(&self.card_id, element_id, &request, option)
             .await?;
         self.advance_sequence(sequence);
         Ok(response)
@@ -872,12 +839,10 @@ impl<'a> CardKitUpdateSession<'a> {
     /// Delete one element as an ordered CardKit mutation.
     pub async fn delete_element(
         &mut self,
-        element_id: impl Into<String>,
+        element_id: &ElementId,
         idempotency_key: &IdempotencyKey,
         option: &RequestOption,
     ) -> Result<DeleteCardElementResp, LarkError> {
-        let element_id = element_id.into();
-        validate_element_id("CardKit element_id", &element_id)?;
         let sequence = self.current_sequence()?;
         let request = DeleteCardElementReqBody {
             uuid: Some(idempotency_key.as_str().to_string()),
@@ -887,7 +852,7 @@ impl<'a> CardKitUpdateSession<'a> {
             .client
             .cardkit()
             .card_element
-            .delete_with_body(&self.card_id, &element_id, &request, option)
+            .delete_with_body(&self.card_id, element_id, &request, option)
             .await?;
         self.advance_sequence(sequence);
         Ok(response)
@@ -926,10 +891,7 @@ impl<'a> CardKitUpdateSession<'a> {
     }
 
     /// Start ordered full-content updates for one CardKit text or Markdown element.
-    pub fn content_stream(
-        &mut self,
-        element_id: impl Into<String>,
-    ) -> Result<CardContentStream<'_, 'a>, LarkError> {
+    pub fn content_stream(&mut self, element_id: ElementId) -> CardContentStream<'_, 'a> {
         CardContentStream::new(self, element_id)
     }
 
@@ -946,20 +908,15 @@ impl<'a> CardKitUpdateSession<'a> {
 /// Ordered full-content updates borrowed from one [`CardKitUpdateSession`].
 pub struct CardContentStream<'session, 'client> {
     session: &'session mut CardKitUpdateSession<'client>,
-    element_id: String,
+    element_id: ElementId,
 }
 
 impl<'session, 'client> CardContentStream<'session, 'client> {
-    fn new(
-        session: &'session mut CardKitUpdateSession<'client>,
-        element_id: impl Into<String>,
-    ) -> Result<Self, LarkError> {
-        let element_id = element_id.into();
-        validate_element_id("CardKit element_id", &element_id)?;
-        Ok(Self {
+    fn new(session: &'session mut CardKitUpdateSession<'client>, element_id: ElementId) -> Self {
+        Self {
             session,
             element_id,
-        })
+        }
     }
 
     /// Return the sequence that the next successful update will use.
@@ -1000,35 +957,4 @@ impl LarkClient {
     pub fn cardkit_cards(&self) -> CardKitCards<'_> {
         CardKitCards::new(self)
     }
-}
-
-fn validate_identifier(name: &'static str, value: &str) -> Result<(), LarkError> {
-    if value.trim().is_empty() {
-        return Err(LarkError::missing(
-            name,
-            format!("{name} must not be empty"),
-        ));
-    }
-    Ok(())
-}
-
-fn validate_element_id(name: &'static str, value: &str) -> Result<(), LarkError> {
-    if value.is_empty()
-        || value.len() > 20
-        || !value
-            .chars()
-            .next()
-            .is_some_and(|character| character.is_ascii_alphabetic())
-        || !value
-            .chars()
-            .all(|character| character.is_ascii_alphanumeric() || character == '_')
-    {
-        return Err(LarkError::out_of_range(
-            name,
-            format!(
-                "{name} must start with a letter and contain at most 20 ASCII letters, digits, or underscores"
-            ),
-        ));
-    }
-    Ok(())
 }

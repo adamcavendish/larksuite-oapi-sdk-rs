@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 // ── Event payload types ──
 
-pub use crate::events::common::UserId;
+pub use crate::events::common::UserIdentity;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -23,7 +23,7 @@ pub struct P2MinuteGeneratedV1 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub minute_source: Option<GeneratedSource>,
     #[serde(default)]
-    pub subscriber_ids: Vec<UserId>,
+    pub subscriber_ids: Vec<UserIdentity>,
 }
 
 // ── EventDispatcher extension methods ──

@@ -269,7 +269,7 @@ async fn item_pages_omit_the_first_cursor_and_preserve_both_lists_without_chat_l
         .unwrap();
     assert_eq!(last.next_page_token(), None);
     let lookup = groups
-        .batch_query_item("ofg/1", &["oc_b"], &option)
+        .batch_query_item("ofg/1", &["oc_b".parse().unwrap()], &option)
         .await
         .unwrap()
         .data
@@ -314,7 +314,7 @@ async fn chat_membership_writes_keep_item_errors_on_success() {
     let client = client_for(addr);
     let groups = client.im().feed_groups();
     let option = user();
-    let ids = ["oc_a", "invalid"];
+    let ids = ["oc_a", "invalid"].map(|id| id.parse().unwrap());
     for response in [
         groups.batch_add_item("ofg/1", &ids, &option).await.unwrap(),
         groups

@@ -60,7 +60,10 @@ fn helpdesk_ticket_created_event_matches_go_shape() {
     assert_eq!(event.ticket_id.as_deref(), Some("ticket_1"));
     assert_eq!(event.helpdesk_id.as_deref(), Some("helpdesk_1"));
     let guest = event.guest.as_ref().unwrap();
-    assert_eq!(guest.id.as_ref().unwrap().open_id(), Some("ou_guest"));
+    assert_eq!(
+        guest.id.as_ref().unwrap().open_id().map(|id| id.as_str()),
+        Some("ou_guest")
+    );
     assert_eq!(guest.name.as_deref(), Some("Guest"));
     assert_eq!(event.stage, Some(2));
     assert_eq!(event.status, Some(3));
@@ -110,11 +113,17 @@ fn helpdesk_ticket_updated_event_matches_go_shape() {
             .id
             .as_ref()
             .unwrap()
-            .user_id(),
+            .user_id()
+            .map(|id| id.as_str()),
         Some("user_1")
     );
     assert_eq!(
-        object.agents[0].id.as_ref().unwrap().open_id(),
+        object.agents[0]
+            .id
+            .as_ref()
+            .unwrap()
+            .open_id()
+            .map(|id| id.as_str()),
         Some("ou_agent")
     );
     assert_eq!(
@@ -125,11 +134,17 @@ fn helpdesk_ticket_updated_event_matches_go_shape() {
             .id
             .as_ref()
             .unwrap()
-            .union_id(),
+            .union_id()
+            .map(|id| id.as_str()),
         Some("on_closer")
     );
     assert_eq!(
-        object.collaborators[0].id.as_ref().unwrap().open_id(),
+        object.collaborators[0]
+            .id
+            .as_ref()
+            .unwrap()
+            .open_id()
+            .map(|id| id.as_str()),
         Some("ou_collab")
     );
     assert_eq!(object.customized_fields[0].value.as_deref(), Some("new"));
@@ -199,7 +214,12 @@ fn helpdesk_ticket_message_created_event_matches_go_shape() {
     assert_eq!(event.ticket_message_id.as_deref(), Some("ticket_message_1"));
     assert_eq!(event.message_id.as_deref(), Some("om_1"));
     assert_eq!(
-        event.sender_id.as_ref().unwrap().open_id(),
+        event
+            .sender_id
+            .as_ref()
+            .unwrap()
+            .open_id()
+            .map(|id| id.as_str()),
         Some("ou_sender")
     );
     assert_eq!(event.sender_type, Some(3));

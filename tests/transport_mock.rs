@@ -84,7 +84,10 @@ async fn buffered_reply_times_out_after_the_first_body_byte() {
     let body = ReplyMessageReqBody::default().uuid("01234567-1234-4123-8123-0123456789ab");
     let result = timeout(
         Duration::from_secs(2),
-        client.im().message.reply("om_demo", &body, &option),
+        client
+            .im()
+            .message
+            .reply(&"om_demo".parse().unwrap(), &body, &option),
     )
     .await
     .expect("buffered reply exceeded the outer deadline");
@@ -172,7 +175,9 @@ async fn download_timeout_covers_buffered_errors_but_leaves_successful_streams_o
             .disable_token_cache()
             .build()
             .unwrap();
-        let query = GetMessageResourceDownloadQuery::new("message", "key", "file");
+        let message = "message".parse().unwrap();
+        let key = "key".parse().unwrap();
+        let query = GetMessageResourceDownloadQuery::file(&message, &key);
         let result = timeout(
             Duration::from_secs(2),
             client
@@ -1421,7 +1426,7 @@ async fn explicit_tokens_override_automatic_credentials_even_with_a_warm_cache()
 #[tokio::test]
 async fn typed_streaming_and_single_send_use_the_selected_identity() {
     use larksuite_oapi_sdk_rs::service::im::v1::{
-        CreateMessageReqBody, GetMessageResourceDownloadQuery,
+        CreateMessageReqBody, GetMessageResourceDownloadQuery, Recipient,
     };
     for cache in [true, false] {
         let (addr, handle, requests) =
@@ -1441,14 +1446,20 @@ async fn typed_streaming_and_single_send_use_the_selected_identity() {
         client
             .im()
             .message
-            .create("chat_id", &CreateMessageReqBody::default(), &option)
+            .create(
+                &CreateMessageReqBody::new(Recipient::Chat("oc_chat".parse().unwrap())),
+                &option,
+            )
             .await
             .unwrap();
         client
             .im()
             .message_resource
             .get_stream_by_query(
-                &GetMessageResourceDownloadQuery::new("m", "k", "image"),
+                &GetMessageResourceDownloadQuery::image(
+                    &"m".parse().unwrap(),
+                    &"k".parse().unwrap(),
+                ),
                 &option,
             )
             .await

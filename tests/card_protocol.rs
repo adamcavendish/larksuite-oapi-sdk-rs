@@ -3004,7 +3004,16 @@ fn card_action_trigger_fixture_matches_typed_callback_input() {
     let request: CardActionTriggerRequest =
         serde_json::from_value(payload).expect("deserialize card.action.trigger fixture");
     assert_eq!(request.token, "card_action_token");
-    assert_eq!(request.operator.expect("operator").open_id, "ou_operator");
+    assert_eq!(
+        request
+            .operator
+            .expect("operator")
+            .open_id
+            .require()
+            .unwrap()
+            .as_str(),
+        "ou_operator"
+    );
     let action = request.action.expect("action");
     assert_eq!(action.tag, "button");
     assert_eq!(action.value["operation"].as_str(), Some("approve"));

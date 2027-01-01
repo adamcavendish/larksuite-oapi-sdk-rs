@@ -3,6 +3,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::events::im::P2MessageReceiveV1;
+use crate::id::MessageId;
 use crate::{LarkClient, LarkError, RequestOption};
 
 use super::identity::{BotIdentity, BotIdentityCache, BotIdentityCacheConfig, fetch_bot_identity};
@@ -43,20 +44,30 @@ impl ChannelState {
         &self,
         event: P2MessageReceiveV1,
     ) -> ChannelDecision<NormalizedMessage> {
-        match self.begin_delivery(event) {
-            Ok((decision, delivery)) => {
-                delivery.complete();
-                decision
+        let mut message = match NormalizedMessage::from_event(event) {
+            Ok(message) => message,
+            Err(error) => {
+                return ChannelDecision::Rejected(RejectEvent {
+                    reason: RejectReason::InvalidIdentifier,
+                    event_key: None,
+                    detail: error.to_string(),
+                });
             }
-            Err(duplicate) => ChannelDecision::Rejected(duplicate),
+        };
+        match self.begin_delivery(&mut message) {
+            DeliveryOutcome::Accepted(delivery) => {
+                delivery.complete();
+                ChannelDecision::Accepted(message)
+            }
+            DeliveryOutcome::Rejected(rejection, delivery) => {
+                delivery.complete();
+                ChannelDecision::Rejected(rejection)
+            }
+            DeliveryOutcome::Pending(duplicate) => ChannelDecision::Rejected(duplicate),
         }
     }
 
-    pub(super) fn begin_delivery(
-        &self,
-        event: P2MessageReceiveV1,
-    ) -> Result<(ChannelDecision<NormalizedMessage>, Delivery<'_>), RejectEvent> {
-        let mut message = NormalizedMessage::from_event(event);
+    pub(super) fn begin_delivery(&self, message: &mut NormalizedMessage) -> DeliveryOutcome<'_> {
         let identity = lock(&self.bot_cache).identity.clone();
         message.apply_bot_identity(identity.as_ref());
 
@@ -66,41 +77,44 @@ impl ChannelState {
             cache: &self.dedup,
             key: None,
         };
-        if policy.reject_duplicates && !event_key.is_empty() {
+        if policy.reject_duplicates {
             let mut cache = lock(&self.dedup);
             if cache.seen.contains(&event_key) {
-                return Ok((
-                    ChannelDecision::Rejected(RejectEvent {
+                return DeliveryOutcome::Rejected(
+                    RejectEvent {
                         reason: RejectReason::Duplicate,
-                        event_key,
+                        event_key: Some(event_key),
                         detail: "message already handled".into(),
-                    }),
+                    },
                     delivery,
-                ));
+                );
             }
             if !cache.pending.insert(event_key.clone()) {
-                return Err(RejectEvent {
+                return DeliveryOutcome::Pending(RejectEvent {
                     reason: RejectReason::Duplicate,
-                    event_key,
+                    event_key: Some(event_key),
                     detail: "message is still being handled".into(),
                 });
             }
             delivery.key = Some(event_key.clone());
         }
 
-        Ok((self.evaluate_message(message, event_key, &policy), delivery))
+        match self.evaluate_message(message, Some(event_key), &policy) {
+            Some(rejection) => DeliveryOutcome::Rejected(rejection, delivery),
+            None => DeliveryOutcome::Accepted(delivery),
+        }
     }
 
     fn evaluate_message(
         &self,
-        message: NormalizedMessage,
-        event_key: String,
+        message: &NormalizedMessage,
+        event_key: Option<MessageId>,
         policy: &ChannelPolicy,
-    ) -> ChannelDecision<NormalizedMessage> {
+    ) -> Option<RejectEvent> {
         if let Some(max_age) = policy.max_event_age
             && is_stale(&message.create_time, max_age)
         {
-            return ChannelDecision::Rejected(RejectEvent {
+            return Some(RejectEvent {
                 reason: RejectReason::Stale,
                 event_key,
                 detail: "message create_time is older than policy max_event_age".into(),
@@ -108,7 +122,7 @@ impl ChannelState {
         }
 
         if !policy.allow_bot_senders && self.is_bot_sender(&message.sender) {
-            return ChannelDecision::Rejected(RejectEvent {
+            return Some(RejectEvent {
                 reason: RejectReason::BotSender,
                 event_key,
                 detail: "bot sender rejected by channel policy".into(),
@@ -118,7 +132,7 @@ impl ChannelState {
         if let Some(allowed) = &policy.allowed_message_types
             && !allowed.contains(&message.message_type)
         {
-            return ChannelDecision::Rejected(RejectEvent {
+            return Some(RejectEvent {
                 reason: RejectReason::MessageType,
                 event_key,
                 detail: format!(
@@ -131,7 +145,7 @@ impl ChannelState {
         if let Some(allowed) = &policy.sender_allowlist
             && !message.sender.matches_any(allowed)
         {
-            return ChannelDecision::Rejected(RejectEvent {
+            return Some(RejectEvent {
                 reason: RejectReason::SenderNotAllowed,
                 event_key,
                 detail: "sender rejected by channel policy".into(),
@@ -147,14 +161,17 @@ impl ChannelState {
 
     fn evaluate_group_policy(
         &self,
-        message: NormalizedMessage,
-        event_key: String,
+        message: &NormalizedMessage,
+        event_key: Option<MessageId>,
         policy: &ChannelPolicy,
-    ) -> ChannelDecision<NormalizedMessage> {
+    ) -> Option<RejectEvent> {
         if let Some(allowed) = &policy.group_allowlist
-            && !allowed.contains(&message.chat_id)
+            && !message
+                .chat_id
+                .as_ref()
+                .is_some_and(|chat_id| allowed.contains(chat_id))
         {
-            return ChannelDecision::Rejected(RejectEvent {
+            return Some(RejectEvent {
                 reason: RejectReason::GroupNotAllowed,
                 event_key,
                 detail: "group rejected by channel policy".into(),
@@ -162,7 +179,7 @@ impl ChannelState {
         }
 
         if policy.require_mention && !message.mentioned_bot && !message.mention_all {
-            return ChannelDecision::Rejected(RejectEvent {
+            return Some(RejectEvent {
                 reason: RejectReason::NoMention,
                 event_key,
                 detail: "group message did not mention the bot".into(),
@@ -170,25 +187,25 @@ impl ChannelState {
         }
 
         if message.mention_all && !policy.respond_to_mention_all {
-            return ChannelDecision::Rejected(RejectEvent {
+            return Some(RejectEvent {
                 reason: RejectReason::MentionAll,
                 event_key,
                 detail: "mention-all message rejected by channel policy".into(),
             });
         }
 
-        ChannelDecision::Accepted(message)
+        None
     }
 
     fn evaluate_dm_policy(
         &self,
-        message: NormalizedMessage,
-        event_key: String,
+        message: &NormalizedMessage,
+        event_key: Option<MessageId>,
         policy: &ChannelPolicy,
-    ) -> ChannelDecision<NormalizedMessage> {
+    ) -> Option<RejectEvent> {
         match policy.dm_mode {
-            DmMode::Open => ChannelDecision::Accepted(message),
-            DmMode::Disabled => ChannelDecision::Rejected(RejectEvent {
+            DmMode::Open => None,
+            DmMode::Disabled => Some(RejectEvent {
                 reason: RejectReason::DmDisabled,
                 event_key,
                 detail: "DM rejected by channel policy".into(),
@@ -199,9 +216,9 @@ impl ChannelState {
                     .as_ref()
                     .is_some_and(|ids| message.sender.matches_any(ids));
                 if allowed {
-                    ChannelDecision::Accepted(message)
+                    None
                 } else {
-                    ChannelDecision::Rejected(RejectEvent {
+                    Some(RejectEvent {
                         reason: RejectReason::SenderNotAllowed,
                         event_key,
                         detail: "DM sender rejected by channel policy".into(),
@@ -276,10 +293,16 @@ impl ChannelState {
     }
 }
 
+pub(super) enum DeliveryOutcome<'a> {
+    Accepted(Delivery<'a>),
+    Rejected(RejectEvent, Delivery<'a>),
+    Pending(RejectEvent),
+}
+
 // Only the ID is reserved while callbacks run. Dropping their future releases it.
 pub(super) struct Delivery<'a> {
     cache: &'a Mutex<DedupCache>,
-    key: Option<String>,
+    key: Option<MessageId>,
 }
 
 impl Delivery<'_> {
@@ -302,10 +325,10 @@ impl Drop for Delivery<'_> {
 
 #[derive(Debug)]
 struct DedupCache {
-    pending: HashSet<String>,
+    pending: HashSet<MessageId>,
     capacity: usize,
-    seen: HashSet<String>,
-    order: VecDeque<String>,
+    seen: HashSet<MessageId>,
+    order: VecDeque<MessageId>,
 }
 
 impl DedupCache {
@@ -327,7 +350,7 @@ impl DedupCache {
         }
     }
 
-    fn insert(&mut self, key: String) {
+    fn insert(&mut self, key: MessageId) {
         self.seen.insert(key.clone());
         self.order.push_back(key);
         self.resize(self.capacity);

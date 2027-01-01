@@ -1,9 +1,10 @@
 use serde::{Deserialize, Deserializer, Serialize};
 
 use super::batch::valid_id;
-use super::{MessageReactionResource, Operator};
+use super::{MessageReactionResource, Operator, UserIdType};
 use crate::constants::AccessTokenType;
 use crate::error::LarkError;
+use crate::id::{MessageId, ReactionId, ReceivedId};
 use crate::req::RequestOption;
 use crate::service::common::{RestRequest, validate_user_or_tenant_json};
 
@@ -13,14 +14,14 @@ const MAX_QUERIES: usize = 20;
 #[derive(Clone, Copy, Serialize)]
 #[must_use]
 pub struct MessageReactionQuery<'a> {
-    message_id: &'a str,
+    message_id: &'a MessageId,
     #[serde(skip_serializing_if = "Option::is_none")]
     page_token: Option<&'a str>,
 }
 
 impl<'a> MessageReactionQuery<'a> {
     /// Start at the first page of reactions for an `om_` message ID.
-    pub fn new(message_id: &'a str) -> Self {
+    pub fn new(message_id: &'a MessageId) -> Self {
         Self {
             message_id,
             page_token: None,
@@ -44,7 +45,7 @@ pub struct BatchMessageReactionsQuery<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     reaction_type: Option<&'a str>,
     #[serde(skip)]
-    user_id_type: Option<&'a str>,
+    user_id_type: Option<UserIdType>,
 }
 
 impl<'a> BatchMessageReactionsQuery<'a> {
@@ -60,7 +61,8 @@ impl<'a> BatchMessageReactionsQuery<'a> {
             ));
         }
         if queries.iter().any(|query| {
-            !valid_id(query.message_id, "om_") || query.page_token.is_some_and(str::is_empty)
+            !valid_id(query.message_id.as_str(), "om_")
+                || query.page_token.is_some_and(str::is_empty)
         }) {
             return Err(LarkError::invalid(
                 "message_id",
@@ -88,7 +90,7 @@ impl<'a> BatchMessageReactionsQuery<'a> {
     }
 
     /// Select the user ID format for reaction operators.
-    pub fn user_id_type(mut self, value: &'a str) -> Self {
+    pub fn user_id_type(mut self, value: UserIdType) -> Self {
         self.user_id_type = Some(value);
         self
     }
@@ -111,7 +113,8 @@ pub struct BatchQueryMessageReactionRespData {
 #[non_exhaustive]
 pub struct MessageReactionDetails {
     /// ID of the message.
-    pub message_id: Option<String>,
+    #[serde(default)]
+    pub message_id: ReceivedId<MessageId>,
     /// Whether this message has another page.
     pub has_more: Option<bool>,
     /// Opaque continuation for this message alone.
@@ -125,7 +128,8 @@ pub struct MessageReactionDetails {
 #[non_exhaustive]
 pub struct BatchMessageReaction {
     /// Unique reaction ID.
-    pub reaction_id: Option<String>,
+    #[serde(default)]
+    pub reaction_id: ReceivedId<ReactionId>,
     /// Actor who added the reaction.
     pub operator: Option<Operator>,
     /// Time the reaction was added, as returned by the service.
@@ -139,7 +143,8 @@ pub struct BatchMessageReaction {
 #[non_exhaustive]
 pub struct MessageReactionCounts {
     /// ID of the message.
-    pub message_id: Option<String>,
+    #[serde(default)]
+    pub message_id: ReceivedId<MessageId>,
     /// Counts by emoji.
     pub reaction_count: Option<Vec<ReactionCount>>,
 }
@@ -174,14 +179,16 @@ fn deserialize_count<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Optio
 #[non_exhaustive]
 pub struct MessageReactionFailure {
     /// ID of the message.
-    pub message_id: Option<String>,
+    #[serde(default)]
+    pub message_id: ReceivedId<MessageId>,
     /// Server-provided explanation of the failure.
     pub fail_reason: Option<String>,
 }
 
 impl_resp!(
     BatchQueryMessageReactionResp,
-    BatchQueryMessageReactionRespData
+    BatchQueryMessageReactionRespData,
+    redacted
 );
 
 impl MessageReactionResource<'_> {
@@ -194,14 +201,11 @@ impl MessageReactionResource<'_> {
         option: &RequestOption,
     ) -> Result<BatchQueryMessageReactionResp, LarkError> {
         if query.page_size_per_message.is_some_and(|size| size <= 0)
-            || [query.reaction_type, query.user_id_type]
-                .into_iter()
-                .flatten()
-                .any(|s| s.trim().is_empty())
+            || query.reaction_type.is_some_and(|s| s.trim().is_empty())
         {
             return Err(LarkError::invalid(
                 "page_size_per_message",
-                "expected positive page_size_per_message and nonblank reaction and ID types",
+                "expected positive page_size_per_message and a nonblank reaction type",
             ));
         }
         validate_user_or_tenant_json(self.config, option)?;
@@ -212,7 +216,7 @@ impl MessageReactionResource<'_> {
             vec![AccessTokenType::User, AccessTokenType::Tenant],
             option,
         )
-        .query("user_id_type", query.user_id_type)
+        .query("user_id_type", query.user_id_type.map(UserIdType::as_str))
         .json_body(query)?
         .send_response::<BatchQueryMessageReactionRespData, BatchQueryMessageReactionResp>()
         .await

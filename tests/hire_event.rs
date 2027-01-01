@@ -47,7 +47,12 @@ fn hire_ehr_import_events_have_typed_operator_and_department_ids() {
     }))
     .unwrap();
     assert_eq!(
-        imported.operator_user_id.as_ref().unwrap().open_id(),
+        imported
+            .operator_user_id
+            .as_ref()
+            .unwrap()
+            .open_id()
+            .map(|id| id.as_str()),
         Some("ou_operator")
     );
     assert_eq!(
@@ -69,7 +74,12 @@ fn hire_ehr_import_events_have_typed_operator_and_department_ids() {
         }))
         .unwrap();
     assert_eq!(
-        internship.operator_user_id.as_ref().unwrap().union_id(),
+        internship
+            .operator_user_id
+            .as_ref()
+            .unwrap()
+            .union_id()
+            .map(|id| id.as_str()),
         Some("on_operator")
     );
     assert_eq!(internship.offer_id.as_deref(), Some("offer_1"));

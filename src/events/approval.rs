@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 // ── Event payload types ──
 
-pub use crate::events::common::UserId;
+pub use crate::events::common::UserIdentity;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -48,7 +48,7 @@ pub struct P2InstanceStatusChangedV4Data {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operate_time: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub start_user: Option<UserId>,
+    pub start_user: Option<UserIdentity>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -70,7 +70,7 @@ pub struct P2TaskStatusChangedV4Data {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_external_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub assigned_user: Option<UserId>,
+    pub assigned_user: Option<UserIdentity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

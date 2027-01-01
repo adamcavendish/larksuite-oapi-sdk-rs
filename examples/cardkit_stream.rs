@@ -1,15 +1,14 @@
-use std::io;
-
 use larksuite_oapi_sdk_rs::card::cardkit::{self, CardEntityMessage, IdempotencyKey};
 use larksuite_oapi_sdk_rs::card::v2::{Body, Card, CardDocument, Config, Element, Markdown};
-use larksuite_oapi_sdk_rs::service::im::v1::CreateMessageReqBody;
+use larksuite_oapi_sdk_rs::id::ChatId;
+use larksuite_oapi_sdk_rs::service::im::v1::{CreateMessageReqBody, Recipient};
 use larksuite_oapi_sdk_rs::{LarkClient, RequestOption};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let app_id = std::env::var("APP_ID").expect("APP_ID env var required");
     let app_secret = std::env::var("APP_SECRET").expect("APP_SECRET env var required");
-    let chat_id = std::env::var("CHAT_ID").expect("CHAT_ID env var required");
+    let chat_id = ChatId::try_from(std::env::var("CHAT_ID")?)?;
 
     let document = CardDocument::new(
         Card::new()
@@ -25,20 +24,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .cardkit_cards()
         .create(&cardkit_document, &option)
         .await?;
-    let card_id = created
-        .data
-        .and_then(|data| data.card_id)
-        .ok_or_else(|| io::Error::other("CardKit create response did not include card_id"))?;
-    let entity = CardEntityMessage::new(card_id.clone())?;
-    let message = CreateMessageReqBody::interactive_card(chat_id, &entity)?;
-    client
-        .im()
-        .message
-        .create("chat_id", &message, &option)
-        .await?;
+    let card_id = created.card_id()?.clone();
+    let entity = CardEntityMessage::new(card_id.clone());
+    let message = CreateMessageReqBody::interactive_card(Recipient::Chat(chat_id), &entity)?;
+    client.im().message.create(&message, &option).await?;
 
-    let mut updates = client.cardkit_cards().update_session(card_id)?;
-    let mut stream = updates.content_stream("stream_content")?;
+    let mut updates = client.cardkit_cards().update_session(card_id);
+    let mut stream = updates.content_stream("stream_content".parse()?);
     stream
         .replace(
             "Preparing complete",

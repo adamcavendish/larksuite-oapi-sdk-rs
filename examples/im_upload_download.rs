@@ -1,3 +1,4 @@
+use larksuite_oapi_sdk_rs::id::{FileKey, ImageKey};
 use larksuite_oapi_sdk_rs::{LarkClient, RequestOption};
 
 #[tokio::main]
@@ -6,8 +7,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let app_secret = std::env::var("APP_SECRET").expect("APP_SECRET env var required");
     let image_path = std::env::var("IMAGE_PATH").ok();
     let file_path = std::env::var("FILE_PATH").ok();
-    let image_key = std::env::var("IMAGE_KEY").ok();
-    let file_key = std::env::var("FILE_KEY").ok();
+    let image_key = std::env::var("IMAGE_KEY")
+        .ok()
+        .map(ImageKey::try_from)
+        .transpose()?;
+    let file_key = std::env::var("FILE_KEY")
+        .ok()
+        .map(FileKey::try_from)
+        .transpose()?;
 
     let client = LarkClient::builder(app_id, app_secret).build()?;
     let option = RequestOption::default();
@@ -15,16 +22,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(image_path) = image_path {
         let data = std::fs::read(&image_path)?;
         let resp = client.im().image.create("message", data, &option).await?;
-        if resp.success() {
-            println!(
-                "uploaded image_key: {:?}",
-                resp.data
-                    .as_ref()
-                    .and_then(|data| data.image_key.as_deref())
-            );
-        } else {
-            println!("image upload error: {}", resp.code_error);
-        }
+        resp.data
+            .as_ref()
+            .ok_or("missing upload data")?
+            .image_key
+            .require()?;
+        println!("Image uploaded");
     }
 
     if let Some(file_path) = file_path {
@@ -38,14 +41,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .file
             .create("stream", file_name, None, data, &option)
             .await?;
-        if resp.success() {
-            println!(
-                "uploaded file_key: {:?}",
-                resp.data.as_ref().and_then(|data| data.file_key.as_deref())
-            );
-        } else {
-            println!("file upload error: {}", resp.code_error);
-        }
+        resp.data
+            .as_ref()
+            .ok_or("missing upload data")?
+            .file_key
+            .require()?;
+        println!("File uploaded");
     }
 
     if let Some(image_key) = image_key {

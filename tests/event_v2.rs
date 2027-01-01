@@ -1301,7 +1301,7 @@ async fn on_url_preview_get_dispatches_typed() {
                 inline: Some(InlinePreview {
                     title: Some("Example".to_string()),
                     i18n_title: None,
-                    image_key: Some("img_key".to_string()),
+                    image_key: Some("img_key".parse().unwrap()),
                     url: None,
                 }),
                 card: None,

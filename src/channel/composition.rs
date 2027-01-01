@@ -10,8 +10,9 @@ pub(super) fn compose_mentions_text_prefix(mentions: &[ChannelMention]) -> Strin
         .filter_map(|mention| {
             let id = mention.id.as_ref().and_then(|id| {
                 id.user_id()
-                    .or_else(|| id.open_id())
-                    .or_else(|| id.union_id())
+                    .map(|value| value.as_str())
+                    .or_else(|| id.open_id().map(|value| value.as_str()))
+                    .or_else(|| id.union_id().map(|value| value.as_str()))
             })?;
             Some(format!(
                 r#"<at user_id="{}">{}</at>"#,
@@ -38,8 +39,9 @@ pub(super) fn markdown_to_post(
         .filter_map(|mention| {
             let user_id = mention.id.as_ref().and_then(|id| {
                 id.user_id()
-                    .or_else(|| id.open_id())
-                    .or_else(|| id.union_id())
+                    .map(|value| value.as_str())
+                    .or_else(|| id.open_id().map(|value| value.as_str()))
+                    .or_else(|| id.union_id().map(|value| value.as_str()))
             })?;
             Some(json!({ "tag": "at", "user_id": user_id, "user_name": mention.name }))
         })

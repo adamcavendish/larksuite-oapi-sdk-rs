@@ -3,10 +3,12 @@ use std::sync::Arc;
 use crate::card::PatchableCard;
 use crate::event::EventDispatcher;
 use crate::events::im::P2MessageReceiveV1;
+use crate::id::{FileKey, MessageId};
 use crate::service::common::{DownloadResp, EmptyResp};
 use crate::service::im::v1::{
     CreateFileResp, CreateImageResp, CreateMessageResp, ReplyMessageResp,
 };
+use crate::service::im::{MessageResourceKey, Recipient};
 use crate::ws::WsClient;
 use crate::{LarkClient, LarkError, RequestOption};
 
@@ -15,7 +17,7 @@ use super::identity::BotIdentity;
 use super::policy::ChannelPolicy;
 use super::state::ChannelState;
 use super::stream::StreamUpdate;
-use super::types::{ChannelDecision, NormalizedMessage, SendInput, SendResult, SendTarget};
+use super::types::{ChannelDecision, NormalizedMessage, SendInput, SendResult};
 
 pub struct Channel<'a> {
     pub(super) client: &'a LarkClient,
@@ -55,7 +57,7 @@ impl<'a> Channel<'a> {
     #[deprecated(note = "use LarkClient::channel_messaging().send_text")]
     pub async fn send_text(
         &self,
-        target: &SendTarget,
+        target: &Recipient,
         text: &str,
         option: &RequestOption,
     ) -> Result<CreateMessageResp, LarkError> {
@@ -81,7 +83,7 @@ impl<'a> Channel<'a> {
     #[deprecated(note = "use LarkClient::channel_messaging().reply")]
     pub async fn reply(
         &self,
-        message_id: &str,
+        message_id: &MessageId,
         input: &SendInput,
         option: &RequestOption,
     ) -> Result<SendResult, LarkError> {
@@ -96,7 +98,7 @@ impl<'a> Channel<'a> {
     #[deprecated(note = "use LarkClient::channel_messaging().reply_in_thread")]
     pub async fn reply_in_thread(
         &self,
-        message_id: &str,
+        message_id: &MessageId,
         input: &SendInput,
         option: &RequestOption,
     ) -> Result<SendResult, LarkError> {
@@ -109,7 +111,7 @@ impl<'a> Channel<'a> {
     #[deprecated(note = "use LarkClient::channel_messaging().send_text_with_fallback")]
     pub async fn send_text_with_fallback(
         &self,
-        targets: &[SendTarget],
+        targets: &[Recipient],
         text: &str,
         option: &RequestOption,
     ) -> Result<CreateMessageResp, LarkError> {
@@ -122,7 +124,7 @@ impl<'a> Channel<'a> {
     #[deprecated(note = "use LarkClient::channel_messaging().reply_text")]
     pub async fn reply_text(
         &self,
-        message_id: &str,
+        message_id: &MessageId,
         text: &str,
         reply_in_thread: bool,
         option: &RequestOption,
@@ -136,7 +138,7 @@ impl<'a> Channel<'a> {
     #[deprecated(note = "use LarkClient::channel_messaging().edit_text")]
     pub async fn edit_text(
         &self,
-        message_id: &str,
+        message_id: &MessageId,
         text: &str,
         option: &RequestOption,
     ) -> Result<EmptyResp, LarkError> {
@@ -149,7 +151,7 @@ impl<'a> Channel<'a> {
     #[deprecated(note = "use LarkClient::channel_messaging().edit_card")]
     pub async fn edit_card(
         &self,
-        message_id: &str,
+        message_id: &MessageId,
         card: &impl PatchableCard,
         option: &RequestOption,
     ) -> Result<EmptyResp, LarkError> {
@@ -162,7 +164,7 @@ impl<'a> Channel<'a> {
     #[deprecated(note = "use LarkClient::channel_messaging().send_markdown_chunks")]
     pub async fn send_markdown_chunks(
         &self,
-        target: &SendTarget,
+        target: &Recipient,
         markdown: &str,
         max_chars: usize,
         option: &RequestOption,
@@ -204,28 +206,26 @@ impl<'a> Channel<'a> {
     #[deprecated(note = "use LarkClient::channel_messaging().download_message_resource")]
     pub async fn download_message_resource(
         &self,
-        message_id: &str,
-        file_key: &str,
-        resource_type: &str,
+        message_id: &MessageId,
+        key: MessageResourceKey<'_>,
         option: &RequestOption,
     ) -> Result<DownloadResp, LarkError> {
         self.client
             .channel_messaging()
-            .download_message_resource(message_id, file_key, resource_type, option)
+            .download_message_resource(message_id, key, option)
             .await
     }
 
     #[deprecated(note = "use LarkClient::channel_messaging().download_file")]
     pub async fn download_file(
         &self,
-        message_id: &str,
-        file_key: &str,
-        media_type: &str,
+        message_id: &MessageId,
+        file_key: &FileKey,
         option: &RequestOption,
     ) -> Result<DownloadResp, LarkError> {
         self.client
             .channel_messaging()
-            .download_file(message_id, file_key, media_type, option)
+            .download_file(message_id, file_key, option)
             .await
     }
 

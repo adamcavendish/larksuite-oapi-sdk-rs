@@ -1,15 +1,25 @@
+use super::ActorId;
+use crate::{JsonValue, LarkError};
+
 /// Get restricted mode white list bot.
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 #[non_exhaustive]
 pub struct GetRestrictedModeWhiteListBot {
     /// Bot ID type.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bot_id_type: Option<String>,
+    pub bot_id_type: Option<JsonValue>,
     /// Bot ID.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bot_id: Option<String>,
+    pub bot_id: Option<JsonValue>,
 }
 redacted_debug!(GetRestrictedModeWhiteListBot);
+
+impl GetRestrictedModeWhiteListBot {
+    /// Interpret `bot_id` using the kind supplied by the platform.
+    pub fn identity(&self) -> Result<Option<ActorId>, LarkError> {
+        ActorId::from_wire(self.bot_id_type.as_ref(), self.bot_id.as_ref())
+    }
+}
 
 /// Get restricted mode white list user.
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -17,12 +27,19 @@ redacted_debug!(GetRestrictedModeWhiteListBot);
 pub struct GetRestrictedModeWhiteListUser {
     /// User ID type.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub user_id_type: Option<String>,
+    pub user_id_type: Option<JsonValue>,
     /// User ID.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub user_id: Option<String>,
+    pub user_id: Option<JsonValue>,
 }
 redacted_debug!(GetRestrictedModeWhiteListUser);
+
+impl GetRestrictedModeWhiteListUser {
+    /// Interpret `user_id` using the kind supplied by the platform.
+    pub fn identity(&self) -> Result<Option<ActorId>, LarkError> {
+        ActorId::from_wire(self.user_id_type.as_ref(), self.user_id.as_ref())
+    }
+}
 
 /// Restricted mode white list setting.
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -54,4 +71,3 @@ pub struct RestrictedModeWhiteListSetting {
     pub hit_whitelist: Option<bool>,
 }
 redacted_debug!(RestrictedModeWhiteListSetting);
-pub use crate::events::im::SyncToChatInfo;

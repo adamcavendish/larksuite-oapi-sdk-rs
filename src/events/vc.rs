@@ -7,13 +7,14 @@ use serde::{Deserialize, Serialize};
 
 // ── Event payload types ──
 
-pub use crate::events::common::UserId;
+pub use crate::events::common::UserIdentity;
+use crate::id::{OpenId, UnionId, UserId};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MeetingEventUser {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub id: Option<UserId>,
+    pub id: Option<UserIdentity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_role: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -21,16 +22,16 @@ pub struct MeetingEventUser {
 }
 
 impl MeetingEventUser {
-    pub fn user_id(&self) -> Option<&str> {
-        self.id.as_ref().and_then(UserId::user_id)
+    pub fn user_id(&self) -> Option<&UserId> {
+        self.id.as_ref().and_then(UserIdentity::user_id)
     }
 
-    pub fn open_id(&self) -> Option<&str> {
-        self.id.as_ref().and_then(UserId::open_id)
+    pub fn open_id(&self) -> Option<&OpenId> {
+        self.id.as_ref().and_then(UserIdentity::open_id)
     }
 
-    pub fn union_id(&self) -> Option<&str> {
-        self.id.as_ref().and_then(UserId::union_id)
+    pub fn union_id(&self) -> Option<&UnionId> {
+        self.id.as_ref().and_then(UserIdentity::union_id)
     }
 }
 
@@ -42,7 +43,7 @@ pub struct MeetingSecuritySetting {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group_ids: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub user_ids: Option<Vec<UserId>>,
+    pub user_ids: Option<Vec<UserIdentity>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub room_ids: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -106,7 +107,7 @@ pub struct RoomStatusEvent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disable_reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub contact_ids: Option<Vec<UserId>>,
+    pub contact_ids: Option<Vec<UserIdentity>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disable_notice: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -159,7 +160,7 @@ pub struct RoomLevel {
 #[non_exhaustive]
 pub struct SubscribeUserEvent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub user_id: Option<UserId>,
+    pub user_id: Option<UserIdentity>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -223,7 +224,7 @@ pub struct MeetingAgentEventUser {
     pub id: Option<String>,
     /// Structured wire ID used by newer webhooks; preserves all ID namespaces.
     /// Serialized under `id`, never as a separate `structured_id` wire field.
-    pub structured_id: Option<UserId>,
+    pub structured_id: Option<UserIdentity>,
     pub user_type: Option<i32>,
     pub user_role: Option<i32>,
     pub user_name: Option<String>,
@@ -233,7 +234,7 @@ pub struct MeetingAgentEventUser {
 #[serde(untagged)]
 enum MeetingAgentEventUserId {
     Legacy(String),
-    Structured(UserId),
+    Structured(UserIdentity),
 }
 
 #[derive(Deserialize)]
@@ -647,7 +648,7 @@ pub struct P2VcMeetingParticipantMeetingEndedV1 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operator: Option<MeetingEventUser>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub subscriber_ids: Option<Vec<UserId>>,
+    pub subscriber_ids: Option<Vec<UserIdentity>>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -656,7 +657,7 @@ pub struct P2VcNoteGeneratedV1Data {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub subscriber_ids: Option<Vec<UserId>>,
+    pub subscriber_ids: Option<Vec<UserIdentity>>,
 }
 
 /// A generated meeting note, preserving the original public envelope.

@@ -6,7 +6,10 @@ use larksuite_oapi_sdk_rs::{CardAction, CardActionHandler, EventReq};
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let handler =
         CardActionHandler::new("verification_token", "", |action: CardAction| async move {
-            println!("card clicked by open_id={}", action.open_id);
+            println!(
+                "card operator identified = {}",
+                action.open_id.valid().is_some()
+            );
             println!("action value: {:?}", action.action.value);
 
             Ok(serde_json::json!({

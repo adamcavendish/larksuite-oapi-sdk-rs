@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-pub use crate::events::common::UserId;
+pub use crate::events::common::UserIdentity;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -12,7 +12,7 @@ pub struct DeviceRecordEvent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub current_user_id: Option<UserId>,
+    pub current_user_id: Option<UserIdentity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -63,7 +63,7 @@ pub struct DeviceChangeEvent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub current_user_id: Option<UserId>,
+    pub current_user_id: Option<UserIdentity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -116,7 +116,7 @@ pub struct P2SecurityAndComplianceDeviceApplyRecordDeviceApplyEventV2 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub apply_status: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub operator: Option<UserId>,
+    pub operator: Option<UserIdentity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub apply_device_ownership: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

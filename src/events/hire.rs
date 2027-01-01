@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 // ── Event payload types ──
 
-pub use crate::events::common::UserId;
+pub use crate::events::common::UserIdentity;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -192,7 +192,7 @@ pub struct P2HireEhrImportTaskImportedV1 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operator_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub operator_user_id: Option<UserId>,
+    pub operator_user_id: Option<UserIdentity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ehr_department: Option<DepartmentId>,
 }
@@ -282,7 +282,7 @@ pub struct P2HireEhrImportTaskForInternshipOfferImportedV1 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operator_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub operator_user_id: Option<UserId>,
+    pub operator_user_id: Option<UserIdentity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ehr_department: Option<DepartmentId>,
 }

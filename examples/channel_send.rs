@@ -1,4 +1,5 @@
 use larksuite_oapi_sdk_rs::channel::SendInput;
+use larksuite_oapi_sdk_rs::service::im::Recipient;
 use larksuite_oapi_sdk_rs::{LarkClient, RequestOption};
 
 #[tokio::main]
@@ -12,7 +13,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let sent = Box::pin(messaging.send(
         &SendInput {
-            chat_id: Some(chat_id),
+            recipient: Some(Recipient::Chat(chat_id.parse()?)),
             markdown: Some("**Hello from channel messaging**".into()),
             title: Some("Rust SDK".into()),
             uuid: std::env::var("MESSAGE_UUID").ok(),
@@ -22,6 +23,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     ))
     .await?;
 
-    println!("sent message: {}", sent.message_id);
+    println!(
+        "message sent, {} additional chunks",
+        sent.chunk_ids.len().saturating_sub(1)
+    );
     Ok(())
 }

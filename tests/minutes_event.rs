@@ -20,9 +20,18 @@ fn minute_generated_event_is_typed() {
     assert_eq!(event.minute_token.as_deref(), Some("minute_1"));
     assert_eq!(source.source_type.as_deref(), Some("meeting"));
     assert_eq!(source.source_entity_id.as_deref(), Some("meeting_1"));
-    assert_eq!(event.subscriber_ids[0].open_id(), Some("ou_1"));
-    assert_eq!(event.subscriber_ids[1].user_id(), Some("user_2"));
-    assert_eq!(event.subscriber_ids[2].union_id(), Some("on_3"));
+    assert_eq!(
+        event.subscriber_ids[0].open_id().map(|id| id.as_str()),
+        Some("ou_1")
+    );
+    assert_eq!(
+        event.subscriber_ids[1].user_id().map(|id| id.as_str()),
+        Some("user_2")
+    );
+    assert_eq!(
+        event.subscriber_ids[2].union_id().map(|id| id.as_str()),
+        Some("on_3")
+    );
 }
 
 #[test]

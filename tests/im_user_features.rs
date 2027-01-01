@@ -8,6 +8,7 @@ use std::sync::Mutex;
 use common::{
     check, http_response, http_response_with_headers, mock_server_with_requests, success,
 };
+use larksuite_oapi_sdk_rs::id::{ChatId, FileKey};
 use larksuite_oapi_sdk_rs::service::common::PageQuery;
 use larksuite_oapi_sdk_rs::service::im::v2::FeedShortcutPosition;
 use larksuite_oapi_sdk_rs::service::im::{
@@ -56,12 +57,13 @@ async fn member_list_keeps_bot_only_pages_and_final_truncations() {
     .await;
     let client = client_for(addr);
     let members = client.im().chat_members;
-    let query = ListChatMembersQuery::new("oc_群/%");
+    let chat_id = "oc_群/%".parse().unwrap();
+    let query = ListChatMembersQuery::new(&chat_id);
     let first = members.list(&query, &user()).await.unwrap().data.unwrap();
     assert!(first.users.as_ref().unwrap().is_empty());
     let bot = &first.bots.as_ref().unwrap()[0];
     assert_eq!(bot.member_id.as_deref(), Some("ou_bot"));
-    assert_eq!(bot.app_id.as_deref(), Some("cli_bot"));
+    assert_eq!(bot.app_id.valid().map(|id| id.as_str()), Some("cli_bot"));
     assert_eq!(bot.name.as_deref(), Some("值班"));
     assert_eq!(first.next_page_token(), Some("a+/= #"));
     assert_eq!(requests.lock().unwrap().len(), 1);
@@ -74,7 +76,10 @@ async fn member_list_keeps_bot_only_pages_and_final_truncations() {
     assert_eq!((last.user_total, last.bot_total), (Some(324), Some(1)));
     assert!(last.bots.is_none());
     let users = last.users.unwrap();
-    assert_eq!(users[0].member_id.as_deref(), Some("ou_user"));
+    assert_eq!(
+        users[0].member_id.as_ref().and_then(|value| value.as_str()),
+        Some("ou_user")
+    );
     assert_eq!(users[0].tenant_key.as_deref(), Some("tenant"));
     let caps = last.truncations.unwrap();
     assert_eq!(caps[0].member_type.as_deref(), Some("user"));
@@ -107,7 +112,8 @@ async fn member_list_encodes_filters_and_supports_tenant_tokens() {
     .await;
     let client = client_for(addr);
     let members = client.im().chat_members;
-    let query = ListChatMembersQuery::new("oc_chat")
+    let chat_id = "oc_chat".parse().unwrap();
+    let query = ListChatMembersQuery::new(&chat_id)
         .member_id_type("union_id")
         .member_types([
             ChatMemberType::User,
@@ -154,11 +160,9 @@ async fn member_list_rejects_invalid_requests_before_token_lookup() {
     let (addr, server, requests) = mock_server_with_requests(vec![success(json!({}))]).await;
     let client = client_for(addr);
     let members = client.im().chat_members;
-    let query = ListChatMembersQuery::new("oc_chat");
+    let chat_id = "oc_chat".parse().unwrap();
+    let query = ListChatMembersQuery::new(&chat_id);
     for invalid in [
-        ListChatMembersQuery::new(" "),
-        ListChatMembersQuery::new("."),
-        ListChatMembersQuery::new(".."),
         query.member_id_type("app_id"),
         query.page(PageQuery::new().page_size(0)),
         query.page(PageQuery::new().page_size(101)),
@@ -232,8 +236,9 @@ async fn member_list_redacts_typed_and_raw_diagnostics_and_keeps_error_ids() {
         .build()
         .unwrap();
     let members = client.im().chat_members;
-    let query = ListChatMembersQuery::new("oc_private-chat")
-        .page(PageQuery::new().page_token("private-token"));
+    let chat_id = "oc_private-chat".parse().unwrap();
+    let query =
+        ListChatMembersQuery::new(&chat_id).page(PageQuery::new().page_token("private-token"));
     let page = members.list(&query, &user()).await.unwrap().data.unwrap();
     assert_eq!(page.users.unwrap()[0].name.as_deref(), Some("private-name"));
     let rejected = members.list(&query, &user()).await.unwrap_err();
@@ -259,7 +264,10 @@ async fn member_list_redacts_typed_and_raw_diagnostics_and_keeps_error_ids() {
             .unwrap();
         assert!(String::from_utf8_lossy(&response.raw_body).contains("private-app"));
     }
-    members.bots("oc_neighbor", &user()).await.unwrap();
+    members
+        .bots(&"oc_neighbor".parse().unwrap(), &user())
+        .await
+        .unwrap();
     assert_eq!(requests.lock().unwrap().len(), 7);
     let captured = LOGS.lock().unwrap();
     let logs = String::from_utf8_lossy(&captured);
@@ -288,18 +296,18 @@ async fn bots_and_message_folders_support_both_credentials_and_recursive_entries
     let im = client.im();
     let bots = im
         .chat_members
-        .bots("oc_ /?#%", &user())
+        .bots(&"oc_ /?#%".parse().unwrap(), &user())
         .await
         .unwrap()
         .data
         .unwrap()
         .items
         .unwrap();
-    assert_eq!(bots[0].bot_id.as_deref(), Some("ou_bot"));
+    assert_eq!(bots[0].bot_id.valid().map(|id| id.as_str()), Some("ou_bot"));
     assert_eq!(bots[0].bot_name.as_deref(), Some("值班"));
     let bots = im
         .chat_members
-        .bots("oc_a", &tenant())
+        .bots(&"oc_a".parse().unwrap(), &tenant())
         .await
         .unwrap()
         .data
@@ -309,7 +317,7 @@ async fn bots_and_message_folders_support_both_credentials_and_recursive_entries
     let tree = im
         .file
         .folder(
-            "dir/?",
+            &"dir/?".parse().unwrap(),
             MessageFolderSource::MessageLink("a+/= #"),
             Some(true),
             &tenant(),
@@ -323,20 +331,27 @@ async fn bots_and_message_folders_support_both_credentials_and_recursive_entries
     assert_eq!(folders[0].children_count.as_deref(), Some("1"));
     let file = &folders[0].children.as_ref().unwrap()[0];
     assert_eq!(file.is_folder, Some(false));
-    assert_eq!(file.file_key.as_deref(), Some("f"));
+    assert_eq!(file.file_key.valid().map(|id| id.as_str()), Some("f"));
     assert_eq!(file.mimetype.as_deref(), Some("image/png"));
-    assert_eq!(file.parent_folder_key.as_deref(), Some("sub"));
+    assert_eq!(
+        file.parent_folder_key.valid().map(|id| id.as_str()),
+        Some("sub")
+    );
     assert_eq!(file.size.as_deref(), Some("9007199254740993"));
-    let source = MessageFolderSource::Message("om_a");
+    let id = "om_a".parse().unwrap();
+    let source = MessageFolderSource::Message(&id);
     let shallow = im
         .file
-        .folder("dir", source, Some(false), &user())
+        .folder(&"dir".parse().unwrap(), source, Some(false), &user())
         .await
         .unwrap()
         .data
         .unwrap();
     assert!(shallow.items.unwrap()[0].children.is_none());
-    im.file.folder("dir", source, None, &user()).await.unwrap();
+    im.file
+        .folder(&"dir".parse().unwrap(), source, None, &user())
+        .await
+        .unwrap();
 
     let requests = requests.lock().unwrap();
     assert_eq!(requests.len(), 5);
@@ -386,9 +401,17 @@ async fn bot_and_folder_reads_share_the_managed_tenant_token() {
     let client = client_for(addr);
     let im = client.im();
     let option = RequestOption::default();
-    im.chat_members.bots("oc_a", &option).await.unwrap();
+    im.chat_members
+        .bots(&"oc_a".parse().unwrap(), &option)
+        .await
+        .unwrap();
     im.file
-        .folder("dir", MessageFolderSource::Message("om_a"), None, &option)
+        .folder(
+            &"dir".parse().unwrap(),
+            MessageFolderSource::Message(&"om_a".parse().unwrap()),
+            None,
+            &option,
+        )
         .await
         .unwrap();
     let requests = requests.lock().unwrap();
@@ -420,16 +443,19 @@ async fn nickname_is_self_only_and_uses_delete_to_clear() {
     let client = client_for(addr);
     let chat = client.im().chat;
     let nickname = "张".repeat(100);
-    let result = chat.get_nickname("oc/a", &user()).await.unwrap();
+    let result = chat
+        .get_nickname(&"oc/a".parse().unwrap(), &user())
+        .await
+        .unwrap();
     assert_eq!(result.data.unwrap().nickname.as_deref(), Some(""));
     assert!(
-        chat.update_nickname("oc/a", &nickname, &user())
+        chat.update_nickname(&"oc/a".parse().unwrap(), &nickname, &user())
             .await
             .unwrap()
             .success()
     );
     assert!(
-        chat.delete_nickname("oc/a", &user())
+        chat.delete_nickname(&"oc/a".parse().unwrap(), &user())
             .await
             .unwrap()
             .success()
@@ -470,23 +496,24 @@ async fn preferences_distinguish_false_from_omitted_and_report_partial_failures(
     let client = client_for(addr);
     let chat = client.im().chat;
     let data = chat
-        .batch_query_user_settings(&["a", "bad", "b"], &user())
+        .batch_query_user_settings(&["a", "bad", "b"].map(|id| id.parse().unwrap()), &user())
         .await
         .unwrap()
         .data
         .unwrap();
     let items = data.items.unwrap();
-    assert_eq!(items[0].chat_id.as_deref(), Some("b"));
+    assert_eq!(items[0].chat_id.valid().map(|id| id.as_str()), Some("b"));
     assert_eq!(items[0].is_muted, Some(false));
     assert_eq!(items[0].is_mute_at_all, None);
     assert_eq!(items[1].is_mute_at_all, Some(false));
     assert_eq!(data.invalid_ids.unwrap()[0].id.as_deref(), Some("bad"));
 
+    let [a, b, c] = ["a", "b", "c"].map(|id| id.parse().unwrap());
     let updates = [
-        ChatUserSettingUpdate::new("a").is_muted(false),
-        ChatUserSettingUpdate::new("b").is_mute_at_all(true),
-        ChatUserSettingUpdate::new("a").is_muted(true),
-        ChatUserSettingUpdate::new("c"),
+        ChatUserSettingUpdate::new(&a).is_muted(false),
+        ChatUserSettingUpdate::new(&b).is_mute_at_all(true),
+        ChatUserSettingUpdate::new(&a).is_muted(true),
+        ChatUserSettingUpdate::new(&c),
     ];
     let resp = chat
         .batch_update_user_settings(&updates, &user())
@@ -521,28 +548,39 @@ async fn preferences_distinguish_false_from_omitted_and_report_partial_failures(
 async fn write_errors(client: &LarkClient, option: &RequestOption) -> [LarkError; 12] {
     let im = client.im();
     let groups = im.feed_groups();
-    let updates = [ChatUserSettingUpdate::new("oc").is_muted(true)];
+    let chat_id = "oc".parse().unwrap();
+    let updates = [ChatUserSettingUpdate::new(&chat_id).is_muted(true)];
     let flags = im.flags();
     let shortcuts = client.im_v2().feed_shortcuts();
     [
         flags
-            .create(FlagTarget::Message("om_a"), option)
+            .create(FlagTarget::Message(&"om_a".parse().unwrap()), option)
             .await
             .unwrap_err(),
         flags
-            .cancel(FlagTarget::TopicThread("om_a"), option)
+            .cancel(FlagTarget::TopicThread(&"om_a".parse().unwrap()), option)
             .await
             .unwrap_err(),
         shortcuts
-            .create(&["oc_a"], FeedShortcutPosition::Head, option)
+            .create(
+                &["oc_a"].map(|id| id.parse().unwrap()),
+                FeedShortcutPosition::Head,
+                option,
+            )
             .await
             .unwrap_err(),
-        shortcuts.remove(&["oc_a"], option).await.unwrap_err(),
+        shortcuts
+            .remove(&["oc_a"].map(|id| id.parse().unwrap()), option)
+            .await
+            .unwrap_err(),
         im.chat
-            .update_nickname("oc", "name", option)
+            .update_nickname(&"oc".parse().unwrap(), "name", option)
             .await
             .unwrap_err(),
-        im.chat.delete_nickname("oc", option).await.unwrap_err(),
+        im.chat
+            .delete_nickname(&"oc".parse().unwrap(), option)
+            .await
+            .unwrap_err(),
         im.chat
             .batch_update_user_settings(&updates, option)
             .await
@@ -557,11 +595,11 @@ async fn write_errors(client: &LarkClient, option: &RequestOption) -> [LarkError
             .unwrap_err(),
         groups.delete("ofg", option).await.unwrap_err(),
         groups
-            .batch_add_item("ofg", &["oc"], option)
+            .batch_add_item("ofg", &["oc"].map(|id| id.parse().unwrap()), option)
             .await
             .unwrap_err(),
         groups
-            .batch_remove_item("ofg", &["oc"], option)
+            .batch_remove_item("ofg", &["oc"].map(|id| id.parse().unwrap()), option)
             .await
             .unwrap_err(),
     ]
@@ -650,9 +688,12 @@ async fn user_only_methods_reject_invalid_credentials_and_download_mode_locally(
                 .list(None, &option)
                 .await
                 .unwrap_err(),
-            im.chat.get_nickname("oc", &option).await.unwrap_err(),
             im.chat
-                .batch_query_user_settings(&["oc"], &option)
+                .get_nickname(&"oc".parse().unwrap(), &option)
+                .await
+                .unwrap_err(),
+            im.chat
+                .batch_query_user_settings(&["oc"].map(|id| id.parse().unwrap()), &option)
                 .await
                 .unwrap_err(),
             groups.list(&query, &option).await.unwrap_err(),
@@ -662,7 +703,7 @@ async fn user_only_methods_reject_invalid_credentials_and_download_mode_locally(
                 .await
                 .unwrap_err(),
             groups
-                .batch_query_item("ofg", &["oc"], &option)
+                .batch_query_item("ofg", &["oc"].map(|id| id.parse().unwrap()), &option)
                 .await
                 .unwrap_err(),
         ]) {
@@ -684,22 +725,21 @@ async fn invalid_paths_batches_and_patches_do_not_send_requests() {
     let im = client.im();
     let groups = im.feed_groups();
     let option = user();
-    let source = MessageFolderSource::Message("om");
-    let oversized = [ChatUserSettingUpdate::new("oc").is_muted(true); 11];
+    let id = "om".parse().unwrap();
+    let source = MessageFolderSource::Message(&id);
+    let chat_id = "oc".parse().unwrap();
+    let oversized = [ChatUserSettingUpdate::new(&chat_id).is_muted(true); 11];
     let invalid_page = FeedGroupListQuery::new().page(PageQuery::new().page_size(51));
     for err in [
-        im.chat_members.bots("..", &option).await.unwrap_err(),
+        "..".parse::<ChatId>().unwrap_err(),
         im.chat_members
-            .bots("oc", &RequestOption::default())
+            .bots(&"oc".parse().unwrap(), &RequestOption::default())
             .await
             .unwrap_err(),
-        im.file
-            .folder(" ", source, None, &option)
-            .await
-            .unwrap_err(),
+        " ".parse::<FileKey>().unwrap_err(),
         im.file
             .folder(
-                "dir",
+                &"dir".parse().unwrap(),
                 source,
                 None,
                 &RequestOption {
@@ -710,20 +750,25 @@ async fn invalid_paths_batches_and_patches_do_not_send_requests() {
             .await
             .unwrap_err(),
         im.file
-            .folder("dir", MessageFolderSource::MessageLink(""), None, &option)
+            .folder(
+                &"dir".parse().unwrap(),
+                MessageFolderSource::MessageLink(""),
+                None,
+                &option,
+            )
             .await
             .unwrap_err(),
-        im.chat.get_nickname(".", &option).await.unwrap_err(),
+        ".".parse::<ChatId>().unwrap_err(),
         im.chat
-            .update_nickname("oc", "", &option)
+            .update_nickname(&"oc".parse().unwrap(), "", &option)
             .await
             .unwrap_err(),
         im.chat
-            .update_nickname("oc", &"张".repeat(101), &option)
+            .update_nickname(&"oc".parse().unwrap(), &"张".repeat(101), &option)
             .await
             .unwrap_err(),
         im.chat
-            .batch_query_user_settings(&["oc"; 11], &option)
+            .batch_query_user_settings(&["oc"; 11].map(|id| id.parse().unwrap()), &option)
             .await
             .unwrap_err(),
         im.chat
@@ -796,7 +841,10 @@ async fn flags_keep_cancellations_and_messages_without_extra_requests() {
     assert_eq!(items[0].item_type.as_deref(), Some("11"));
     assert_eq!(items[1].flag_type.as_deref(), Some("42"));
     let messages = last.messages.unwrap();
-    assert_eq!(messages[0].message_id.as_deref(), Some("om_a"));
+    assert_eq!(
+        messages[0].message_id.valid().map(|id| id.as_str()),
+        Some("om_a")
+    );
     assert_eq!(
         messages[0].content.as_ref().unwrap().as_str(),
         Some("hello")
@@ -826,9 +874,13 @@ async fn flag_writes_target_exactly_one_layer_using_string_codes() {
     let client = client_for(addr);
     let flags = client.im().flags();
     for (index, (target, item_type, flag_type)) in [
-        (FlagTarget::Message("om_a"), "0", "2"),
-        (FlagTarget::TopicThread("om_a"), "4", "1"),
-        (FlagTarget::MessageThread("om_a"), "11", "1"),
+        (FlagTarget::Message(&"om_a".parse().unwrap()), "0", "2"),
+        (FlagTarget::TopicThread(&"om_a".parse().unwrap()), "4", "1"),
+        (
+            FlagTarget::MessageThread(&"om_a".parse().unwrap()),
+            "11",
+            "1",
+        ),
     ]
     .into_iter()
     .enumerate()
@@ -920,7 +972,7 @@ async fn shortcut_writes_preserve_order_explicit_tail_and_item_failures() {
     .await;
     let client = client_for(addr);
     let shortcuts = client.im_v2().feed_shortcuts();
-    let ids = ["oc_b", "oc_a", "oc_b"];
+    let ids = ["oc_b", "oc_a", "oc_b"].map(|id| id.parse().unwrap());
     let added = shortcuts
         .create(&ids, FeedShortcutPosition::Tail, &user())
         .await
@@ -933,7 +985,11 @@ async fn shortcut_writes_preserve_order_explicit_tail_and_item_failures() {
         Some("oc_a")
     );
     let head = shortcuts
-        .create(&["oc_a"], FeedShortcutPosition::Head, &user())
+        .create(
+            &["oc_a"].map(|id| id.parse().unwrap()),
+            FeedShortcutPosition::Head,
+            &user(),
+        )
         .await
         .unwrap();
     assert!(head.data.is_none());
@@ -975,7 +1031,8 @@ async fn personal_feed_validation_rejects_bad_ids_limits_and_default_authorizati
     let option = user();
     let ids = [
         "oc_0", "oc_1", "oc_2", "oc_3", "oc_4", "oc_5", "oc_6", "oc_7", "oc_8", "oc_9", "oc_10",
-    ];
+    ]
+    .map(|id| id.parse().unwrap());
     for error in [
         flags
             .list(PageQuery::new().page_size(0), &option)
@@ -986,16 +1043,23 @@ async fn personal_feed_validation_rejects_bad_ids_limits_and_default_authorizati
             .await
             .unwrap_err(),
         flags
-            .create(FlagTarget::TopicThread("omt_private"), &option)
+            .create(
+                FlagTarget::TopicThread(&"omt_private".parse().unwrap()),
+                &option,
+            )
             .await
             .unwrap_err(),
         flags
-            .cancel(FlagTarget::Message("om_"), &option)
+            .cancel(FlagTarget::Message(&"om_".parse().unwrap()), &option)
             .await
             .unwrap_err(),
         shortcuts.remove(&[], &option).await.unwrap_err(),
         shortcuts
-            .create(&["oc_a", "private-id"], FeedShortcutPosition::Head, &option)
+            .create(
+                &["oc_a", "private-id"].map(|id| id.parse().unwrap()),
+                FeedShortcutPosition::Head,
+                &option,
+            )
             .await
             .unwrap_err(),
         shortcuts.remove(&ids, &option).await.unwrap_err(),
@@ -1022,7 +1086,7 @@ async fn personal_feed_validation_rejects_bad_ids_limits_and_default_authorizati
         overridden
             .im_v2()
             .feed_shortcuts()
-            .remove(&["oc_a"], &option)
+            .remove(&["oc_a"].map(|id| id.parse().unwrap()), &option)
             .await,
         Err(LarkError::IllegalParam(_))
     ));
@@ -1074,8 +1138,9 @@ async fn personal_feed_diagnostics_hide_message_content_and_shortcut_ids() {
         .list(Some("private-cursor"), &option)
         .await
         .unwrap();
-    let target = FlagTarget::Message("om_private-id");
-    let ids = ["oc_private-id"];
+    let message = "om_private-id".parse().unwrap();
+    let target = FlagTarget::Message(&message);
+    let ids = ["oc_private-id"].map(|id| id.parse().unwrap());
     for error in [
         flags.create(target, &option).await.unwrap_err(),
         flags.cancel(target, &option).await.unwrap_err(),

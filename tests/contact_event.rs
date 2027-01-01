@@ -67,7 +67,9 @@ fn contact_department_events_have_typed_objects() {
     assert_eq!(object.open_department_id.as_deref(), Some("od_1"));
     assert_eq!(object.order, Some(42));
     assert_eq!(
-        object.department_hrbps.as_ref().unwrap()[0].open_id(),
+        object.department_hrbps.as_ref().unwrap()[0]
+            .open_id()
+            .map(|id| id.as_str()),
         Some("ou_hr")
     );
     assert_eq!(

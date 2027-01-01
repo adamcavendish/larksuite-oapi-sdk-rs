@@ -863,6 +863,10 @@ and `ws`.
 ## IM message receive events
 
 The typed `im.message.receive_v1` handler receives a `P2MessageReceiveV1`.
+Use `event.message.identifiers()?` to check the selected message, then pass
+`ids.message_id()` directly to the IM or channel reply API. See the
+[identifier guide](identifiers.md) for handling partial sender identities
+and malformed message relationships.
 Read `sender.is_agent` and each `message.mentions[i].is_agent` to identify
 agent employees. `None` means the platform omitted the flag. Only
 `Some(false)` is an explicit negative.
@@ -873,6 +877,14 @@ thread, `related_message_id` for the counterpart and `type_` for the numeric
 platform type. The SDK preserves unknown type values.
 
 ## Inbound message delivery
+
+`NormalizedMessage::from_event(event)?` checks message relationships and
+retains raw content alongside typed `Attachment` values. A malformed ID
+stops automatic delivery before the bot identity lookup. Manual
+`accept_message` reports `RejectReason::InvalidIdentifier`. Group
+allowlists contain `ChatId` values. DM and sender allowlists contain
+`PersonId` values. An open ID never matches a tenant user ID with the
+same text.
 
 With duplicate rejection enabled, automatic channel dispatch remembers a
 nonempty message ID only after every message handler and observer succeeds.
@@ -906,7 +918,7 @@ let client = LarkClient::builder("APP_ID", "APP_SECRET").build()?;
 let messaging = client.channel_messaging();
 messaging
     .reply_in_thread(
-        "om_parent_message",
+        &"om_parent_message".parse()?,
         &SendInput {
             markdown: Some("A reply that stays in the topic".into()),
             uuid: Some("order-42-status".into()),
@@ -943,11 +955,11 @@ let card = CardDocument::new(
 )?;
 
 messaging
-    .edit_text("om_text_message", "Updated status", &RequestOption::default())
+    .edit_text(&"om_text_message".parse()?, "Updated status", &RequestOption::default())
     .await?;
 messaging
     .edit_card(
-        "om_card_message",
+        &"om_card_message".parse()?,
         &card,
         &RequestOption::default(),
     )

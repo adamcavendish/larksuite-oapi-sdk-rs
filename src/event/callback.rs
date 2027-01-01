@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::card::RawCard;
 use crate::card::template::{TemplateData, TemplateMessage};
+use crate::id::{ChatId, MessageId, OpenId, ReceivedId, UnionId, UserId};
 
 // ── Typed callback types ──
 
@@ -14,10 +15,13 @@ use crate::card::template::{TemplateData, TemplateMessage};
 pub struct CallbackOperator {
     #[serde(default)]
     pub tenant_key: Option<String>,
-    #[serde(default)]
-    pub user_id: Option<String>,
-    #[serde(default)]
-    pub open_id: String,
+    #[serde(default, skip_serializing_if = "ReceivedId::is_missing")]
+    pub user_id: ReceivedId<UserId>,
+    #[serde(default, skip_serializing_if = "ReceivedId::is_missing")]
+    pub open_id: ReceivedId<OpenId>,
+    /// Developer-scoped identifier, when the callback provides it.
+    #[serde(default, skip_serializing_if = "ReceivedId::is_missing")]
+    pub union_id: ReceivedId<UnionId>,
 }
 
 /// Context for card action trigger and URL preview callbacks.
@@ -28,14 +32,14 @@ pub struct CallbackContext {
     pub url: String,
     #[serde(default)]
     pub preview_token: String,
-    #[serde(default)]
-    pub open_message_id: String,
-    #[serde(default)]
-    pub open_chat_id: String,
+    #[serde(default, skip_serializing_if = "ReceivedId::is_missing")]
+    pub open_message_id: ReceivedId<MessageId>,
+    #[serde(default, skip_serializing_if = "ReceivedId::is_missing")]
+    pub open_chat_id: ReceivedId<ChatId>,
 }
 
 /// Action detail for card action trigger callbacks.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 #[non_exhaustive]
 pub struct CallbackAction {
     /// Historical object-shaped callback payload retained for source
@@ -53,6 +57,8 @@ pub struct CallbackAction {
     pub options: Vec<String>,
     pub checked: bool,
 }
+
+redacted_debug!(CallbackAction);
 
 impl<'de> Deserialize<'de> for CallbackAction {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
@@ -134,7 +140,7 @@ impl Serialize for CallbackAction {
 }
 
 /// Request payload for `card.action.trigger` callbacks.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct CardActionTriggerRequest {
     #[serde(default)]
@@ -150,6 +156,8 @@ pub struct CardActionTriggerRequest {
     #[serde(default)]
     pub context: Option<CallbackContext>,
 }
+
+redacted_debug!(CardActionTriggerRequest);
 
 /// Toast notification in a card action trigger response.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -270,7 +278,7 @@ pub struct InlinePreview {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub i18n_title: Option<HashMap<String, String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub image_key: Option<String>,
+    pub image_key: Option<crate::id::ImageKey>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<PreviewUrl>,
 }

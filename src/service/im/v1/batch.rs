@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use super::{ChatResource, GetChatRespData, GetMessageResp, GetMessageRespData, MessageResource};
 use crate::constants::AccessTokenType;
 use crate::error::LarkError;
+use crate::id::{ChatId, MessageId};
 use crate::req::RequestOption;
 use crate::service::common::{RestRequest, validate_user_or_tenant_json};
 
@@ -12,22 +13,19 @@ pub(super) fn valid_id(id: &str, prefix: &str) -> bool {
     id.starts_with(prefix) && id.len() > prefix.len() && !id.contains(char::is_whitespace)
 }
 
-fn batch_ids(
-    ids: impl IntoIterator<Item = impl Into<String>>,
+fn batch_ids<T>(
+    ids: impl IntoIterator<Item = T>,
     prefix: &str,
-) -> Result<Vec<String>, LarkError> {
-    let ids: Vec<String> = ids
-        .into_iter()
-        .take(MAX_BATCH_IDS + 1)
-        .map(Into::into)
-        .collect();
+    as_str: fn(&T) -> &str,
+) -> Result<Vec<T>, LarkError> {
+    let ids: Vec<T> = ids.into_iter().take(MAX_BATCH_IDS + 1).collect();
     if !(1..=MAX_BATCH_IDS).contains(&ids.len()) {
         return Err(LarkError::out_of_range(
             "ids",
             format!("expected between 1 and {MAX_BATCH_IDS} IDs"),
         ));
     }
-    if ids.iter().any(|id| !valid_id(id, prefix)) {
+    if ids.iter().any(|id| !valid_id(as_str(id), prefix)) {
         return Err(LarkError::invalid("ids", format!("expected a {prefix} ID")));
     }
     Ok(ids)
@@ -37,18 +35,16 @@ fn batch_ids(
 #[derive(Debug, Clone)]
 #[must_use]
 pub struct MgetMessageQuery {
-    message_ids: Vec<String>,
+    message_ids: Vec<MessageId>,
     with_sender_name: Option<bool>,
     raw_card_content: bool,
 }
 
 impl MgetMessageQuery {
     /// Accepts 1–50 `om_` IDs. Repeated IDs count toward the limit.
-    pub fn new(
-        message_ids: impl IntoIterator<Item = impl Into<String>>,
-    ) -> Result<Self, LarkError> {
+    pub fn new(message_ids: impl IntoIterator<Item = MessageId>) -> Result<Self, LarkError> {
         Ok(Self {
-            message_ids: batch_ids(message_ids, "om_")?,
+            message_ids: batch_ids(message_ids, "om_", MessageId::as_str)?,
             with_sender_name: None,
             raw_card_content: false,
         })
@@ -71,14 +67,14 @@ impl MgetMessageQuery {
 #[derive(Debug, Clone, Serialize)]
 #[must_use]
 pub struct BatchQueryChatReqBody {
-    chat_ids: Vec<String>,
+    chat_ids: Vec<ChatId>,
 }
 
 impl BatchQueryChatReqBody {
     /// Accepts 1–50 `oc_` IDs. Repeated IDs count toward the limit.
-    pub fn new(chat_ids: impl IntoIterator<Item = impl Into<String>>) -> Result<Self, LarkError> {
+    pub fn new(chat_ids: impl IntoIterator<Item = ChatId>) -> Result<Self, LarkError> {
         Ok(Self {
-            chat_ids: batch_ids(chat_ids, "oc_")?,
+            chat_ids: batch_ids(chat_ids, "oc_", ChatId::as_str)?,
         })
     }
 }
@@ -91,7 +87,7 @@ pub struct BatchQueryChatRespData {
     pub items: Option<Vec<GetChatRespData>>,
 }
 
-impl_resp!(BatchQueryChatResp, BatchQueryChatRespData);
+impl_resp!(BatchQueryChatResp, BatchQueryChatRespData, redacted);
 
 impl MessageResource<'_> {
     /// Fetch up to 50 messages with a user or tenant token.
@@ -111,7 +107,10 @@ impl MessageResource<'_> {
             vec![AccessTokenType::User, AccessTokenType::Tenant],
             option,
         )
-        .query_values("message_ids", Some(&query.message_ids))
+        .query_values(
+            "message_ids",
+            Some(query.message_ids.iter().map(MessageId::as_str)),
+        )
         .query("with_sender_name", query.with_sender_name)
         .query(
             "card_msg_content_type",

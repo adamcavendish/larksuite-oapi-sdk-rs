@@ -12,7 +12,7 @@ async fn im_list_pin_by_query_smoke() {
         .im()
         .pin
         .list_by_query(
-            &ListPinQuery::new("oc_1")
+            &ListPinQuery::new(&"oc_1".parse().unwrap())
                 .start_time("1782910000")
                 .end_time("1782913600")
                 .page_size(20)

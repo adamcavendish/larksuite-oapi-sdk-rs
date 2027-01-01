@@ -55,7 +55,7 @@ async fn test_event_dispatch_calls_handler() {
         EventDispatcher::new("", "").on_p2_im_message_receive_v1(move |e: P2MessageReceiveV1| {
             let r = Arc::clone(&received_clone);
             async move {
-                *r.lock().unwrap() = Some(e.message.message_id.clone());
+                *r.lock().unwrap() = Some(e.message.message_id.into_required()?.into_string());
                 Ok(())
             }
         });

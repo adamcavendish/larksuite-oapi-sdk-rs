@@ -4,6 +4,7 @@ use super::V2;
 use crate::config::Config;
 use crate::constants::AccessTokenType;
 use crate::error::LarkError;
+use crate::id::ChatId;
 use crate::req::RequestOption;
 use crate::service::common::{RestRequest, validate_user_json};
 
@@ -66,8 +67,12 @@ pub struct ChangeFeedShortcutsRespData {
     pub failed_shortcuts: Option<Vec<FailedFeedShortcut>>,
 }
 
-impl_resp_v2!(ListFeedShortcutsResp, ListFeedShortcutsRespData);
-impl_resp_v2!(ChangeFeedShortcutsResp, ChangeFeedShortcutsRespData);
+impl_resp_v2!(ListFeedShortcutsResp, ListFeedShortcutsRespData, redacted);
+impl_resp_v2!(
+    ChangeFeedShortcutsResp,
+    ChangeFeedShortcutsRespData,
+    redacted
+);
 
 #[derive(Serialize)]
 struct ChatShortcut<'a> {
@@ -85,12 +90,12 @@ struct ShortcutWrite<'a> {
 
 impl<'a> ShortcutWrite<'a> {
     fn new(
-        chat_ids: &[&'a str],
+        chat_ids: &'a [ChatId],
         position: Option<FeedShortcutPosition>,
     ) -> Result<Self, LarkError> {
         let mut shortcuts: Vec<ChatShortcut<'a>> = Vec::new();
         for id in chat_ids {
-            let id = id.trim();
+            let id = id.as_str();
             if !id.starts_with("oc_") || id.len() == 3 {
                 return Err(LarkError::invalid("chat_id", "expected an oc_ chat ID"));
             }
@@ -160,7 +165,7 @@ impl FeedShortcutsResource<'_> {
     /// Sent once. Inspect `failed_shortcuts` for individual failures.
     pub async fn create(
         &self,
-        chat_ids: &[&str],
+        chat_ids: &[ChatId],
         position: FeedShortcutPosition,
         option: &RequestOption,
     ) -> Result<ChangeFeedShortcutsResp, LarkError> {
@@ -177,7 +182,7 @@ impl FeedShortcutsResource<'_> {
     /// Sent once. Inspect `failed_shortcuts` for individual failures.
     pub async fn remove(
         &self,
-        chat_ids: &[&str],
+        chat_ids: &[ChatId],
         option: &RequestOption,
     ) -> Result<ChangeFeedShortcutsResp, LarkError> {
         self.change(
@@ -192,7 +197,7 @@ impl FeedShortcutsResource<'_> {
     async fn change(
         &self,
         path: &'static str,
-        chat_ids: &[&str],
+        chat_ids: &[ChatId],
         position: Option<FeedShortcutPosition>,
         option: &RequestOption,
     ) -> Result<ChangeFeedShortcutsResp, LarkError> {

@@ -1,6 +1,8 @@
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use super::prelude::*;
+use larksuite_oapi_sdk_rs::id::{FileKey, ImageKey, MessageId};
 use larksuite_oapi_sdk_rs::service::common::{DownloadBody, DownloadStreamResp};
 use larksuite_oapi_sdk_rs::service::im::{
     CompleteDownloadOptions, CompleteMessageResourceStream,
@@ -11,7 +13,9 @@ use larksuite_oapi_sdk_rs::{LarkClient, LarkError};
 // ── IM ──
 
 fn message_resource_download_query() -> GetMessageResourceDownloadQuery<'static> {
-    GetMessageResourceDownloadQuery::new("msg-1", "file-key-1", "image")
+    static MESSAGE: LazyLock<MessageId> = LazyLock::new(|| "msg-1".parse().unwrap());
+    static IMAGE: LazyLock<ImageKey> = LazyLock::new(|| "file-key-1".parse().unwrap());
+    GetMessageResourceDownloadQuery::image(&MESSAGE, &IMAGE)
 }
 
 async fn open_message_resource_stream(
@@ -61,7 +65,11 @@ async fn im_message_resource_download_smoke() {
     let resp = client
         .im()
         .message_resource
-        .get("msg-1", "file-key-1", "image", &download_user())
+        .get(
+            message_resource_download_query().message_id,
+            message_resource_download_query().key,
+            &download_user(),
+        )
         .await
         .unwrap();
 
@@ -84,7 +92,12 @@ async fn im_download_status_errors_leave_buffered_and_streamed_bodies_readable()
             http_response_with_headers(status, &format!("Content-Type: {content_type}\r\n"), body);
         let (addr, _server, _) = mock_server_with_requests(vec![reply.clone(), reply]).await;
         let client = client_for(addr);
-        let buffered = client.im().file.get("key", &download_user()).await.unwrap();
+        let buffered = client
+            .im()
+            .file
+            .get(&"key".parse().unwrap(), &download_user())
+            .await
+            .unwrap();
         assert_eq!(buffered.api_resp.status_code, status);
         assert!(buffered.api_resp.check_status().is_err());
         assert_eq!(buffered.data, body.as_bytes());
@@ -322,7 +335,7 @@ async fn im_file_download_smoke() {
     let resp = client
         .im()
         .file
-        .get("file-key-1", &download_user())
+        .get(&"file-key-1".parse().unwrap(), &download_user())
         .await
         .unwrap();
 
@@ -346,7 +359,7 @@ async fn im_image_download_smoke() {
     let resp = client
         .im()
         .image
-        .get("image-key-1", &download_user())
+        .get(&"image-key-1".parse().unwrap(), &download_user())
         .await
         .unwrap();
 
@@ -365,7 +378,9 @@ async fn im_download_ids_are_encoded_as_individual_raw_path_segments() {
     let option = download_user();
     let im = client.im();
     let key = "a/b %2F中?#";
-    let query = GetMessageResourceDownloadQuery::new("m/中 1%", key, "image");
+    let message = "m/中 1%".parse().unwrap();
+    let image = key.parse().unwrap();
+    let query = GetMessageResourceDownloadQuery::image(&message, &image);
     im.message_resource
         .get_by_query(&query, &option)
         .await
@@ -376,8 +391,8 @@ async fn im_download_ids_are_encoded_as_individual_raw_path_segments() {
         .await
         .unwrap();
     assert_eq!(collect_body(&mut streamed.body).await, b"data");
-    im.file.get(key, &option).await.unwrap();
-    im.image.get(key, &option).await.unwrap();
+    im.file.get(&key.parse().unwrap(), &option).await.unwrap();
+    im.image.get(&image, &option).await.unwrap();
 
     let encoded = "a%2Fb%20%252F%E4%B8%AD%3F%23";
     let resource = format!(
@@ -400,7 +415,9 @@ async fn im_download_ids_are_encoded_as_individual_raw_path_segments() {
 }
 
 fn file_query() -> GetMessageResourceDownloadQuery<'static> {
-    GetMessageResourceDownloadQuery::new("msg/1", "private-key", "file")
+    static MESSAGE: LazyLock<MessageId> = LazyLock::new(|| "msg/1".parse().unwrap());
+    static FILE: LazyLock<FileKey> = LazyLock::new(|| "private-key".parse().unwrap());
+    GetMessageResourceDownloadQuery::file(&MESSAGE, &FILE)
 }
 
 fn download_user() -> RequestOption {
@@ -537,7 +554,11 @@ async fn complete_can_resume_once_without_retrying_other_requests() {
     );
     let reply = ReplyMessageReqBody::default().uuid("one-reply");
     assert!(matches!(
-        client.im().message.reply("msg", &reply, &user).await,
+        client
+            .im()
+            .message
+            .reply(&"msg".parse().unwrap(), &reply, &user)
+            .await,
         Err(LarkError::Transport(
             larksuite_oapi_sdk_rs::TransportError::Status { status: 504, .. }
         ))
@@ -652,13 +673,18 @@ async fn complete_accepts_full_json_attachments_and_falls_back_only_on_the_probe
             tenant_access_token: Some("tenant".into()),
             ..Default::default()
         };
+        let message = "m".parse().unwrap();
+        let file = "k".parse().unwrap();
+        let image = "k".parse().unwrap();
+        let query = if kind == "file" {
+            GetMessageResourceDownloadQuery::file(&message, &file)
+        } else {
+            GetMessageResourceDownloadQuery::image(&message, &image)
+        };
         let mut stream = client
             .im()
             .message_resource
-            .get_complete_stream_by_query(
-                &GetMessageResourceDownloadQuery::new("m", "k", kind),
-                &option,
-            )
+            .get_complete_stream_by_query(&query, &option)
             .await
             .unwrap();
         assert_eq!(stream.content_type(), Some("application/json"));
@@ -856,20 +882,9 @@ async fn complete_stream_rejects_invalid_options_before_io() {
             Err(LarkError::IllegalParam(_))
         ));
     }
-    for query in [
-        GetMessageResourceDownloadQuery::new("..", "k", "file"),
-        GetMessageResourceDownloadQuery::new("m", " ", "file"),
-        GetMessageResourceDownloadQuery::new("m", "k", "audio"),
-    ] {
-        assert!(matches!(
-            client
-                .im()
-                .message_resource
-                .get_complete_stream_by_query(&query, &download_user())
-                .await,
-            Err(LarkError::IllegalParam(_))
-        ));
-    }
+    assert!("..".parse::<MessageId>().is_err());
+    assert!(" ".parse::<FileKey>().is_err());
+    assert!(".".parse::<ImageKey>().is_err());
     assert!(matches!(
         open_file(&client, &RequestOption::default()).await,
         Err(LarkError::IllegalParam(_))

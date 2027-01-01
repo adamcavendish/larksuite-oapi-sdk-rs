@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use crate::config::Config;
 use crate::constants::AccessTokenType;
 use crate::error::LarkError;
+use crate::id::{ChatId, OpenId};
 use crate::req::RequestOption;
 use crate::service::common::RestRequest;
 
@@ -257,7 +258,7 @@ pub struct UpdateChatButtonV2ReqBody {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_ids: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub chat_id: Option<String>,
+    pub chat_id: Option<ChatId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub buttons: Option<OpenAppFeedCardButtons>,
 }
@@ -322,7 +323,7 @@ pub struct BatchUpdateUrlPreviewV2ReqBody {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview_tokens: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub open_ids: Option<Vec<String>>,
+    pub open_ids: Option<Vec<OpenId>>,
 }
 
 // ── Response types ─────────────────────────────────────────────────────────────

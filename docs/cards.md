@@ -17,7 +17,7 @@ encode that document for their own wire format.
 use larksuite_oapi_sdk_rs::card::{cardkit, v2};
 use larksuite_oapi_sdk_rs::event::CallbackCard;
 use larksuite_oapi_sdk_rs::service::im::v1::{
-    CreateMessageReqBody, PatchMessageReqBody, ReplyMessageReqBody,
+    CreateMessageReqBody, PatchMessageReqBody, Recipient, ReplyMessageReqBody,
 };
 
 let body = v2::Body::new().element(v2::Element::Markdown(
@@ -27,7 +27,7 @@ let document = v2::CardDocument::new(
     v2::Card::new().config(v2::Config::new().update_multi()).body(body),
 )?;
 
-let send = CreateMessageReqBody::interactive_card("oc_chat", &document)?;
+let send = CreateMessageReqBody::interactive_card(Recipient::Chat("oc_chat".parse()?), &document)?;
 let reply = ReplyMessageReqBody::interactive_card(&document)?;
 let patch = PatchMessageReqBody::interactive_card(&document)?;
 let callback = CallbackCard::raw(&document);
@@ -148,7 +148,7 @@ bodies remain available when a platform feature requires its own wire format.
 ```rust
 use larksuite_oapi_sdk_rs::card::template::TemplateMessage;
 use larksuite_oapi_sdk_rs::event::CallbackCard;
-use larksuite_oapi_sdk_rs::service::im::v1::CreateMessageReqBody;
+use larksuite_oapi_sdk_rs::service::im::v1::{CreateMessageReqBody, Recipient};
 use serde::Serialize;
 
 #[derive(Serialize)]
@@ -158,19 +158,19 @@ struct Values<'a> {
 }
 
 let template = TemplateMessage::with_variables(
-    "template-id", Values { title: "Open items", count: 0 },
+    "template-id".parse()?, Values { title: "Open items", count: 0 },
 )?.template_version_name("1.0.0")?;
-let send = CreateMessageReqBody::interactive_card("oc_chat", &template)?;
+let send = CreateMessageReqBody::interactive_card(Recipient::Chat("oc_chat".parse()?), &template)?;
 let replacement = CallbackCard::template(template);
 assert_eq!(serde_json::to_value(replacement)?["data"]["template_variable"]["count"], 0);
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-Omitting the version selects the latest published version. Template IDs,
+Parse the template identifier as a [TemplateId](identifiers.md). Omitting the version selects the latest published version. Template IDs,
 versions and binding names must be nonblank. The SDK serializes the variables
 once and requires a JSON object. Serialization or validation errors propagate
 before a request or callback response exists. Dynamic callers can start with
-`TemplateMessage::new(id)?` and use `template_variables(object)?` or
+`TemplateMessage::new(id)` and use `template_variables(object)?` or
 `template_variable(name, value)?`.
 
 For CardKit, `client.cardkit_cards().create_from_template(&template, &option)`
@@ -193,7 +193,7 @@ use larksuite_oapi_sdk_rs::card::v1::{
     Action, ActionComponent, ActionLayout, Button, Card, CardDocument, Config,
     Element, Header, Markdown, Text, WidthMode,
 };
-use larksuite_oapi_sdk_rs::service::im::v1::CreateMessageReqBody;
+use larksuite_oapi_sdk_rs::service::im::v1::{CreateMessageReqBody, Recipient};
 
 let button = Button::new(Text::plain("Approve"))
     .value_typed(&BTreeMap::from([("action", "approve")]))?;
@@ -207,7 +207,7 @@ let document = CardDocument::new(
         .element(Element::Markdown(Markdown::new("Ready for review")))
         .element(Element::Action(row)),
 )?;
-let send = CreateMessageReqBody::interactive_card("oc_chat", &document)?;
+let send = CreateMessageReqBody::interactive_card(Recipient::Chat("oc_chat".parse()?), &document)?;
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
@@ -259,7 +259,7 @@ A published template has its own creation operation.
 ```compile_fail
 use larksuite_oapi_sdk_rs::card::{cardkit, template::TemplateMessage};
 
-let template = TemplateMessage::new("template-id").unwrap();
+let template = TemplateMessage::new("template-id".parse().unwrap());
 let _ = cardkit::CardDocument::from(&template);
 ```
 
@@ -267,10 +267,10 @@ An existing entity goes through IM creation or reply, then CardKit updates.
 
 ```rust
 use larksuite_oapi_sdk_rs::card::cardkit::CardEntityMessage;
-use larksuite_oapi_sdk_rs::service::im::v1::CreateMessageReqBody;
+use larksuite_oapi_sdk_rs::service::im::v1::{CreateMessageReqBody, Recipient};
 
-let entity = CardEntityMessage::new("card-id")?;
-let send = CreateMessageReqBody::interactive_card("oc_chat", &entity)?;
+let entity = CardEntityMessage::new("card-id".parse()?);
+let send = CreateMessageReqBody::interactive_card(Recipient::Chat("oc_chat".parse()?), &entity)?;
 # Ok::<(), larksuite_oapi_sdk_rs::LarkError>(())
 ```
 
@@ -278,7 +278,7 @@ let send = CreateMessageReqBody::interactive_card("oc_chat", &entity)?;
 use larksuite_oapi_sdk_rs::card::cardkit::CardEntityMessage;
 use larksuite_oapi_sdk_rs::service::im::v1::PatchMessageReqBody;
 
-let entity = CardEntityMessage::new("card-id").unwrap();
+let entity = CardEntityMessage::new("card-id".parse().unwrap());
 let _ = PatchMessageReqBody::interactive_card(&entity);
 ```
 
@@ -286,7 +286,7 @@ let _ = PatchMessageReqBody::interactive_card(&entity);
 use larksuite_oapi_sdk_rs::card::cardkit::CardEntityMessage;
 use larksuite_oapi_sdk_rs::event::CallbackCard;
 
-let entity = CardEntityMessage::new("card-id").unwrap();
+let entity = CardEntityMessage::new("card-id".parse().unwrap());
 let _ = CallbackCard::raw(&entity);
 ```
 

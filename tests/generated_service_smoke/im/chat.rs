@@ -1,4 +1,5 @@
 use super::prelude::*;
+use larksuite_oapi_sdk_rs::service::im::UserIdType;
 
 // ── IM ──
 
@@ -11,7 +12,11 @@ async fn im_get_chat_smoke() {
     let resp = client
         .im()
         .chat
-        .get("oc_1", Some("open_id"), &RequestOption::default())
+        .get(
+            &"oc_1".parse().unwrap(),
+            Some(UserIdType::OpenId),
+            &RequestOption::default(),
+        )
         .await
         .unwrap();
 
@@ -55,7 +60,7 @@ async fn im_get_chat_by_query_smoke() {
         .im()
         .chat
         .get_by_query(
-            &GetImChatQuery::new("oc_1").user_id_type("open_id"),
+            &GetImChatQuery::new(&"oc_1".parse().unwrap()).user_id_type(UserIdType::OpenId),
             &RequestOption::default(),
         )
         .await
@@ -79,7 +84,7 @@ async fn im_list_chat_by_query_smoke() {
         .chat
         .list_by_query(
             &ListImChatQuery::new()
-                .user_id_type("open_id")
+                .user_id_type(UserIdType::OpenId)
                 .sort_type("ByCreateTimeAsc")
                 .page_size(20)
                 .page_token("next-page"),
@@ -108,7 +113,7 @@ async fn im_search_chat_by_query_smoke() {
         .chat
         .search_by_query(
             &SearchImChatQuery::new()
-                .user_id_type("open_id")
+                .user_id_type(UserIdType::OpenId)
                 .query("team")
                 .page_size(20)
                 .page_token("next-page"),
@@ -136,7 +141,7 @@ async fn im_get_chat_members_by_query_smoke() {
         .im()
         .chat_members
         .get_by_query(
-            &GetChatMembersQuery::new("oc_1")
+            &GetChatMembersQuery::new(&"oc_1".parse().unwrap())
                 .member_id_type("open_id")
                 .page_size(20)
                 .page_token("next-page"),
@@ -163,7 +168,7 @@ async fn im_is_in_chat_by_query_smoke() {
         .im()
         .chat_members
         .is_in_chat_by_query(
-            &IsInChatMembersQuery::new("oc_1"),
+            &IsInChatMembersQuery::new(&"oc_1".parse().unwrap()),
             &RequestOption::default(),
         )
         .await

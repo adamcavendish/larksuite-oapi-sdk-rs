@@ -19,9 +19,18 @@ fn drive_file_read_edit_and_lifecycle_events_are_typed() {
     }))
     .unwrap();
     assert_eq!(read.file_token.as_deref(), Some("doc_1"));
-    assert_eq!(read.operator_id_list[0].open_id(), Some("ou_reader"));
-    assert_eq!(read.operator_id_list[1].user_id(), Some("user_reader"));
-    assert_eq!(read.subscriber_id_list[0].union_id(), Some("on_subscriber"));
+    assert_eq!(
+        read.operator_id_list[0].open_id().map(|id| id.as_str()),
+        Some("ou_reader")
+    );
+    assert_eq!(
+        read.operator_id_list[1].user_id().map(|id| id.as_str()),
+        Some("user_reader")
+    );
+    assert_eq!(
+        read.subscriber_id_list[0].union_id().map(|id| id.as_str()),
+        Some("on_subscriber")
+    );
 
     let edited: P2DriveFileEditedV1 = serde_json::from_value(serde_json::json!({
         "file_type": "sheet",
@@ -31,7 +40,10 @@ fn drive_file_read_edit_and_lifecycle_events_are_typed() {
         "sheet_id": "sh_1"
     }))
     .unwrap();
-    assert_eq!(edited.operator_id_list[0].open_id(), Some("ou_editor"));
+    assert_eq!(
+        edited.operator_id_list[0].open_id().map(|id| id.as_str()),
+        Some("ou_editor")
+    );
     assert_eq!(edited.sheet_id.as_deref(), Some("sh_1"));
 
     let deleted: P2DriveFileDeletedV1 = serde_json::from_value(serde_json::json!({
@@ -41,11 +53,18 @@ fn drive_file_read_edit_and_lifecycle_events_are_typed() {
     }))
     .unwrap();
     assert_eq!(
-        deleted.operator_id.as_ref().unwrap().open_id(),
+        deleted
+            .operator_id
+            .as_ref()
+            .unwrap()
+            .open_id()
+            .map(|id| id.as_str()),
         Some("ou_deleter")
     );
     assert_eq!(
-        deleted.subscriber_id_list[0].user_id(),
+        deleted.subscriber_id_list[0]
+            .user_id()
+            .map(|id| id.as_str()),
         Some("user_subscriber")
     );
 
@@ -55,7 +74,12 @@ fn drive_file_read_edit_and_lifecycle_events_are_typed() {
     }))
     .unwrap();
     assert_eq!(
-        title.operator_id.as_ref().unwrap().union_id(),
+        title
+            .operator_id
+            .as_ref()
+            .unwrap()
+            .union_id()
+            .map(|id| id.as_str()),
         Some("on_title")
     );
 
@@ -65,7 +89,12 @@ fn drive_file_read_edit_and_lifecycle_events_are_typed() {
     }))
     .unwrap();
     assert_eq!(
-        trashed.operator_id.as_ref().unwrap().open_id(),
+        trashed
+            .operator_id
+            .as_ref()
+            .unwrap()
+            .open_id()
+            .map(|id| id.as_str()),
         Some("ou_trash")
     );
 }
@@ -83,10 +112,18 @@ fn drive_permission_member_events_are_typed() {
     }))
     .unwrap();
     assert_eq!(
-        added.operator_id.as_ref().unwrap().open_id(),
+        added
+            .operator_id
+            .as_ref()
+            .unwrap()
+            .open_id()
+            .map(|id| id.as_str()),
         Some("ou_operator")
     );
-    assert_eq!(added.user_list[0].open_id(), Some("ou_added"));
+    assert_eq!(
+        added.user_list[0].open_id().map(|id| id.as_str()),
+        Some("ou_added")
+    );
     assert_eq!(added.chat_list, vec!["oc_1"]);
     assert_eq!(added.open_department_id_list, vec!["od_1"]);
 
@@ -103,11 +140,18 @@ fn drive_permission_member_events_are_typed() {
     }))
     .unwrap();
     assert_eq!(
-        applied.approver_id.as_ref().unwrap().user_id(),
+        applied
+            .approver_id
+            .as_ref()
+            .unwrap()
+            .user_id()
+            .map(|id| id.as_str()),
         Some("approver_1")
     );
     assert_eq!(
-        applied.application_user_list[0].union_id(),
+        applied.application_user_list[0]
+            .union_id()
+            .map(|id| id.as_str()),
         Some("on_target")
     );
     assert_eq!(applied.permission.as_deref(), Some("read"));
@@ -121,9 +165,14 @@ fn drive_permission_member_events_are_typed() {
         "subscriber_id_list": [{ "open_id": "ou_subscriber" }]
     }))
     .unwrap();
-    assert_eq!(removed.user_list[0].user_id(), Some("user_removed"));
     assert_eq!(
-        removed.subscriber_id_list[0].open_id(),
+        removed.user_list[0].user_id().map(|id| id.as_str()),
+        Some("user_removed")
+    );
+    assert_eq!(
+        removed.subscriber_id_list[0]
+            .open_id()
+            .map(|id| id.as_str()),
         Some("ou_subscriber")
     );
 }
@@ -208,7 +257,12 @@ fn drive_bitable_events_have_typed_actions() {
     }))
     .unwrap();
     assert_eq!(
-        record.operator_id.as_ref().unwrap().union_id(),
+        record
+            .operator_id
+            .as_ref()
+            .unwrap()
+            .union_id()
+            .map(|id| id.as_str()),
         Some("on_operator")
     );
     assert_eq!(record.action_list[0].record_id.as_deref(), Some("rec_1"));
@@ -221,7 +275,8 @@ fn drive_bitable_events_have_typed_actions() {
             .user_id
             .as_ref()
             .unwrap()
-            .open_id(),
+            .open_id()
+            .map(|id| id.as_str()),
         Some("ou_user")
     );
 }
@@ -237,7 +292,10 @@ fn drive_created_in_folder_and_notice_comment_events_are_typed() {
     }))
     .unwrap();
     assert_eq!(created.folder_token.as_deref(), Some("fld_1"));
-    assert_eq!(created.subscriber_ids[0].union_id(), Some("on_subscriber"));
+    assert_eq!(
+        created.subscriber_ids[0].union_id().map(|id| id.as_str()),
+        Some("on_subscriber")
+    );
 
     let notice: P2DriveNoticeCommentAddV1 = serde_json::from_value(serde_json::json!({
         "notice_meta": {
@@ -260,7 +318,8 @@ fn drive_created_in_folder_and_notice_comment_events_are_typed() {
             .from_user_id
             .as_ref()
             .unwrap()
-            .open_id(),
+            .open_id()
+            .map(|id| id.as_str()),
         Some("ou_from")
     );
     assert_eq!(
@@ -271,7 +330,8 @@ fn drive_created_in_folder_and_notice_comment_events_are_typed() {
             .to_user_id
             .as_ref()
             .unwrap()
-            .user_id(),
+            .user_id()
+            .map(|id| id.as_str()),
         Some("user_to")
     );
     assert_eq!(notice.is_mentioned, Some(true));

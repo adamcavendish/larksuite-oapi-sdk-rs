@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::constants::AccessTokenType;
-use crate::events::common::UserId;
+use crate::id::{AppId, OpenId, UnionId, UserId, UserIdentity};
 use crate::req::ApiReq;
 use crate::{LarkClient, LarkError, RequestOption};
 
@@ -38,10 +38,10 @@ impl BotIdentityCacheConfig {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BotIdentity {
-    pub app_id: Option<String>,
-    pub open_id: Option<String>,
-    pub user_id: Option<String>,
-    pub union_id: Option<String>,
+    pub app_id: Option<AppId>,
+    pub open_id: Option<OpenId>,
+    pub user_id: Option<UserId>,
+    pub union_id: Option<UnionId>,
     pub name: Option<String>,
     pub activate_status: Option<i64>,
 }
@@ -82,22 +82,22 @@ impl BotIdentityCache {
         (last_failure_at.elapsed() < self.config.min_refresh_interval).then(|| identity.clone())
     }
 
-    pub(super) fn matches_user(&self, user: Option<&UserId>) -> bool {
+    pub(super) fn matches_user(&self, user: Option<&UserIdentity>) -> bool {
         let Some(user) = user else {
             return false;
         };
         self.identity.as_ref().is_some_and(|identity| {
             identity
                 .open_id
-                .as_deref()
+                .as_ref()
                 .is_some_and(|id| user.open_id() == Some(id))
                 || identity
                     .user_id
-                    .as_deref()
+                    .as_ref()
                     .is_some_and(|id| user.user_id() == Some(id))
                 || identity
                     .union_id
-                    .as_deref()
+                    .as_ref()
                     .is_some_and(|id| user.union_id() == Some(id))
         })
     }
@@ -114,13 +114,13 @@ struct BotInfoResp {
 #[derive(Debug, Deserialize)]
 struct BotInfo {
     #[serde(default)]
-    app_id: Option<String>,
+    app_id: Option<AppId>,
     #[serde(default)]
-    open_id: Option<String>,
+    open_id: Option<OpenId>,
     #[serde(default)]
-    user_id: Option<String>,
+    user_id: Option<UserId>,
     #[serde(default)]
-    union_id: Option<String>,
+    union_id: Option<UnionId>,
     #[serde(default)]
     app_name: Option<String>,
     #[serde(default)]

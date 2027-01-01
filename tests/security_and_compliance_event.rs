@@ -45,7 +45,12 @@ fn security_device_apply_event_is_typed() {
     assert_eq!(event.device_apply_record_id.as_deref(), Some("apply_1"));
     assert_eq!(record.device_record_id.as_deref(), Some("device_1"));
     assert_eq!(
-        record.current_user_id.as_ref().unwrap().open_id(),
+        record
+            .current_user_id
+            .as_ref()
+            .unwrap()
+            .open_id()
+            .map(|id| id.as_str()),
         Some("ou_user")
     );
     assert_eq!(record.device_name.as_deref(), Some("MacBook Pro"));
@@ -54,7 +59,12 @@ fn security_device_apply_event_is_typed() {
     assert_eq!(event.apply_time.as_deref(), Some("1710000000"));
     assert_eq!(event.apply_status, Some(1));
     assert_eq!(
-        event.operator.as_ref().unwrap().union_id(),
+        event
+            .operator
+            .as_ref()
+            .unwrap()
+            .union_id()
+            .map(|id| id.as_str()),
         Some("on_operator")
     );
     assert_eq!(event.apply_device_ownership, Some(2));
@@ -89,12 +99,22 @@ fn security_device_change_event_is_typed() {
     assert_eq!(event.version.as_deref(), Some("v2"));
     assert_eq!(event.change_type, Some(2));
     assert_eq!(
-        before.current_user_id.as_ref().unwrap().user_id(),
+        before
+            .current_user_id
+            .as_ref()
+            .unwrap()
+            .user_id()
+            .map(|id| id.as_str()),
         Some("user_1")
     );
     assert_eq!(before.device_status, Some(1));
     assert_eq!(
-        after.current_user_id.as_ref().unwrap().union_id(),
+        after
+            .current_user_id
+            .as_ref()
+            .unwrap()
+            .union_id()
+            .map(|id| id.as_str()),
         Some("on_user")
     );
     assert_eq!(after.device_status, Some(2));

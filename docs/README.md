@@ -47,6 +47,8 @@ examples, features, and coverage.
   request personal statuses and signatures with a user token.
 - [Per-user bot menus](bot-menus.md) covers menu actions, nested items,
   user ID types and click events.
+- [Typed identifiers](identifiers.md) covers migration from 0.4, incoming
+  identity fields, message relationships and Docx plain text.
 - [IM chats and feed groups](im-chat-and-feed-groups.md) covers group and message
   searches, batch reads, attachment downloads, bot and folder lookups,
   personal flags, feed shortcuts, chat preferences, group rules, and membership changes.
